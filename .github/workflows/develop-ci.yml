@@ -33,7 +33,7 @@ jobs:
     name: Linux Build and Test
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-24.04  # apt.llvm.org publishes no LLVM 18 for Ubuntu 26.04
+    runs-on: ubuntu-latest
 
     steps:
     - name: Checkout code
@@ -60,16 +60,6 @@ jobs:
         restore-keys: |
           ${{ runner.os }}-ccache-
 
-    - name: Cache LLVM installation
-      id: cache-llvm
-      uses: actions/cache@v6
-      with:
-        path: |
-          /usr/lib/llvm-18
-          /usr/bin/clang-format-18
-          /usr/bin/clang-tidy-18
-        key: ${{ runner.os }}-llvm-18
-
     - name: Install dependencies
       run: |
         sudo apt-get update
@@ -83,13 +73,10 @@ jobs:
           ccache \
           jq
 
+    # The Ubuntu archive carries LLVM 18 (18.1.8), the clang-format release the
+    # tree is formatted with; apt.llvm.org has no LLVM 18 for this Ubuntu.
     - name: Install LLVM/Clang 18
-      if: steps.cache-llvm.outputs.cache-hit != 'true'
-      run: |
-        wget https://apt.llvm.org/llvm.sh
-        chmod +x llvm.sh
-        sudo ./llvm.sh 18
-        sudo apt-get install -y clang-format-18 clang-tidy-18
+      run: sudo apt-get install -y clang-format-18 clang-tidy-18
 
     - name: Setup LLVM alternatives
       run: |
