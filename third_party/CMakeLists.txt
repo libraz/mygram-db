@@ -96,7 +96,7 @@ endif()
 FetchContent_Declare(
   lz4
   GIT_REPOSITORY https://github.com/lz4/lz4.git
-  GIT_TAG v1.10.0
+  GIT_TAG v1.11.1
 )
 FetchContent_GetProperties(lz4)
 if(NOT lz4_POPULATED)
@@ -122,7 +122,7 @@ endif()
 FetchContent_Declare(
   roaring
   GIT_REPOSITORY https://github.com/RoaringBitmap/CRoaring.git
-  GIT_TAG v5.4.0
+  GIT_TAG v5.5.5
 )
 set(ENABLE_ROARING_TESTS OFF CACHE BOOL "" FORCE)
 set(ROARING_BUILD_STATIC ON CACHE BOOL "" FORCE)
@@ -170,7 +170,7 @@ endif()
 FetchContent_Declare(
   httplib
   GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git
-  GIT_TAG v0.64.0
+  GIT_TAG v0.67.0
 )
 set(HTTPLIB_REQUIRE_OPENSSL OFF CACHE BOOL "" FORCE)
 set(HTTPLIB_REQUIRE_ZLIB OFF CACHE BOOL "" FORCE)
