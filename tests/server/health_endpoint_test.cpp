@@ -15,7 +15,9 @@
 #include <functional>
 #include <iostream>
 #include <nlohmann/json.hpp>
+#include <string>
 #include <thread>
+#include <utility>
 
 #include "cache/cache_manager.h"
 #include "config/config.h"
@@ -24,6 +26,7 @@
 #include "server/http_server.h"
 #include "server/server_types.h"
 #include "storage/document_store.h"
+#include "support/initial_load_reasons.h"
 #include "support/network_test_utils.h"
 
 using json = nlohmann::json;
@@ -90,7 +93,10 @@ class HealthEndpointTest : public ::testing::Test {
     server_ = std::make_unique<HttpServer>(http_config, table_contexts_, nullptr, &binlog_reader_, cache_manager_.get(),
                                            &loading_, nullptr, nullptr, &replication_paused_for_dump_, nullptr,
                                            std::function<bool(const std::string&)>{}, std::function<bool()>{},
-                                           [this]() { return initial_data_ready_.load(std::memory_order_acquire); });
+                                           InitialDataHooks{
+                                               .is_ready = [this]() { return initial_data_ready_.load(); },
+                                               .load_phase = [this]() { return load_phase_.load(); },
+                                           });
 
     // Start server
     ASSERT_TRUE(server_->Start());
@@ -133,6 +139,7 @@ class HealthEndpointTest : public ::testing::Test {
   std::atomic<bool> loading_;
   std::atomic<bool> replication_paused_for_dump_{false};
   std::atomic<bool> initial_data_ready_{true};
+  std::atomic<InitialLoadPhase> load_phase_{InitialLoadPhase::kNotStarted};
   int port_{0};
   std::string base_url_;
 };
@@ -218,6 +225,47 @@ TEST_F(HealthEndpointTest, ReadinessRejectsUninitializedManualSnapshotMode) {
   initial_data_ready_.store(true, std::memory_order_release);
   res = client.Get("/health/ready");
   ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 200);
+}
+
+class HealthInitialLoadReason : public HealthEndpointTest {};
+
+TEST_F(HealthInitialLoadReason, ReasonFollowsTheLoadPhase) {
+  httplib::Client client(base_url_);
+  client.set_connection_timeout(5);
+  initial_data_ready_.store(false);
+
+  for (const auto& [phase, reason] : testing::kInitialLoadPhaseReasons) {
+    load_phase_.store(phase);
+    auto res = client.Get("/health/ready");
+    ASSERT_TRUE(res) << "Request failed";
+    EXPECT_EQ(res->status, 503);
+    EXPECT_EQ(json::parse(res->body)["reason"], std::string(reason));
+  }
+}
+
+TEST_F(HealthInitialLoadReason, DetailReasonFollowsTheLoadPhase) {
+  httplib::Client client(base_url_);
+  client.set_connection_timeout(5);
+  initial_data_ready_.store(false);
+
+  for (const auto& [phase, reason] : testing::kInitialLoadPhaseReasons) {
+    load_phase_.store(phase);
+    auto res = client.Get("/health/detail");
+    ASSERT_TRUE(res) << "Request failed";
+    EXPECT_EQ(res->status, 200);
+    const auto body = json::parse(res->body);
+    EXPECT_EQ(body["status"], "degraded");
+    EXPECT_EQ(body["reason"], std::string(reason));
+  }
+}
+
+TEST_F(HealthInitialLoadReason, LoadPhaseIsIgnoredOnceDataIsReady) {
+  httplib::Client client(base_url_);
+  client.set_connection_timeout(5);
+  load_phase_.store(InitialLoadPhase::kNeedsOperator);
+  auto res = client.Get("/health/ready");
+  ASSERT_TRUE(res) << "Request failed";
   EXPECT_EQ(res->status, 200);
 }
 

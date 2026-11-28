@@ -64,13 +64,11 @@ constexpr int kDefaultSyncShutdownTimeoutSec = 30;
 
 TcpServer::TcpServer(ServerConfig config, std::unordered_map<std::string, TableContext*> table_contexts,
                      std::string dump_dir, const config::Config* full_config, mysql::IBinlogReader* binlog_reader,
-                     SyncCompletionCallback sync_completion_callback,
-                     InitialDataReadyChecker initial_data_ready_checker)
+                     InitialDataHooks initial_data)
     : config_(std::move(config)),
       full_config_(full_config),
       dump_dir_(std::move(dump_dir)),
-      sync_completion_callback_(std::move(sync_completion_callback)),
-      initial_data_ready_checker_(std::move(initial_data_ready_checker)),
+      initial_data_(std::move(initial_data)),
       table_contexts_(std::move(table_contexts)),
       binlog_reader_(binlog_reader) {
   config_.parsed_allow_cidrs = mygram::utils::ParseAllowCidrs(config_.allow_cidrs);
@@ -107,7 +105,7 @@ void TcpServer::AttachTo(HttpServer& http_server) {
   components.rate_limiter = rate_limiter_;
   components.dump_load_in_progress = &dump_load_in_progress_;
   components.replication_paused_for_dump = &replication_paused_for_dump_;
-  components.initial_data_ready_checker = initial_data_ready_checker_;
+  components.initial_data = initial_data_;
   components.optimize_callback = [this](const std::string& table) { return HandleOptimizeRequest(table); };
 #ifdef USE_MYSQL
   components.sync_manager = sync_manager_.get();
@@ -214,7 +212,8 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
   // Note: Must be created before lifecycle manager because SyncHandler needs it
   sync_manager_ = std::make_unique<SyncOperationManager>(table_contexts_, full_config_, binlog_reader_,
                                                          &replication_pause_counter_, nullptr, &operation_coordinator_);
-  sync_manager_->SetCompletionCallback(sync_completion_callback_);
+  sync_manager_->SetCompletionCallback(initial_data_.mark_table_initialized);
+  sync_manager_->SetOutcomeObserver(sync_outcome_observer_);
 #endif
 
   // Initialize all server components via ServerLifecycleManager
@@ -224,13 +223,12 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
       config_, table_contexts_, dump_dir_, full_config_, stats_, dump_load_in_progress_, dump_save_in_progress_,
       optimization_in_progress_, replication_paused_for_dump_, replication_pause_counter_, binlog_reader_,
       sync_manager_.get(), rate_limiter_.get(), &shutdown_in_progress_, &dump_progress_, &operation_coordinator_,
-      initial_data_ready_checker_);
+      initial_data_);
 #else
   auto lifecycle_manager_result = ServerLifecycleManager::Create(
       config_, table_contexts_, dump_dir_, full_config_, stats_, dump_load_in_progress_, dump_save_in_progress_,
       optimization_in_progress_, replication_paused_for_dump_, replication_pause_counter_, binlog_reader_,
-      rate_limiter_.get(), &shutdown_in_progress_, &dump_progress_, &operation_coordinator_,
-      initial_data_ready_checker_);
+      rate_limiter_.get(), &shutdown_in_progress_, &dump_progress_, &operation_coordinator_, initial_data_);
 #endif
   if (!lifecycle_manager_result) {
     return MakeUnexpected(lifecycle_manager_result.error());
@@ -275,8 +273,6 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
   // acceptor/reactor start ensures the flag is observable by any worker
   // started via the first DUMP SAVE request.
   handler_context_->shutdown_flag = &shutdown_in_progress_;
-  handler_context_->table_initialized_callback = sync_completion_callback_;
-  handler_context_->initial_data_ready_checker = initial_data_ready_checker_;
 
   search_handler_ = std::move(components.search_handler);
   document_handler_ = std::move(components.document_handler);

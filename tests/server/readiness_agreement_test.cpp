@@ -25,6 +25,7 @@
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "cache/cache_manager.h"
@@ -38,6 +39,7 @@
 #include "server/server_types.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/initial_load_reasons.h"
 #include "support/network_test_utils.h"
 #ifdef USE_MYSQL
 #include "server/sync_operation_manager.h"
@@ -120,7 +122,8 @@ class ReadinessAgreementTest : public ::testing::Test {
     server_ = std::make_unique<HttpServer>(
         http_config, table_contexts_, config_.get(), &binlog_reader_, cache_manager_.get(), &loading_, stats_.get(),
         nullptr, &replication_paused_for_dump_, SyncManager(), std::function<bool(const std::string&)>{},
-        std::function<bool()>{}, [this]() { return data_initialized_.load(std::memory_order_acquire); });
+        std::function<bool()>{},
+        InitialDataHooks{.is_ready = [this]() { return data_initialized_.load(std::memory_order_acquire); }});
     auto started = server_->Start();
     if (!started) {
       ASSERT_TRUE(started.has_value()) << "HTTP server failed to start: " << started.error().to_string();
@@ -140,7 +143,8 @@ class ReadinessAgreementTest : public ::testing::Test {
         .sync_manager = SyncManager(),
 #endif
         .cache_manager = cache_manager_.get(),
-        .initial_data_ready_checker = [this]() { return data_initialized_.load(std::memory_order_acquire); },
+        .initial_data =
+            InitialDataHooks{.is_ready = [this]() { return data_initialized_.load(std::memory_order_acquire); }},
     });
     admin_handler_ = std::make_unique<AdminHandler>(*handler_ctx_);
 
@@ -451,6 +455,33 @@ TEST_F(ProbeAccountingTest, ProbesAreExcludedFromTotalRequestsOnEveryOutcome) {
 
   EXPECT_EQ(after, before) << "health probes moved total_requests by " << (after - before)
                            << "; the counter must not depend on whether a probe was served";
+}
+
+TEST(InitialLoadReason, EachPhaseHasItsOwnReason) {
+  for (const auto& [phase, reason] : mygramdb::testing::kInitialLoadPhaseReasons) {
+    ReadinessInputs inputs;
+    inputs.data_initialized = false;
+    inputs.load_phase = phase;
+    const ReadinessVerdict verdict = EvaluateReadiness(inputs);
+    EXPECT_FALSE(verdict.ready);
+    EXPECT_EQ(verdict.reason, reason);
+  }
+}
+
+TEST(InitialLoadReason, MissingDataOutranksLoadingAndSync) {
+  ReadinessInputs inputs;
+  inputs.data_initialized = false;
+  inputs.load_phase = InitialLoadPhase::kInProgress;
+  inputs.loading = true;
+  inputs.sync_in_progress = true;
+  EXPECT_EQ(EvaluateReadiness(inputs).reason, mygramdb::testing::InitialLoadReason(InitialLoadPhase::kInProgress));
+}
+
+TEST(InitialLoadReason, PhaseIsIgnoredOnceDataIsInitialized) {
+  ReadinessInputs inputs;
+  inputs.load_phase = InitialLoadPhase::kNeedsOperator;
+  inputs.loading = true;
+  EXPECT_EQ(EvaluateReadiness(inputs).reason, "Server is loading");
 }
 
 }  // namespace mygramdb::server

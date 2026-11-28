@@ -370,6 +370,7 @@ index.serialization_version_accepted_max = 4
 index.serialization_version_rejected_at_or_below = 0
 index.serialization_version_rejected_at_or_above = 5
 [cli-flags]
+--check-source argument=no config_key=none
 --print-surface argument=no config_key=none
 -c,--config argument=yes config_key=none
 -d,--daemon argument=no config_key=none

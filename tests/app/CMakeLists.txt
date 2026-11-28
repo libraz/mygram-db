@@ -11,6 +11,34 @@ gtest_discover_tests(configuration_manager_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Startup exit status tests
+add_executable(exit_status_test exit_status_test.cpp)
+target_link_libraries(exit_status_test
+    PRIVATE
+    mygramdb_app
+    GTest::gtest_main
+)
+
+gtest_discover_tests(exit_status_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
+# StartupLoader tests: the loader has tables only in MySQL builds, and its retry set is MySQL's.
+if(USE_MYSQL AND MYSQL_FOUND)
+  add_executable(startup_loader_test startup_loader_test.cpp)
+  target_link_libraries(startup_loader_test
+      PRIVATE
+      mygramdb_app
+      GTest::gtest_main
+  )
+
+  gtest_discover_tests(startup_loader_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+  )
+endif()
+
 # CommandLineParser tests
 add_executable(command_line_parser_test command_line_parser_test.cpp)
 target_link_libraries(command_line_parser_test

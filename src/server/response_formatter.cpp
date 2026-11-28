@@ -473,7 +473,7 @@ std::string ResponseFormatter::FormatGetResponse(const std::optional<storage::Do
 std::string ResponseFormatter::FormatInfoResponse(const AggregatedMetrics& metrics, const ServerStats& stats,
                                                   const std::unordered_map<std::string, TableContext*>& table_contexts,
                                                   mysql::IBinlogReader* binlog_reader,
-                                                  cache::CacheManager* cache_manager, bool data_initialized, bool ready,
+                                                  cache::CacheManager* cache_manager, const ReadinessVerdict& readiness,
                                                   bool include_replication) {
 #ifndef USE_MYSQL
   (void)include_replication;
@@ -485,8 +485,12 @@ std::string ResponseFormatter::FormatInfoResponse(const AggregatedMetrics& metri
   oss << "# Server\r\n";
   oss << "version: " << ::mygramdb::Version::FullString() << "\r\n";
   oss << "uptime_seconds: " << stats.GetUptimeSeconds() << "\r\n";
-  oss << "data_initialized: " << (data_initialized ? "true" : "false") << "\r\n";
-  oss << "readiness: " << (ready ? "ready" : "not_ready") << "\r\n";
+  oss << "data_initialized: " << (readiness.data_initialized ? "true" : "false") << "\r\n";
+  oss << protocol::kInfoReadinessKey << ": "
+      << (readiness.ready ? std::string_view("ready") : protocol::kInfoReadinessNotReady) << "\r\n";
+  if (!readiness.ready) {
+    oss << protocol::kInfoReadinessReasonKey << ": " << readiness.reason << "\r\n";
+  }
   oss << "\r\n";
 
   // Stats - Command counters. One snapshot feeds both the totals here and the

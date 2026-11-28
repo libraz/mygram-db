@@ -597,6 +597,179 @@ TEST_F(HttpTcpConsistencyTest, HttpRequestErrorsNameTheirCause) {
   }
 }
 
+/// Both surfaces gate an uninitialized table the same way, through the hooks
+/// the TCP server hands to the HTTP server.
+class UninitializedTableParity : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    mygramdb::test::SkipIfSocketCreationBlocked();
+    table_ctx_.name = "articles";
+    table_ctx_.config.name = "articles";
+    table_ctx_.config.database = "app";
+    table_ctx_.config.ngram_size = 2;
+    table_ctx_.config.primary_key = "id";
+    table_ctx_.index = std::make_unique<index::Index>(2);
+    table_ctx_.doc_store = std::make_unique<storage::DocumentStore>();
+    auto doc_id = table_ctx_.doc_store->AddDocument("doc_1", {}, "machine learning");
+    ASSERT_TRUE(doc_id.has_value());
+    table_ctx_.index->AddDocument(*doc_id, table_ctx_.index->NormalizeText("machine learning"));
+    table_contexts_["app.articles"] = &table_ctx_;
+
+    config_ = std::make_unique<config::Config>();
+    config_->api.http.enable = true;
+    config_->api.default_limit = 10;
+    config_->tables.push_back(table_ctx_.config);
+
+    if (second_database_) {
+      other_ctx_.name = "notes";
+      other_ctx_.config.name = "notes";
+      other_ctx_.config.database = "archive";
+      other_ctx_.config.ngram_size = 2;
+      other_ctx_.config.primary_key = "id";
+      other_ctx_.index = std::make_unique<index::Index>(2);
+      other_ctx_.doc_store = std::make_unique<storage::DocumentStore>();
+      table_contexts_["archive.notes"] = &other_ctx_;
+      config_->tables.push_back(other_ctx_.config);
+    }
+
+    InitialDataHooks hooks;
+    hooks.is_ready = [this]() { return initialized_.load(); };
+    hooks.is_table_initialized = [this](const std::string&) { return initialized_.load(); };
+
+    ServerConfig tcp_cfg;
+    tcp_cfg.host = "127.0.0.1";
+    tcp_cfg.port = 0;
+    tcp_cfg.allow_cidrs = {"127.0.0.1/32"};
+    tcp_server_ = std::make_unique<TcpServer>(tcp_cfg, table_contexts_, "./dumps", config_.get(), nullptr, hooks);
+    ASSERT_TRUE(tcp_server_->Start());
+    tcp_port_ = tcp_server_->GetPort();
+
+    const uint16_t http_port = testing::FindAvailableLoopbackPort();
+    ASSERT_GT(http_port, 0);
+    HttpServerConfig http_cfg;
+    http_cfg.bind = "127.0.0.1";
+    http_cfg.port = http_port;
+    http_cfg.allow_cidrs = {"127.0.0.1/32"};
+    http_server_ = std::make_unique<HttpServer>(http_cfg, table_contexts_, config_.get(), nullptr);
+    tcp_server_->AttachTo(*http_server_);
+    ASSERT_TRUE(http_server_->Start());
+    http_port_ = http_server_->GetPort();
+  }
+
+  void TearDown() override {
+    if (tcp_server_ && tcp_server_->IsRunning()) {
+      tcp_server_->Stop();
+    }
+    if (http_server_ && http_server_->IsRunning()) {
+      http_server_->Stop();
+    }
+  }
+
+  static constexpr const char* kMessage = "Table 'app.articles' has no initial data yet, please try again later";
+  /// Set by a derived fixture's constructor to add `archive.notes`, so bare names need qualifying.
+  bool second_database_ = false;
+  std::atomic<bool> initialized_{false};
+  TableContext table_ctx_;
+  TableContext other_ctx_;
+  std::unordered_map<std::string, TableContext*> table_contexts_;
+  std::unique_ptr<config::Config> config_;
+  std::unique_ptr<TcpServer> tcp_server_;
+  std::unique_ptr<HttpServer> http_server_;
+  uint16_t tcp_port_ = 0;
+  uint16_t http_port_ = 0;
+};
+
+TEST_F(UninitializedTableParity, BothSurfacesRejectWithTheSameCodeAndMessage) {
+  const int not_ready = static_cast<int>(mygram::utils::ErrorCode::kServerNotReady);
+  httplib::Client client("127.0.0.1", http_port_);
+
+  for (const char* command : {"SEARCH app.articles machine", "COUNT app.articles machine", "GET app.articles doc_1",
+                              "FACET app.articles category"}) {
+    const auto response = SendTcpRequest(tcp_port_, command);
+    EXPECT_EQ(ParseTcpErrorCode(response), not_ready) << command << ": " << response;
+    EXPECT_NE(response.find(kMessage), std::string::npos) << command << ": " << response;
+  }
+
+  const std::vector<httplib::Result> http_results = [&] {
+    std::vector<httplib::Result> results;
+    results.push_back(client.Post("/tables/app.articles/search", R"({"q":"machine"})", "application/json"));
+    results.push_back(client.Post("/tables/app.articles/count", R"({"q":"machine"})", "application/json"));
+    results.push_back(client.Get("/tables/app.articles/doc_1"));
+    results.push_back(client.Post("/tables/app.articles/facet", R"({"column":"category"})", "application/json"));
+    return results;
+  }();
+  for (const auto& res : http_results) {
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 503) << res->body;
+    const auto body = json::parse(res->body);
+    EXPECT_EQ(body["error_code"], not_ready) << res->body;
+    EXPECT_NE(body.dump().find(kMessage), std::string::npos) << res->body;
+  }
+}
+
+TEST_F(UninitializedTableParity, BothSurfacesServeOnceInitialized) {
+  initialized_.store(true);
+  const auto tcp_response = SendTcpRequest(tcp_port_, "COUNT app.articles machine");
+  EXPECT_EQ(tcp_response.rfind("OK", 0), 0U) << tcp_response;
+  httplib::Client client("127.0.0.1", http_port_);
+  auto res = client.Post("/tables/app.articles/count", R"({"q":"machine"})", "application/json");
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 200) << res->body;
+}
+
+TEST_F(UninitializedTableParity, InfoCarriesTheSameReasonAsHealth) {
+  const auto info = SendTcpRequest(tcp_port_, "INFO", true);
+  httplib::Client client("127.0.0.1", http_port_);
+  auto res = client.Get("/health/ready");
+  ASSERT_TRUE(res);
+  const std::string reason = json::parse(res->body)["reason"];
+  EXPECT_NE(info.find("readiness: not_ready\r\nreadiness_reason: " + reason + "\r\n"), std::string::npos) << info;
+}
+
+/// The same uninitialized table in a configuration spanning two databases.
+class UninitializedMultiDatabaseParity : public UninitializedTableParity {
+ protected:
+  UninitializedMultiDatabaseParity() { second_database_ = true; }
+};
+
+// Table resolution outranks the initial-data gate on both surfaces: a bare
+// name the catalog could resolve uniquely is still refused as bare.
+TEST_F(UninitializedMultiDatabaseParity, BareNameIsRefusedBeforeTheInitialDataGateOnBothSurfaces) {
+  const int table_not_found = static_cast<int>(mygram::utils::ErrorCode::kTableNotFound);
+  constexpr const char* kBareName = "Bare table names are not supported; use <database>.<table>: articles";
+  httplib::Client client("127.0.0.1", http_port_);
+
+  for (const char* command :
+       {"SEARCH articles machine", "COUNT articles machine", "GET articles doc_1", "FACET articles category"}) {
+    const auto response = SendTcpRequest(tcp_port_, command);
+    EXPECT_EQ(ParseTcpErrorCode(response), table_not_found) << command << ": " << response;
+    EXPECT_NE(response.find(kBareName), std::string::npos) << command << ": " << response;
+  }
+
+  const std::vector<httplib::Result> http_results = [&] {
+    std::vector<httplib::Result> results;
+    results.push_back(client.Post("/tables/articles/search", R"({"q":"machine"})", "application/json"));
+    results.push_back(client.Post("/tables/articles/count", R"({"q":"machine"})", "application/json"));
+    results.push_back(client.Get("/tables/articles/doc_1"));
+    results.push_back(client.Post("/tables/articles/facet", R"({"column":"category"})", "application/json"));
+    return results;
+  }();
+  for (const auto& res : http_results) {
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 404) << res->body;
+    const auto body = json::parse(res->body);
+    EXPECT_EQ(body["error_code"], table_not_found) << res->body;
+    EXPECT_NE(body["error"].get<std::string>().find(kBareName), std::string::npos) << res->body;
+  }
+
+  // The qualified name still reaches the initial-data gate on both surfaces.
+  const auto tcp_qualified = SendTcpRequest(tcp_port_, "COUNT app.articles machine");
+  EXPECT_NE(tcp_qualified.find(kMessage), std::string::npos) << tcp_qualified;
+  auto http_qualified = client.Post("/tables/app.articles/count", R"({"q":"machine"})", "application/json");
+  ASSERT_TRUE(http_qualified);
+  EXPECT_EQ(http_qualified->status, 503) << http_qualified->body;
+}
+
 TEST(HttpTcpErrorRenderingTest, BothSurfacesCarryTheErrorContext) {
   const auto error = mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLConnectionFailed,
                                               "Failed to connect to MySQL", "db.internal:3306");

@@ -161,7 +161,10 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | 500 | Resolved table has a null index or document store | `kInternalError` (5) | `HttpServer::ResolveHttpTableContext`, `src/server/http_server.cpp` |
 | 500 | Unhandled exception in the handler | `kInternalError` (5) | `HttpServer::HandleSearch`'s `catch`, `src/server/http_server.cpp` |
 | 503 | Server loading a dump | `kServerLoading` (6028) | `HttpServer::PrepareHttpJsonRequest`, `src/server/http_server.cpp` |
-| 503 | Table is synchronizing | `kServerNotReady` (6029) | `HttpServer::RejectIfTableSyncing`, `src/server/http_server.cpp` |
+| 503 | Table is synchronizing | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
+| 503 | Configured table has no initial data yet | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
+
+These checks run in the same order as on TCP: dump load (503, 6028), table resolution (404, 4007, for an unknown name or a bare name under a multi-database configuration), synchronization (503, 6029), then initial data (503, 6029). A request that fails resolution therefore never reaches either 6029 check. Both 6029 messages name the table by its catalog-resolved `<database>.<table>` key, whether the request used the qualified or the bare name. The initial-data check returns `{"error":"Table '<database>.<table>' has no initial data yet, please try again later","error_code":6029}`. It applies in both automatic and manual loading modes. With replication enabled, an active `SYNC` gates reads of every configured table. With replication disabled, it gates only the table being synchronized. The same checks apply to `/count`, `/facet`, and the document route.
 
 Error bodies always have exactly two fields (`src/server/http_server.cpp`):
 
@@ -266,6 +269,7 @@ Success: `200`, `application/json`.
 | 500 | Null index or document store; unhandled exception | `kInternalError` (5) |
 | 503 | Server loading | `kServerLoading` (6028) |
 | 503 | Table synchronizing | `kServerNotReady` (6029) |
+| 503 | Configured table has no initial data yet | `kServerNotReady` (6029) |
 
 Every row in this table is implemented in `src/server/http_server.cpp`.
 
@@ -374,7 +378,7 @@ Always `200` while the process serves requests (`src/server/http_server.cpp`).
 
 `200` when ready, `503` when not (`src/server/http_server.cpp`).
 
-Readiness is not decided here. `HttpServer::CurrentReadinessInputs` collects the binlog reader, the dump-pause flag, the sync state and the initial-data checker (`src/server/http_server.cpp`), and `EvaluateReadiness` classifies them (`src/server/readiness.cpp`); this route renders the verdict. The same verdict backs `GET /health/detail` (`src/server/http_server.cpp`) and the TCP `INFO` command (`src/server/handlers/admin_handler.cpp`), so the three cannot disagree.
+`HttpServer::CurrentReadinessInputs` collects the binlog reader, the dump-pause flag, the sync state, and the initialization state and phase (`src/server/http_server.cpp`). `EvaluateReadiness` supplies the verdict to this route, `GET /health/detail`, and the TCP `INFO` command (`src/server/readiness.cpp`, `src/server/handlers/admin_handler.cpp`).
 
 Readiness is `data_initialized && !loading && !sync_in_progress && replication_available` (`src/server/readiness.cpp`). Replication availability is one of seven states (`src/server/readiness.h`), classified in this order (`src/server/readiness.cpp`):
 
@@ -384,10 +388,11 @@ Readiness is `data_initialized && !loading && !sync_in_progress && replication_a
 | 2 | `connected` | `IsRunning()` | yes |
 | 3 | `starting` | `IsStarting()` | yes |
 | 4 | `paused_for_dump` | `replication_paused_for_dump` | yes |
+| 5 | `paused_for_sync` | `sync_in_progress` | yes |
 | 6 | `failed` | `GetReplicationState() == kFailed` | no |
 | 7 | `disconnected` | otherwise | no |
 
-A SYNC therefore leaves replication *available* while still making the server *not ready*: the table being rebuilt cannot answer queries yet.
+A `SYNC` leaves replication available in the readiness calculation and makes the server unready. The read gate applies to all tables when replication is enabled and to the table being rebuilt when replication is disabled.
 
 ```json
 {
@@ -416,15 +421,21 @@ This route requires no token, but two of its fields are credential-conditional: 
 
 The remaining conditional fields are `reason`, added only when the verdict is not ready (see below), and the `replication_*` block as a whole. `loading`, `data_initialized`, `status` and `timestamp` are unconditional (`src/server/http_server.cpp`).
 
-When not ready, `status` is `"not_ready"` and a `reason` field is added, chosen in this order (`src/server/readiness.cpp`):
+When `status` is `"not_ready"`, the first matching condition determines `reason` (`src/server/readiness.cpp`).
 
 | Order | `reason` | Condition |
 |---|---|---|
-| 1 | `Initial data has not been loaded` | `!initial_data_ready` |
-| 2 | `Server is loading` | `is_loading` |
+| 1a | `Initial load failed and needs operator action` | At least one uninitialized table has reached the end of automatic loading without success |
+| 1b | `Initial load failed and will be retried` | Initial data is incomplete and the automatic loader is in failure backoff or waiting after a memory or worker-thread refusal |
+| 1c | `Initial load is in progress` | Initial data is incomplete and the automatic loader is active |
+| 1d | `Initial data has not been loaded` | Initial data is incomplete and no automatic load is active |
+| 2 | `Server is loading` | A dump load is in progress |
 | 3 | `Replication stopped due to an incompatible schema` | `HasSchemaIncompatibleError()` |
-| 4 | the error code's own description, never MySQL's text | `GetLastError()` non-empty (`src/server/readiness.cpp`) |
-| 6 | `Replication is not running` | otherwise |
+| 4 | The reader error code's description | `GetLastError()` is non-empty |
+| 5 | `SYNC is in progress` | A `SYNC` is in progress |
+| 6 | `Replication is not running` | Otherwise |
+
+A successful operator-initiated `SYNC` can clear the operator-action reason by initializing the affected table. The initial-data reasons take precedence over reader errors and the SYNC reason. Readiness reports use fixed reason text and error-code descriptions. Refer to `SYNC STATUS` and the logs for source error details.
 
 ## GET /health/detail
 
@@ -463,6 +474,7 @@ Always `200`, `application/json` (`src/server/http_server.cpp`).
 
 - Top-level `status` is `"healthy"` when the readiness verdict is ready and `"degraded"` otherwise — the same verdict `GET /health/ready` renders, so this route never reports a fault the readiness probe calls healthy (`src/server/http_server.cpp`).
 - `reason` is present only when `status` is `"degraded"`, and carries the same string `/health/ready` puts in its own `reason` (`src/server/http_server.cpp`).
+- During automatic initial loading, the top-level verdict is `"degraded"` while any table is uninitialized. Automatic loading alone leaves `components.server.status` at `"ready"` and `components.server.loading` at `false`. Those fields describe whether the server is loading a dump.
 - `uptime_seconds` here is measured from this `HttpServer`'s construction, not from the shared server stats (`src/server/http_server.cpp`).
 - `components.cache` appears only when a cache manager is wired (`src/server/http_server.cpp`).
 - `components.binlog` appears only in `USE_MYSQL` builds with a non-null reader (`src/server/http_server.cpp`). `status` is the availability state's own name — `connected`, `starting`, `paused_for_dump`, `paused_for_sync`, `failed` or `disconnected` (`src/server/http_server.cpp`, `src/server/readiness.cpp`). Outside `connected`/`starting` the object carries `running: false` and `paused_for_dump` instead of `starting`/`current_gtid`/`processed_events`/`queue_size` (`src/server/http_server.cpp`).
@@ -798,7 +810,7 @@ Both surfaces order a result page through `search_pipeline::SortAndPaginateResul
 
 | # | Aspect | TCP behaviour | HTTP behaviour |
 |---|---|---|---|
-| 45 | Overall readiness | `INFO` reports `readiness: ready` / `not_ready` from the shared verdict (`src/server/handlers/admin_handler.cpp`, `src/server/response_formatter.cpp`) | `/health/ready` and `/health/detail` render the same verdict, adding the `reason` and the per-component breakdown the text frame has no room for |
+| 45 | Overall readiness | `INFO` reports `readiness: ready` or `readiness: not_ready` from the shared verdict. An unready reply includes `readiness_reason: <reason>` (`src/server/handlers/admin_handler.cpp`, `src/server/response_formatter.cpp`) | `/health/ready` and `/health/detail` report the same reason in `reason` when unready. `/health/detail` also reports per-component state |
 | 46 | Replication state in the overall report | `INFO`'s `replication_status` line is the reader's raw `IsRunning()`, so a dump pause or a SYNC reads as `stopped` (`src/server/response_formatter.cpp`) | `/health/detail` reports the availability classification, which names `paused_for_dump` and `paused_for_sync` separately from `disconnected` |
 
 ### TCP commands with no HTTP route

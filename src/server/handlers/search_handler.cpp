@@ -181,25 +181,11 @@ void SearchHandler::PopulatePostPipelineDebugInfo(const query::Query& query,
 }
 
 std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, ConnectionContext& conn_ctx,
+                                                 std::chrono::steady_clock::time_point request_start,
                                                  PipelineOutput& output) {
-  // Per-request latency: measure from handler entry through pipeline projection
-  // so both cache-hit fast paths and cache-miss paths are observable. The
-  // log event is emitted at DEBUG level — operators enable debug logging
-  // when investigating slow queries; structured-log filtering by level keeps
-  // production overhead minimal.
-  const auto request_start = std::chrono::steady_clock::now();
-
-  // Pre-flight: server must not be loading.
-  if (auto err = CheckNotLoading(); !err.empty()) {
-    return err;
-  }
-  if (auto err = CheckTableNotSyncing(query.table); !err.empty()) {
-    return err;
-  }
-
   // Resolve the table context required by both the search and any debug
-  // bookkeeping that follows.
-  auto table_ctx = GetTableContext(query.table);
+  // bookkeeping that follows. The caller has already run CheckTableAvailable().
+  auto table_ctx = GetResolvedTableContext(query.table);
   if (!table_ctx) {
     return ResponseFormatter::FormatError(table_ctx.error());
   }
@@ -288,13 +274,16 @@ std::vector<std::string> SearchHandler::GenerateHighlightSnippets(
 }
 
 std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionContext& conn_ctx) {
-  auto canonical_query = CanonicalizeQueryTable(query);
-  if (!canonical_query) {
-    return ResponseFormatter::FormatError(canonical_query.error());
+  // Latency logged at DEBUG spans handler entry through projection, gate included.
+  const auto request_start = std::chrono::steady_clock::now();
+  auto table_key = CheckTableAvailable(query.table);
+  if (!table_key) {
+    return ResponseFormatter::FormatError(table_key.error());
   }
+  const query::Query canonical_query = CanonicalizeQueryTable(query, *table_key);
 
   PipelineOutput output;
-  std::string pipeline_error = ExecuteSearchPipeline(*canonical_query, conn_ctx, output);
+  std::string pipeline_error = ExecuteSearchPipeline(canonical_query, conn_ctx, request_start, output);
   if (!pipeline_error.empty()) {
     return pipeline_error;
   }
@@ -316,7 +305,7 @@ std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionCon
   if (output.table_context != nullptr) {
     primary_key_column = output.table_context->config.primary_key;
   }
-  const auto& effective_query = *canonical_query;
+  const auto& effective_query = canonical_query;
   const bool is_score_sort = effective_query.order_by.has_value() && effective_query.order_by->IsScoreSort();
 
   if (conn_ctx.debug_mode) {
@@ -409,13 +398,16 @@ std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionCon
 }
 
 std::string SearchHandler::HandleCount(const query::Query& query, ConnectionContext& conn_ctx) {
-  auto canonical_query = CanonicalizeQueryTable(query);
-  if (!canonical_query) {
-    return ResponseFormatter::FormatError(canonical_query.error());
+  // Latency logged at DEBUG spans handler entry through projection, gate included.
+  const auto request_start = std::chrono::steady_clock::now();
+  auto table_key = CheckTableAvailable(query.table);
+  if (!table_key) {
+    return ResponseFormatter::FormatError(table_key.error());
   }
+  const query::Query canonical_query = CanonicalizeQueryTable(query, *table_key);
 
   PipelineOutput output;
-  std::string pipeline_error = ExecuteSearchPipeline(*canonical_query, conn_ctx, output);
+  std::string pipeline_error = ExecuteSearchPipeline(canonical_query, conn_ctx, request_start, output);
   if (!pipeline_error.empty()) {
     return pipeline_error;
   }

@@ -13,6 +13,10 @@
 
 #include "app/application_lifecycle.h"
 #include "app/surface_descriptor.h"
+#ifdef USE_MYSQL
+#include "mysql/connection.h"
+#include "mysql/source_requirements.h"
+#endif
 #include "server/log_field_names.h"
 #include "utils/daemon_utils.h"
 #include "utils/structured_log.h"
@@ -30,6 +34,38 @@ bool IsGracefulStartupCancellation(const mygram::utils::Error& error, bool shutd
 
 namespace {
 constexpr int kShutdownCheckIntervalMs = 100;  // Shutdown check interval (ms)
+
+#ifdef USE_MYSQL
+/// `--check-source`: connect and check the source under the conditions startup uses; returns the exit status.
+int RunSourceCheck(const config::Config& config) {
+  if (!RequiresMysqlConnectionForStartup(config)) {
+    std::cout << "Source check skipped: this configuration does not connect to MySQL\n";
+    return 0;
+  }
+
+  mysql::Connection connection(mysql::BuildConnectionConfig(config.mysql));
+  auto connected = connection.Connect("source check");
+  if (!connected) {
+    std::cerr << DescribeStartupConnectFailure(connected.error()).to_string() << '\n';
+    return ExitStatusFor(ClassifyConnectFailure(connected.error()));
+  }
+
+  if (!config.replication.enable) {
+    std::cout << "Source requirement checks skipped: replication is disabled\n";
+    return 0;
+  }
+
+  const auto refusals = mysql::CheckSourceRequirements(connection, config);
+  if (!refusals.empty()) {
+    for (const auto& refusal : refusals) {
+      std::cerr << refusal.to_string() << '\n';
+    }
+    return ExitStatusFor(ClassifySourceCheckFailure(refusals.front()));
+  }
+  std::cout << "Source meets the requirements\n";
+  return 0;
+}
+#endif
 
 bool HasParentDirectoryComponent(const std::filesystem::path& path) {
   for (const auto& component : path) {
@@ -115,7 +151,7 @@ int Application::Run() {
         .Field("phase", "startup")
         .Field("error", pre_file_result.error().to_string())
         .Error();
-    return 1;
+    return ExitStatusFor(root_rejected ? StartupFailureKind::kConfiguration : StartupFailureKind::kRuntime);
   }
 
   // Apply logging configuration
@@ -127,7 +163,7 @@ int Application::Run() {
         .Field("phase", "startup")
         .Field("error", logging_result.error().to_string())
         .Error();
-    return 1;
+    return kExitFailure;
   }
 
   // Log startup message after applying the configured logger.
@@ -142,7 +178,7 @@ int Application::Run() {
         .Field("phase", "startup")
         .Field("error", daemon_result.error().to_string())
         .Error();
-    return 1;
+    return kExitFailure;
   }
 
   // Verify dump directory permissions
@@ -154,13 +190,13 @@ int Application::Run() {
         .Field("phase", "startup")
         .Field("error", dump_check.error().to_string())
         .Error();
-    return 1;
+    return kExitFailure;
   }
 
   // Initialize components
   auto init_result = Initialize();
   if (!init_result) {
-    if (IsGracefulStartupCancellation(init_result.error(), SignalManager::IsShutdownRequested())) {
+    if (IsGracefulStartupCancellation(init_result.error().error, SignalManager::IsShutdownRequested())) {
       mygram::utils::StructuredLog()
           .Event("application_startup_cancelled")
           .Field("phase", "initialization")
@@ -172,15 +208,15 @@ int Application::Run() {
         .Event("application_error")
         .Field("type", "initialization_failed")
         .Field("phase", "startup")
-        .Field("error", init_result.error().to_string())
+        .Field("error", init_result.error().error.to_string())
         .Error();
-    return 1;
+    return ExitStatusFor(init_result.error().kind);
   }
 
   // Start servers
   auto start_result = Start();
   if (!start_result) {
-    if (IsGracefulStartupCancellation(start_result.error(), SignalManager::IsShutdownRequested())) {
+    if (IsGracefulStartupCancellation(start_result.error().error, SignalManager::IsShutdownRequested())) {
       mygram::utils::StructuredLog()
           .Event("application_startup_cancelled")
           .Field("phase", "server_startup")
@@ -192,9 +228,9 @@ int Application::Run() {
         .Event("application_error")
         .Field("type", "server_startup_failed")
         .Field("phase", "startup")
-        .Field("error", start_result.error().to_string())
+        .Field("error", start_result.error().error.to_string())
         .Error();
-    return 1;
+    return ExitStatusFor(start_result.error().kind);
   }
 
   // Run main loop (blocks until shutdown signal)
@@ -209,23 +245,24 @@ int Application::Run() {
         .Field("phase", "shutdown")
         .Field("error", stop_result.error().to_string())
         .Error();
-    return 1;
+    return kExitFailure;
   }
 
   mygram::utils::StructuredLog().Event("application_stopped").Info();
   return 0;
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> Application::Initialize() {
+mygram::utils::Expected<void, StartupFailure> Application::Initialize() {
   if (initialized_) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Application already initialized"));
+    return MakeStartupFailure(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Application already initialized"),
+        StartupFailureKind::kRuntime);
   }
 
   // Setup signal handlers
   auto signal_mgr = SignalManager::Create();
   if (!signal_mgr) {
-    return mygram::utils::MakeUnexpected(signal_mgr.error());
+    return MakeStartupFailure(signal_mgr.error(), StartupFailureKind::kRuntime);
   }
   signal_manager_ = std::move(*signal_mgr);
 
@@ -237,35 +274,36 @@ mygram::utils::Expected<void, mygram::utils::Error> Application::Initialize() {
 
   auto orchestrator = ServerOrchestrator::Create(deps);
   if (!orchestrator) {
-    return mygram::utils::MakeUnexpected(orchestrator.error());
+    return MakeStartupFailure(orchestrator.error(), StartupFailureKind::kRuntime);
   }
   server_orchestrator_ = std::move(*orchestrator);
 
   // Initialize server components (tables, MySQL, servers)
   auto init_result = server_orchestrator_->Initialize();
   if (!init_result) {
-    return mygram::utils::MakeUnexpected(init_result.error());
+    return init_result;
   }
 
   initialized_ = true;
   return {};
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> Application::Start() {
+mygram::utils::Expected<void, StartupFailure> Application::Start() {
   if (!initialized_) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Cannot start: not initialized"));
+    return MakeStartupFailure(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Cannot start: not initialized"),
+        StartupFailureKind::kRuntime);
   }
 
   if (started_) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Already started"));
+    return MakeStartupFailure(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Already started"),
+                              StartupFailureKind::kRuntime);
   }
 
   // Start servers
   auto start_result = server_orchestrator_->Start();
   if (!start_result) {
-    return mygram::utils::MakeUnexpected(start_result.error());
+    return start_result;
   }
 
   started_ = true;
@@ -322,8 +360,19 @@ int Application::HandleSpecialModes() {
 }
 
 int Application::HandleConfigTestMode() {
-  // Print configuration test results
-  return config_manager_->PrintConfigTest();
+  auto config_test = config_manager_->PrintConfigTest();
+  if (!config_test) {
+    return kExitConfig;
+  }
+  if (!args_.check_source_mode) {
+    return 0;
+  }
+#ifdef USE_MYSQL
+  return RunSourceCheck(config_manager_->GetConfig());
+#else
+  std::cout << "Source check skipped: this build does not connect to MySQL\n";
+  return 0;
+#endif
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> Application::CheckRootPrivilege() {  // static

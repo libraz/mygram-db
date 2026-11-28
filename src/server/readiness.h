@@ -7,12 +7,21 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 
 namespace mygramdb::mysql {
 class IBinlogReader;
 }  // namespace mygramdb::mysql
 
 namespace mygramdb::server {
+
+/// Where the initial load run after startup stands; selects the readiness reason while data is missing.
+enum class InitialLoadPhase : uint8_t {
+  kNotStarted,     ///< No startup load runs (manual mode, or a dump was restored)
+  kInProgress,     ///< The startup load is running
+  kRetryWait,      ///< The startup load failed or was refused and will try again
+  kNeedsOperator,  ///< A table the startup load gave up on is still uninitialized
+};
 
 /**
  * @brief How binlog replication is currently classified.
@@ -49,6 +58,7 @@ bool IsReplicationAvailable(ReplicationAvailability availability);
 struct ReadinessInputs {
   const mysql::IBinlogReader* binlog_reader = nullptr;
   bool data_initialized = true;
+  InitialLoadPhase load_phase = InitialLoadPhase::kNotStarted;  ///< Selects the reason while data is missing
   bool loading = false;
   bool sync_in_progress = false;
   bool replication_paused_for_dump = false;
@@ -92,5 +102,17 @@ ReadinessVerdict EvaluateReadiness(const ReadinessInputs& inputs);
  * on GET /replication/status and in the structured log.
  */
 std::string ReplicationErrorSummary(const mysql::IBinlogReader& reader);
+
+/**
+ * @brief Message for a read refused because a SYNC is rebuilding the table.
+ * @param table Table name, already escaped for the surface that sends it.
+ */
+std::string TableSynchronizingMessage(std::string_view table);
+
+/**
+ * @brief Message for a read refused because the table has no initial data yet.
+ * @param table Table name, already escaped for the surface that sends it.
+ */
+std::string TableNotInitializedMessage(std::string_view table);
 
 }  // namespace mygramdb::server

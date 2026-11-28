@@ -221,4 +221,31 @@ TEST_F(ServerWiringTest, RuntimeRateLimitChangeAppliesToHttp) {
   EXPECT_EQ(second->status, 429) << "a runtime SET api.rate_limiting.* did not reach the HTTP surface";
 }
 
+/**
+ * @brief The hooks the orchestrator builds gate an uninitialized table on both surfaces
+ *
+ * With no startup load configured the table stays uninitialized: TCP and HTTP
+ * refuse it with 6029 and readiness reports the initial-data reason.
+ */
+TEST_F(ServerWiringTest, UninitializedTableIsRefusedAndNotReady) {
+  ASSERT_NO_FATAL_FAILURE(StartOrchestrator(MakeServerConfig()));
+
+  auto* tcp_server = orchestrator_->GetTcpServerForTesting();
+  ASSERT_NE(tcp_server, nullptr);
+  const std::string tcp_reply = SendTcpCommand(tcp_server->GetPort(), std::string("COUNT ") + kTableKey + " wiring");
+  EXPECT_EQ(tcp_reply.rfind("ERROR 6029 ", 0), 0U) << tcp_reply;
+  EXPECT_NE(tcp_reply.find("has no initial data yet"), std::string::npos) << tcp_reply;
+
+  httplib::Client client("127.0.0.1", HttpPort());
+  auto count = client.Post(kCountPath, kCountBody, "application/json");
+  ASSERT_TRUE(count) << "the HTTP surface did not answer";
+  EXPECT_EQ(count->status, 503) << count->body;
+  EXPECT_NE(count->body.find("6029"), std::string::npos) << count->body;
+
+  auto ready = client.Get("/health/ready");
+  ASSERT_TRUE(ready) << "the HTTP surface did not answer";
+  EXPECT_EQ(ready->status, 503) << ready->body;
+  EXPECT_NE(ready->body.find("Initial data has not been loaded"), std::string::npos) << ready->body;
+}
+
 }  // namespace

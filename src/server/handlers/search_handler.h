@@ -6,6 +6,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <shared_mutex>
 #include <string>
 #include <vector>
@@ -110,12 +111,14 @@ class SearchHandler : public CommandHandler {
    * execution (cache lookup, fuzzy/synonym/standard paths, NOT/filter/verify
    * application, cache insertion) lives entirely in search_pipeline.
    *
-   * @param query Parsed query
+   * @param query Parsed query whose table is the key returned by CheckTableAvailable()
    * @param conn_ctx Connection context (for debug mode)
+   * @param request_start Handler entry, taken before the table gate; start of the logged latency
    * @param[out] output Pipeline output
    * @return Empty string on success, or error response string on failure
    */
-  std::string ExecuteSearchPipeline(const query::Query& query, ConnectionContext& conn_ctx, PipelineOutput& output);
+  std::string ExecuteSearchPipeline(const query::Query& query, ConnectionContext& conn_ctx,
+                                    std::chrono::steady_clock::time_point request_start, PipelineOutput& output);
 
   /**
    * @brief Build FullPipelineParams from the connection's table context.

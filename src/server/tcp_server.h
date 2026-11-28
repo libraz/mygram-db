@@ -27,6 +27,7 @@
 #include "server/server_stats.h"
 #include "server/server_types.h"
 #include "server/snapshot_scheduler.h"
+#include "server/sync_outcome.h"
 #include "server/table_catalog.h"
 #include "server/thread_pool.h"
 #include "storage/document_store.h"
@@ -63,8 +64,6 @@ class RuntimeVariableManager;
 
 namespace mygramdb::server {
 
-using SyncCompletionCallback = std::function<void(const std::string&)>;
-using InitialDataReadyChecker = std::function<bool()>;
 using BeforeAcceptCallback = std::function<mygram::utils::Expected<void, mygram::utils::Error>(cache::CacheManager*)>;
 
 /**
@@ -83,11 +82,11 @@ class TcpServer {
    * @param dump_dir Dump directory path
    * @param full_config Full application configuration (for CONFIG command)
    * @param binlog_reader Optional BinlogReader for replication status
+   * @param initial_data Initial-load hooks shared with handlers, HTTP and SYNC
    */
   TcpServer(ServerConfig config, std::unordered_map<std::string, TableContext*> table_contexts,
             std::string dump_dir = "./dumps", const config::Config* full_config = nullptr,
-            mysql::IBinlogReader* binlog_reader = nullptr, SyncCompletionCallback sync_completion_callback = {},
-            InitialDataReadyChecker initial_data_ready_checker = {});
+            mysql::IBinlogReader* binlog_reader = nullptr, InitialDataHooks initial_data = {});
 
   ~TcpServer();
 
@@ -187,6 +186,9 @@ class TcpServer {
    */
   void AttachTo(HttpServer& http_server);
 
+  /// Receives every SYNC outcome; set before Start().
+  void SetSyncOutcomeObserver(SyncOutcomeObserver observer) { sync_outcome_observer_ = std::move(observer); }
+
   /**
    * @brief Get cache manager pointer (for HttpServer)
    */
@@ -271,8 +273,8 @@ class TcpServer {
   std::unique_ptr<SyncOperationManager> sync_manager_;
   std::function<bool(int)> sync_shutdown_wait_hook_for_test_;
 #endif
-  SyncCompletionCallback sync_completion_callback_;
-  InitialDataReadyChecker initial_data_ready_checker_;
+  InitialDataHooks initial_data_;
+  SyncOutcomeObserver sync_outcome_observer_;
 
   // Legacy fields (for backward compatibility during migration)
   std::unordered_map<std::string, TableContext*> table_contexts_;

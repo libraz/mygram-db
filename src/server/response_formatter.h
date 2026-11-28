@@ -16,6 +16,7 @@
 #include "config/config.h"
 #include "index/index.h"
 #include "query/query_parser.h"
+#include "server/readiness.h"
 #include "server/server_stats.h"
 #include "server/server_types.h"
 #include "storage/document_store.h"
@@ -108,13 +109,16 @@ class ResponseFormatter {
    * @param table_contexts Map of table contexts (for table names only)
    * @param binlog_reader Optional binlog reader for replication info
    * @param cache_manager Optional cache manager for cache statistics
+   * @param readiness Verdict rendered as data_initialized, readiness and, when not ready, readiness_reason
+   * @param include_replication Whether the replication section is shown
    * @return Formatted response
    */
   static std::string FormatInfoResponse(const AggregatedMetrics& metrics, const ServerStats& stats,
                                         const std::unordered_map<std::string, TableContext*>& table_contexts,
                                         mysql::IBinlogReader* binlog_reader = nullptr,
-                                        cache::CacheManager* cache_manager = nullptr, bool data_initialized = true,
-                                        bool ready = true, bool include_replication = true);
+                                        cache::CacheManager* cache_manager = nullptr,
+                                        const ReadinessVerdict& readiness = ReadinessVerdict{},
+                                        bool include_replication = true);
 
   /**
    * @brief Format SAVE response

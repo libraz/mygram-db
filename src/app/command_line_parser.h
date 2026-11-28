@@ -25,6 +25,7 @@ struct CommandLineArgs {
   std::string schema_file;  ///< Optional JSON Schema file path
   bool daemon_mode = false;
   bool config_test_mode = false;
+  bool check_source_mode = false;  ///< Also check the source MySQL; implies config_test_mode
   bool show_help = false;
   bool show_version = false;
   bool show_surface = false;  ///< Print the static external surface and exit
@@ -49,6 +50,7 @@ class CommandLineParser {
    * - -c, --config <file>: Configuration file path
    * - -d, --daemon: Run as daemon (background process)
    * - -t, --config-test: Test configuration file and exit
+   * - --check-source: Test configuration, then check the source MySQL the way startup does, and exit
    * - -s, --schema <file>: Use custom JSON Schema
    * - -h, --help: Show help message
    * - -v, --version: Show version information

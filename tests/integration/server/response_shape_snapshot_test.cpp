@@ -373,6 +373,9 @@ class ResponseShapeSnapshotTest : public ::testing::Test {
   }
 
   void TearDown() override {
+    if (not_ready_tcp_ && not_ready_tcp_->IsRunning()) {
+      static_cast<void>(not_ready_tcp_->Stop());
+    }
     if (limited_http_ && limited_http_->IsRunning()) {
       limited_http_->Stop();
     }
@@ -476,7 +479,7 @@ class ResponseShapeSnapshotTest : public ::testing::Test {
           http_cfg, table_contexts_, config_.get(), /*binlog_reader=*/nullptr, tcp_server_->GetCacheManager(),
           /*loading=*/nullptr, tcp_server_->GetMutableStats(), /*rate_limiter=*/nullptr,
           tcp_server_->GetReplicationPausedForDumpFlag(), /*sync_manager=*/nullptr,
-          std::function<bool(const std::string&)>{}, std::function<bool()>{}, std::function<bool()>{},
+          std::function<bool(const std::string&)>{}, std::function<bool()>{}, InitialDataHooks{},
           tcp_server_->GetThreadPool());
       candidate_server->SetOptimizeCallback(
           [this](const std::string& table) { return tcp_server_->HandleOptimizeRequest(table); });
@@ -601,6 +604,25 @@ class ResponseShapeSnapshotTest : public ::testing::Test {
     static_cast<void>(limited_tcp_->Stop());
   }
 
+  /// INFO from a server whose tables have not received their initial data.
+  void RecordNotReadyCases() {
+    ServerConfig tcp_cfg;
+    tcp_cfg.host = "127.0.0.1";
+    tcp_cfg.port = 0;
+    tcp_cfg.allow_cidrs = {"127.0.0.1/32"};
+    InitialDataHooks not_loaded;
+    not_loaded.is_ready = [] { return false; };
+    not_ready_tcp_ =
+        std::make_unique<TcpServer>(tcp_cfg, table_contexts_, temp_dir_.string(), config_.get(), nullptr, not_loaded);
+    ASSERT_TRUE(not_ready_tcp_->Start());
+
+    TcpSession session;
+    ASSERT_TRUE(session.Open(not_ready_tcp_->GetPort()));
+    RecordTcp(session, "INFO not ready", "INFO");
+    session.Close();
+    static_cast<void>(not_ready_tcp_->Stop());
+  }
+
   /// Drain an asynchronous DUMP SAVE without recording the poll responses, so
   /// the number of polls never leaks into the golden.
   void WaitForDumpIdle(TcpSession& session) {
@@ -622,6 +644,7 @@ class ResponseShapeSnapshotTest : public ::testing::Test {
   std::unique_ptr<config::Config> limited_config_;
   std::unique_ptr<TcpServer> limited_tcp_;
   std::unique_ptr<HttpServer> limited_http_;
+  std::unique_ptr<TcpServer> not_ready_tcp_;
   std::filesystem::path temp_dir_;
   uint16_t tcp_port_ = 0;
   uint16_t http_port_ = 0;
@@ -872,6 +895,7 @@ TEST_F(ResponseShapeSnapshotTest, ResponseShapesMatchGolden) {
   admin.Close();
 
   RecordRateLimitCases();
+  RecordNotReadyCases();
 
   // --- Compare --------------------------------------------------------------
   const std::string actual = Normalize(Join(blocks_));

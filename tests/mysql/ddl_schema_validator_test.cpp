@@ -102,6 +102,39 @@ TEST(DDLSchemaValidatorTest, FilterTypeMustMatchConfiguredValueDomain) {
   EXPECT_NE(result.error().message().find("expects type 'int'"), std::string::npos);
 }
 
+TEST(FilterTypeSuggestion, AggregatesMismatchesInConfiguredOrder) {
+  auto config = MakeConfig();
+  config.database.clear();
+  config.name = "comics";
+  config.required_filters[0].name = "comic_type_id";
+  config.filters.push_back({"flag", "int", false, false, ""});
+
+  auto columns = MakeColumns();
+  columns[2].name = "comic_type_id";
+  columns[2].column_type = "tinyint unsigned";
+  columns.insert(columns.begin(), {"flag", "tinyint(1)", "", false, "", "", ""});
+
+  auto result = DDLSchemaValidator::ValidateMetadata(config, columns, true);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kMySQLInvalidSchema);
+  EXPECT_EQ(result.error().message(),
+            "Configured filter column 'comic_type_id' expects type 'int' but MySQL reports 'tinyint unsigned' in "
+            "'comics' (use type: tinyint_unsigned); Configured filter column 'flag' expects type 'int' but MySQL "
+            "reports 'tinyint(1)' in 'comics' (use one of: tinyint, boolean)");
+}
+
+TEST(FilterTypeSuggestion, ExplainsWhenNoFilterTypeAcceptsTheColumn) {
+  auto columns = MakeColumns();
+  columns[2].column_type = "decimal(10,2)";
+
+  auto result = DDLSchemaValidator::ValidateMetadata(MakeConfig(), columns, true);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kMySQLInvalidSchema);
+  EXPECT_EQ(result.error().message(),
+            "Configured filter column 'status' expects type 'int' but MySQL reports 'decimal(10,2)' in "
+            "'testdb.articles' (no filter type accepts this column type)");
+}
+
 TEST(DDLSchemaValidatorTest, ConfiguredColumnTypeChangeChangesFingerprint) {
   const auto config = MakeConfig();
   auto before = DDLSchemaValidator::ValidateMetadata(config, MakeColumns(), true);

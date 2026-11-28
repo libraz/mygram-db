@@ -45,6 +45,20 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_TIMEOUT 30
   )
 
+  add_executable(source_requirements_test
+    source_requirements_test.cpp
+  )
+
+  target_link_libraries(source_requirements_test
+    mygramdb_mysql
+    GTest::gtest_main
+  )
+
+  gtest_discover_tests(source_requirements_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+  )
+
   # ENUM/SET field decoder tests
   add_executable(rows_parser_enum_set_test
     rows_parser_enum_set_test.cpp

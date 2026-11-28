@@ -17,6 +17,8 @@
 #include <unordered_set>
 #include <vector>
 
+#include "app/exit_status.h"
+#include "app/startup_loader.h"
 #include "config/config.h"
 #include "mysql/binlog_reader_interface.h"
 #include "server/server_types.h"
@@ -45,19 +47,20 @@ using mygram::utils::Expected;
 class SignalManager;
 
 /**
- * @brief Tracks whether every configured table has an initialized snapshot.
+ * @brief Tracks whether every configured table has its initial data.
  *
- * Startup snapshot construction initializes all tables at once. With
- * auto_initial_snapshot disabled, successful per-table SYNC operations mark
- * tables individually and readiness becomes true only after all configured
- * tables have completed.
+ * Every table starts uninitialized. A completed SYNC (operator or startup
+ * loader), a startup dump restore or DUMP LOAD marks tables, and readiness
+ * becomes true only after all configured tables are marked.
  */
 class InitialDataReadinessTracker {
  public:
-  InitialDataReadinessTracker(const std::vector<config::TableConfig>& tables, bool initialized);
+  explicit InitialDataReadinessTracker(const std::vector<config::TableConfig>& tables);
 
   void MarkTableInitialized(const std::string& table_name);
   [[nodiscard]] bool IsReady() const;
+  /// True for initialized tables and for names outside the configured set.
+  [[nodiscard]] bool IsTableInitialized(const std::string& table_name) const;
 
  private:
   mutable std::mutex mutex_;
@@ -153,8 +156,9 @@ struct StartupConnectRetryPolicy {
 /**
  * @brief Attempt a MySQL connection with bounded exponential-backoff retry.
  *
- * Retries transient startup connection failures until the attempt succeeds or
- * the attempt budget is exhausted. A `mysql_connection_retry` structured log
+ * Retries startup connection failures until the attempt succeeds or the attempt
+ * budget is exhausted. Refused credentials (kMySQLAuthFailed) return at once:
+ * retrying cannot change the answer. A `mysql_connection_retry` structured log
  * event is emitted before each retry so the wait is observable.
  *
  * @param attempt   Callable performing a single connection attempt.
@@ -162,11 +166,14 @@ struct StartupConnectRetryPolicy {
  * @param sleep_ms  Callable sleeping for the given milliseconds (injected for testability).
  * @param shutdown_requested Consulted before and after every backoff; an empty function never cancels.
  * @return Expected<void, Error> - success, kCancelled once shutdown is requested,
- *         or the last connection error after all attempts are exhausted.
+ *         or the last connection error with its original code.
  */
 Expected<void, mygram::utils::Error> ConnectWithStartupRetry(
     const std::function<Expected<void, mygram::utils::Error>()>& attempt, const StartupConnectRetryPolicy& policy,
     const std::function<void(int)>& sleep_ms, const std::function<bool()>& shutdown_requested = {});
+
+/// Startup's report of a failed source connection, shared with `--check-source`; keeps the code.
+[[nodiscard]] mygram::utils::Error DescribeStartupConnectFailure(const mygram::utils::Error& error);
 
 /**
  * @brief Resolve the configured replication start GTID.
@@ -199,7 +206,7 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
  *
  * Responsibilities:
  * - Initialize table contexts (Index, DocumentStore)
- * - Build snapshots (if auto_initial_snapshot enabled)
+ * - Restore the startup dump (if dump.load_on_startup) and run the startup loader after listen
  * - Initialize MySQL connection and BinlogReader
  * - Start TCP/HTTP servers
  * - Handle config changes affecting MySQL connection
@@ -212,7 +219,7 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
  * Dependency Order:
  * 1. Table contexts (no dependencies)
  * 2. MySQL connection (independent)
- * 3. Snapshots (requires MySQL + table contexts)
+ * 3. Startup dump restore (requires MySQL + table contexts)
  * 4. BinlogReader (requires MySQL + table contexts)
  * 5. TCP server (requires all above)
  * 6. HTTP server (requires TCP server's cache manager)
@@ -255,14 +262,15 @@ class ServerOrchestrator {
    * Initialization order:
    * 1. Table contexts (Index, DocumentStore)
    * 2. MySQL connection
-   * 3. Snapshot building (if enabled)
+   * 3. Startup dump restore (if enabled)
    * 4. BinlogReader initialization
    * 5. TCP server initialization
    * 6. HTTP server initialization (if enabled)
    *
    * Note: This method does NOT start servers (use Start() for that)
+   * The failure carries the kind that decides the process exit status.
    */
-  Expected<void, mygram::utils::Error> Initialize();
+  Expected<void, StartupFailure> Initialize();
 
   /**
    * @brief Start all server components
@@ -272,13 +280,16 @@ class ServerOrchestrator {
    * - BinlogReader (if GTID available)
    * - TCP server
    * - HTTP server (if enabled)
+   * - Startup loader thread, after both listen
+   * Every start failure is kRuntime.
    */
-  Expected<void, mygram::utils::Error> Start();
+  Expected<void, StartupFailure> Start();
 
   /**
    * @brief Stop all server components (reverse order)
    *
    * Shutdown order:
+   * 0. Startup loader (stopped and joined first)
    * 1. HTTP server (if running)
    * 2. TCP server
    * 3. BinlogReader (if running)
@@ -304,13 +315,16 @@ class ServerOrchestrator {
 
   // Initialization steps
   Expected<void, mygram::utils::Error> InitializeTables();
-  Expected<void, mygram::utils::Error> InitializeMySQL();
-  Expected<void, mygram::utils::Error> BuildSnapshots();
+  Expected<void, StartupFailure> InitializeMySQL();
+  Expected<void, mygram::utils::Error> RestoreStartupDump();
+  /// Whether the startup loader has tables to load; valid once RestoreStartupDump has run.
+  [[nodiscard]] bool StartupLoadRuns() const;
   Expected<void, mygram::utils::Error> InitializeBinlogReader();
   Expected<void, mygram::utils::Error> InitializeServers();
   Expected<void, mygram::utils::Error> StartInternal();
   void RollbackPartialStartup() noexcept;
   void RegisterRuntimeCallbacks();
+  void LogServerReadyOnce();
   std::unordered_map<std::string, server::TableContext*> BuildTableContextPointerMap();
 
   // Dependencies (non-owning)
@@ -322,19 +336,23 @@ class ServerOrchestrator {
   std::unique_ptr<mysql::Connection> mysql_connection_;
   std::unique_ptr<mysql::BinlogReader> binlog_reader_;
 #endif
-  // ~ServerOrchestrator resets tcp_server_ before http_server_ and initial_data_readiness_.
+  InitialDataReadinessTracker initial_data_readiness_;
+  // SYNC workers report to the loader until ~TcpServer drains them, so it outlives tcp_server_.
+  std::unique_ptr<StartupLoader> startup_loader_;
+  // ~ServerOrchestrator resets tcp_server_ before http_server_ and startup_loader_.
   std::unique_ptr<server::TcpServer> tcp_server_;
   std::unique_ptr<server::HttpServer> http_server_;
-  InitialDataReadinessTracker initial_data_readiness_;
 
   // State
-  std::string snapshot_gtid_;                 ///< Captured during snapshot build
-  std::string snapshot_catchup_target_gtid_;  ///< Position captured after the snapshot transaction completed
+  std::string snapshot_gtid_;                 ///< GTID of the restored startup dump
+  std::string snapshot_catchup_target_gtid_;  ///< Position captured after the startup dump restore
   bool restored_from_dump_ = false;           ///< Tables came from the startup dump, not a MySQL snapshot
   /// Why the catch-up target could not be captured after a startup dump restore.
   std::optional<mygram::utils::Error> snapshot_catchup_target_error_;
   std::atomic<bool> initialized_{false};
   std::atomic<bool> started_{false};
+  std::atomic<bool> listening_{false};
+  std::atomic<bool> server_ready_logged_{false};
 };
 
 }  // namespace app

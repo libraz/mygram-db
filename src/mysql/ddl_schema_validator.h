@@ -46,6 +46,7 @@ class DDLSchemaValidator {
   static mygram::utils::Expected<ConfiguredTableSchema, mygram::utils::Error> Capture(
       Connection& connection, const config::TableConfig& table_config);
 
+  /// Filter type mismatches are reported together in configured filter order.
   static mygram::utils::Expected<ConfiguredTableSchema, mygram::utils::Error> ValidateMetadata(
       const config::TableConfig& table_config, const std::vector<DDLColumnMetadata>& columns,
       bool primary_key_is_unique);

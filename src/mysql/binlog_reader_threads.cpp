@@ -142,8 +142,8 @@ bool BinlogReader::ShouldStopForProcessingFailure(ProcessingFailureKind kind, co
 }
 
 BinlogReader::ProcessingFailureKind BinlogReader::ClassifyProcessingFailure(mygram::utils::ErrorCode code) {
-  return IsRetryableSchemaValidationError(code) ? ProcessingFailureKind::kTransientTransport
-                                                : ProcessingFailureKind::kDeterministic;
+  return IsTransientSourceError(code) ? ProcessingFailureKind::kTransientTransport
+                                      : ProcessingFailureKind::kDeterministic;
 }
 
 void BinlogReader::PublishProcessingFailure(ProcessingFailureKind kind) {
@@ -655,7 +655,7 @@ void BinlogReader::ReaderThreadFunc() {
             .Field("context", "after_reconnect")
             .Field("error", GetLastError())
             .Error();
-        if (IsRetryableSchemaValidationError(GetLastErrorObject().code())) {
+        if (IsTransientSourceError(GetLastErrorObject().code())) {
           return 0;  // Retry transient validation failure with backoff.
         }
         return -1;  // Semantic validation failure: stop replication.

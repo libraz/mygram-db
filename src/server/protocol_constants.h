@@ -53,6 +53,15 @@ inline constexpr std::string_view kOkOptimizedPrefix = "OK OPTIMIZED";
 inline constexpr std::string_view kOkSyncPrefix = "OK SYNC ";
 inline constexpr std::string_view kOkSyncStatusPrefix = "OK SYNC_STATUS";
 
+/// INFO field carrying the readiness verdict (`ready` / `not_ready`).
+inline constexpr std::string_view kInfoReadinessKey = "readiness";
+/// INFO field carrying the reason of a not-ready verdict.
+inline constexpr std::string_view kInfoReadinessReasonKey = "readiness_reason";
+/// Value of the INFO readiness field when the server is not ready.
+inline constexpr std::string_view kInfoReadinessNotReady = "not_ready";
+/// Readiness reason for a table the automatic initial load gave up on; `mygram-cli --wait-ready` matches it.
+inline constexpr std::string_view kReadinessReasonNeedsOperator = "Initial load failed and needs operator action";
+
 constexpr size_t kOkPrefixLen = kOkPrefix.size();
 constexpr size_t kPlusOkPrefixLen = kPlusOkPrefix.size();
 constexpr size_t kErrorPrefixLen = kErrorPrefix.size();

@@ -323,7 +323,8 @@ struct FlagDescriptor {
 void AppendCliFlags(std::ostringstream& out) {
   out << "[cli-flags]\n";
   // Sorted by the flag spelling so the section does not track parse order.
-  constexpr std::array<FlagDescriptor, 7> kFlags = {{
+  constexpr std::array<FlagDescriptor, 8> kFlags = {{
+      {"--check-source", false, ""},
       {"--print-surface", false, ""},
       {"-c,--config", true, ""},
       {"-d,--daemon", false, ""},

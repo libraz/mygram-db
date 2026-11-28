@@ -35,6 +35,7 @@
 #include "server/rate_limiter.h"
 #include "server/readiness.h"
 #include "server/server_stats.h"
+#include "server/server_types.h"
 #include "server/statistics_service.h"
 #include "storage/document_store.h"
 #include "utils/constants.h"
@@ -165,7 +166,7 @@ class HttpServer {
              ServerStats* tcp_stats = nullptr, std::shared_ptr<RateLimiter> rate_limiter = nullptr,
              std::atomic<bool>* replication_paused_for_dump = nullptr, SyncOperationManager* sync_manager = nullptr,
              std::function<bool(const std::string&)> table_syncing_checker = {},
-             std::function<bool()> any_syncing_checker = {}, std::function<bool()> initial_data_ready_checker = {},
+             std::function<bool()> any_syncing_checker = {}, InitialDataHooks initial_data = {},
              ThreadPool* thread_pool = nullptr);
 
   ~HttpServer();
@@ -240,7 +241,7 @@ class HttpServer {
     SyncOperationManager* sync_manager = nullptr;
     std::function<bool(const std::string&)> table_syncing_checker;
     std::function<bool()> any_syncing_checker;
-    std::function<bool()> initial_data_ready_checker;
+    InitialDataHooks initial_data;
     OptimizeCallback optimize_callback;
   };
 
@@ -455,7 +456,7 @@ class HttpServer {
   SyncOperationManager* sync_manager_ = nullptr;
   std::function<bool(const std::string&)> table_syncing_checker_;
   std::function<bool()> any_syncing_checker_;
-  std::function<bool()> initial_data_ready_checker_;
+  InitialDataHooks initial_data_;
   OptimizeCallback optimize_callback_;
 
   /**
@@ -564,9 +565,16 @@ class HttpServer {
   TableContextLookup ResolveHttpTableContext(const std::string& table_name);
 
   /**
-   * @brief Send HTTP 503 when the resolved table is currently synchronizing.
+   * @brief Send HTTP 503 when the resolved table is synchronizing or has no initial data yet.
+   *
+   * Runs after the loading check and ResolveHttpTableContext(), matching the TCP
+   * order: loading, table resolution, synchronization, initial data.
+   *
+   * @param table_key Key returned by ResolveHttpTableContext().
+   * @param res Response that receives the error.
+   * @return True when a response was sent.
    */
-  bool RejectIfTableSyncing(const std::string& table_key, httplib::Response& res) const;
+  bool RejectIfTableUnavailable(const std::string& table_key, httplib::Response& res) const;
 
   /** Validate the common JSON/table preamble shared by search, count, and facet. */
   std::optional<PreparedHttpRequest> PrepareHttpJsonRequest(const httplib::Request& req, httplib::Response& res);

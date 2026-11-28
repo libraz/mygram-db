@@ -16,6 +16,7 @@
 #include "server/readiness.h"
 #include "server/statistics_service.h"
 #ifdef USE_MYSQL
+#include "mysql/required_filter_predicate.h"
 #include "server/sync_operation_manager.h"
 #endif
 #include "server/table_catalog.h"
@@ -59,7 +60,8 @@ std::string AdminHandler::Handle(const query::Query& query, ConnectionContext& c
       // render, then format it for TCP clients that have no health endpoint.
       ReadinessInputs readiness;
       readiness.binlog_reader = ctx_.binlog_reader;
-      readiness.data_initialized = ctx_.initial_data_ready_checker ? ctx_.initial_data_ready_checker() : true;
+      readiness.data_initialized = ctx_.initial_data.IsReady();
+      readiness.load_phase = ctx_.initial_data.LoadPhase();
       readiness.loading = ctx_.dump_load_in_progress.load(std::memory_order_acquire);
       readiness.replication_paused_for_dump = ctx_.replication_paused_for_dump.load(std::memory_order_acquire);
 #ifdef USE_MYSQL
@@ -68,7 +70,7 @@ std::string AdminHandler::Handle(const query::Query& query, ConnectionContext& c
       const ReadinessVerdict verdict = EvaluateReadiness(readiness);
       const bool include_replication = ctx_.admin_token.empty() || conn_ctx.admin_authenticated;
       return ResponseFormatter::FormatInfoResponse(metrics, ctx_.stats, tables, ctx_.binlog_reader, ctx_.cache_manager,
-                                                   verdict.data_initialized, verdict.ready, include_replication);
+                                                   verdict, include_replication);
     }
 
     case query::QueryType::CONFIG_HELP:
@@ -237,24 +239,34 @@ std::string AdminHandler::HandleConfigVerify(const std::string& filepath) const 
     ::close(probe_fd);
   }
 
-  // Try to load and validate the configuration file
-  auto config_result = config::LoadConfigForValidationWithSchemaText(
-      canonical_path, ctx_.full_config != nullptr ? ctx_.full_config->custom_schema : std::string{});
-  if (!config_result) {
-    // Logged at WARN: this is a client-input validation failure (user supplied
-    // a bad YAML), not a server-side system error, so it should not raise
-    // operator alerts. Event renamed from "server_error" to "config_verify_failed"
-    // for clearer attribution.
+  // Logged at WARN: this is a client-input validation failure (user supplied
+  // a bad YAML), not a server-side system error, so it should not raise
+  // operator alerts. Event renamed from "server_error" to "config_verify_failed"
+  // for clearer attribution.
+  auto reject = [&filepath](const mygram::utils::Error& error) {
     mygram::utils::StructuredLog()
         .Event("config_verify_failed")
         .Field("operation", "config_verify")
         .Field("filepath", filepath)
-        .FieldError(config_result.error())
+        .FieldError(error)
         .Warn();
     return ResponseFormatter::FormatError(mygram::utils::MakeError(
-        config_result.error().code(),
-        std::string("Configuration validation failed:\r\n  ") + config_result.error().message()));
+        error.code(), std::string("Configuration validation failed:\r\n  ") + error.message()));
+  };
+
+  // Try to load and validate the configuration file
+  auto config_result = config::LoadConfigForValidationWithSchemaText(
+      canonical_path, ctx_.full_config != nullptr ? ctx_.full_config->custom_schema : std::string{});
+  if (!config_result) {
+    return reject(config_result.error());
   }
+
+#ifdef USE_MYSQL
+  // Startup rejects these values when the configuration is loaded, so CONFIG VERIFY must too.
+  if (auto value_errors = mysql::ValidateRequiredFilterValues(*config_result); !value_errors.empty()) {
+    return reject(value_errors.front());
+  }
+#endif
 
   config::Config test_config = *config_result;
 

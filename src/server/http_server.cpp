@@ -596,7 +596,7 @@ HttpServer::HttpServer(HttpServerConfig config, std::unordered_map<std::string, 
                        std::shared_ptr<RateLimiter> rate_limiter, std::atomic<bool>* replication_paused_for_dump,
                        SyncOperationManager* sync_manager,
                        std::function<bool(const std::string&)> table_syncing_checker,
-                       std::function<bool()> any_syncing_checker, std::function<bool()> initial_data_ready_checker,
+                       std::function<bool()> any_syncing_checker, InitialDataHooks initial_data,
                        ThreadPool* thread_pool)
     : config_(std::move(config)),
       table_contexts_(std::move(table_contexts)),
@@ -611,7 +611,7 @@ HttpServer::HttpServer(HttpServerConfig config, std::unordered_map<std::string, 
       sync_manager_(sync_manager),
       table_syncing_checker_(std::move(table_syncing_checker)),
       any_syncing_checker_(std::move(any_syncing_checker)),
-      initial_data_ready_checker_(std::move(initial_data_ready_checker)) {
+      initial_data_(std::move(initial_data)) {
   parsed_allow_cidrs_ = mygram::utils::ParseAllowCidrs(config_.allow_cidrs);
 
   if (full_config_ != nullptr) {
@@ -700,7 +700,7 @@ void HttpServer::AdoptSharedComponents(SharedComponents components) {
   sync_manager_ = components.sync_manager;
   table_syncing_checker_ = std::move(components.table_syncing_checker);
   any_syncing_checker_ = std::move(components.any_syncing_checker);
-  initial_data_ready_checker_ = std::move(components.initial_data_ready_checker);
+  initial_data_ = std::move(components.initial_data);
   optimize_callback_ = std::move(components.optimize_callback);
   components_adopted_ = true;
 }
@@ -1148,28 +1148,23 @@ HttpServer::TableContextLookup HttpServer::ResolveHttpTableContext(const std::st
   return result;
 }
 
-bool HttpServer::RejectIfTableSyncing(const std::string& table_key, httplib::Response& res) const {
-  if (table_syncing_checker_ && table_syncing_checker_(table_key)) {
-    SendError(res, MakeError(ErrorCode::kServerNotReady,
-                             "Table '" + table_key + "' is synchronizing, please try again later"));
+bool HttpServer::RejectIfTableUnavailable(const std::string& table_key, httplib::Response& res) const {
+  bool syncing = table_syncing_checker_ && table_syncing_checker_(table_key);
+#ifdef USE_MYSQL
+  if (!syncing && sync_manager_ != nullptr) {
+    const auto syncing_tables = sync_manager_->GetSyncingTables();
+    syncing = syncing_tables.find(table_key) != syncing_tables.end();
+  }
+#endif
+  if (syncing) {
+    SendError(res, MakeError(ErrorCode::kServerNotReady, TableSynchronizingMessage(table_key)));
     return true;
   }
-#ifdef USE_MYSQL
-  if (sync_manager_ == nullptr || table_key.empty()) {
-    return false;
+  if (!initial_data_.IsTableInitialized(table_key)) {
+    SendError(res, MakeError(ErrorCode::kServerNotReady, TableNotInitializedMessage(table_key)));
+    return true;
   }
-  const auto syncing_tables = sync_manager_->GetSyncingTables();
-  if (syncing_tables.find(table_key) == syncing_tables.end()) {
-    return false;
-  }
-  SendError(
-      res, MakeError(ErrorCode::kServerNotReady, "Table '" + table_key + "' is synchronizing, please try again later"));
-  return true;
-#else
-  (void)table_key;
-  (void)res;
   return false;
-#endif
 }
 
 std::optional<HttpServer::PreparedHttpRequest> HttpServer::PrepareHttpJsonRequest(const httplib::Request& req,
@@ -1189,7 +1184,7 @@ std::optional<HttpServer::PreparedHttpRequest> HttpServer::PrepareHttpJsonReques
     SendError(res, lookup.error.value());
     return std::nullopt;
   }
-  if (RejectIfTableSyncing(lookup.table_key, res)) {
+  if (RejectIfTableUnavailable(lookup.table_key, res)) {
     return std::nullopt;
   }
 
@@ -1650,7 +1645,7 @@ void HttpServer::HandleGet(const httplib::Request& req, httplib::Response& res) 
       SendError(res, lookup.error.value());
       return;
     }
-    if (RejectIfTableSyncing(lookup.table_key, res)) {
+    if (RejectIfTableUnavailable(lookup.table_key, res)) {
       return;
     }
     std::shared_lock<std::shared_mutex> generation_lock(*lookup.table_ctx->generation_mutex);
@@ -1842,7 +1837,8 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
 ReadinessInputs HttpServer::CurrentReadinessInputs() const {
   ReadinessInputs inputs;
   inputs.binlog_reader = binlog_reader_;
-  inputs.data_initialized = initial_data_ready_checker_ ? initial_data_ready_checker_() : true;
+  inputs.data_initialized = initial_data_.IsReady();
+  inputs.load_phase = initial_data_.LoadPhase();
   inputs.loading = loading_ != nullptr && loading_->load();
   inputs.replication_paused_for_dump =
       replication_paused_for_dump_ != nullptr && replication_paused_for_dump_->load(std::memory_order_acquire);

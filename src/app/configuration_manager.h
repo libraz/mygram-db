@@ -46,7 +46,8 @@ class ConfigurationManager {
    * This factory method:
    * 1. Loads configuration from file
    * 2. Validates against schema
-   * 3. Returns manager instance if valid, error otherwise
+   * 3. Resolves every required filter value against its type (kConfigInvalidValue)
+   * 4. Returns manager instance if valid, error otherwise
    */
   static Expected<std::unique_ptr<ConfigurationManager>, mygram::utils::Error> Create(
       const std::string& config_file, const std::string& schema_file = "");
@@ -66,8 +67,8 @@ class ConfigurationManager {
   const config::Config& GetConfig() const { return config_; }
 
   /**
-   * @brief Test mode: Print configuration details and exit
-   * @return Exit code (0 = success)
+   * @brief Test mode: validate referenced files and print configuration details
+   * @return Success, or the error after its message is printed to stderr
    *
    * This method validates referenced TLS and enabled synonym files, then
    * prints configuration details to stdout:
@@ -77,7 +78,7 @@ class ConfigurationManager {
    * - Replication settings
    * - Logging level
    */
-  int PrintConfigTest() const;
+  Expected<void, mygram::utils::Error> PrintConfigTest() const;
 
   /**
    * @brief Apply logging configuration

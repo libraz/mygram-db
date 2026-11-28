@@ -74,7 +74,7 @@ TEST(ApplicationLifecycleTest, CreationFailureReturnsBeforeGlobalLibraryTeardown
 
   const int result = mygramdb::app::RunApplicationInScope(std::move(application), errors);
 
-  EXPECT_EQ(result, 1);
+  EXPECT_EQ(result, mygramdb::app::kExitConfig);
   EXPECT_NE(errors.str().find("invalid configuration"), std::string::npos);
 }
 
@@ -628,7 +628,7 @@ TEST(InitialDataReadinessTrackerTest, ManualSyncRequiresEveryConfiguredTable) {
   second.database = "catalog";
   second.name = "categories";
 
-  mygramdb::app::InitialDataReadinessTracker tracker({first, second}, false);
+  mygramdb::app::InitialDataReadinessTracker tracker({first, second});
   EXPECT_FALSE(tracker.IsReady());
 
   tracker.MarkTableInitialized("catalog.products");
@@ -638,12 +638,14 @@ TEST(InitialDataReadinessTrackerTest, ManualSyncRequiresEveryConfiguredTable) {
   EXPECT_TRUE(tracker.IsReady());
 }
 
-TEST(InitialDataReadinessTrackerTest, StartupSnapshotInitializesAllTablesIncludingEmptyTables) {
+TEST(InitialDataReadinessTrackerTest, StartsUninitializedEvenForEmptySourceTables) {
   mygramdb::config::TableConfig table;
   table.database = "catalog";
   table.name = "empty_source";
 
-  mygramdb::app::InitialDataReadinessTracker tracker({table}, true);
+  mygramdb::app::InitialDataReadinessTracker tracker({table});
+  EXPECT_FALSE(tracker.IsReady());
+  tracker.MarkTableInitialized("catalog.empty_source");
   EXPECT_TRUE(tracker.IsReady());
 }
 
@@ -673,7 +675,8 @@ TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization
   ASSERT_TRUE(orchestrator);
   auto result = (*orchestrator)->Initialize();
   ASSERT_FALSE(result);
-  EXPECT_NE(result.error().message().find("Failed to load synonyms"), std::string::npos);
+  EXPECT_EQ(result.error().kind, mygramdb::app::StartupFailureKind::kConfiguration);
+  EXPECT_NE(result.error().error.message().find("Failed to load synonyms"), std::string::npos);
 }
 
 TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpServer) {
@@ -846,6 +849,31 @@ TEST(ServerOrchestratorStartupRetryTest, ShutdownAlreadyRequestedCancelsBeforeTh
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kCancelled);
   EXPECT_EQ(sleeps, 0);
+}
+
+TEST(StartupConnectAuthFailure, RefusedCredentialsStopRetryingAndKeepTheirCode) {
+  int attempts = 0;
+  int sleeps = 0;
+  auto result = mygramdb::app::ConnectWithStartupRetry(
+      [&attempts]() -> mygram::utils::Expected<void, mygram::utils::Error> {
+        ++attempts;
+        return mygram::utils::MakeUnexpected(
+            mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLAuthFailed, "Access denied"));
+      },
+      mygramdb::app::StartupConnectRetryPolicy{10, 500, 5000}, [&sleeps](int) { ++sleeps; });
+
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kMySQLAuthFailed);
+  EXPECT_EQ(attempts, 1);
+  EXPECT_EQ(sleeps, 0);
+}
+
+TEST(StartupConnectAuthFailure, StartupReportKeepsTheConnectCode) {
+  const auto described = mygramdb::app::DescribeStartupConnectFailure(
+      mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLAuthFailed, "Access denied"));
+
+  EXPECT_EQ(described.code(), mygram::utils::ErrorCode::kMySQLAuthFailed);
+  EXPECT_NE(described.message().find("Access denied"), std::string::npos) << described.message();
 }
 
 TEST(ServerOrchestratorStartupTest, CacheThatCannotBeEnabledAnswersSetWithCacheDisabled) {

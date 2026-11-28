@@ -436,3 +436,115 @@ TEST_F(CommandLineParserTest, PositionalConfigWithFlags) {
   EXPECT_TRUE(result->daemon_mode);
   EXPECT_TRUE(result->config_test_mode);
 }
+
+// ===========================================================================
+// --check-source
+// ===========================================================================
+
+class CheckSourceFlag : public ::testing::Test {};
+
+TEST_F(CheckSourceFlag, ImpliesTheConfigurationTest) {
+  ArgvBuilder builder;
+  builder.Add("--check-source").Add("-c").Add("config.yaml");
+
+  auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
+
+  ASSERT_TRUE(result.has_value()) << result.error().to_string();
+  EXPECT_TRUE(result->check_source_mode);
+  EXPECT_TRUE(result->config_test_mode);
+  EXPECT_EQ(result->config_file, "config.yaml");
+}
+
+TEST_F(CheckSourceFlag, AbsentByDefaultAndUnderConfigTest) {
+  ArgvBuilder plain;
+  plain.Add("config.yaml");
+  auto plain_result = CommandLineParser::Parse(plain.argc(), plain.argv());
+  ASSERT_TRUE(plain_result.has_value());
+  EXPECT_FALSE(plain_result->check_source_mode);
+
+  ArgvBuilder config_test;
+  config_test.Add("-t").Add("config.yaml");
+  auto config_test_result = CommandLineParser::Parse(config_test.argc(), config_test.argv());
+  ASSERT_TRUE(config_test_result.has_value());
+  EXPECT_FALSE(config_test_result->check_source_mode);
+}
+
+TEST_F(CheckSourceFlag, RepeatingOrCombiningWithConfigTestIsIdempotent) {
+  for (const std::vector<std::string>& extra :
+       {std::vector<std::string>{"--check-source", "--check-source"}, std::vector<std::string>{"-t", "--check-source"},
+        std::vector<std::string>{"--check-source", "--config-test"}}) {
+    ArgvBuilder builder;
+    for (const auto& arg : extra) {
+      builder.Add(arg);
+    }
+    builder.Add("config.yaml");
+
+    auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
+
+    ASSERT_TRUE(result.has_value()) << result.error().to_string();
+    EXPECT_TRUE(result->check_source_mode);
+    EXPECT_TRUE(result->config_test_mode);
+  }
+}
+
+TEST_F(CheckSourceFlag, TakesNoValue) {
+  for (const std::string& spelling :
+       {std::string("--check-source="), std::string("--check-source=true"), std::string("--check-sources")}) {
+    ArgvBuilder builder;
+    builder.Add(spelling).Add("config.yaml");
+
+    auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
+
+    ASSERT_FALSE(result.has_value()) << spelling;
+    EXPECT_NE(result.error().message().find("Unknown option"), std::string::npos) << result.error().message();
+  }
+
+  ArgvBuilder separate;
+  separate.Add("-c").Add("config.yaml").Add("--check-source").Add("0");
+  auto separate_result = CommandLineParser::Parse(separate.argc(), separate.argv());
+  ASSERT_FALSE(separate_result.has_value());
+  EXPECT_NE(separate_result.error().message().find("Unexpected positional argument"), std::string::npos)
+      << separate_result.error().message();
+
+  // Without -c the following word is the configuration file path.
+  ArgvBuilder as_path;
+  as_path.Add("--check-source").Add("0");
+  auto as_path_result = CommandLineParser::Parse(as_path.argc(), as_path.argv());
+  ASSERT_TRUE(as_path_result.has_value());
+  EXPECT_EQ(as_path_result->config_file, "0");
+}
+
+TEST_F(CheckSourceFlag, StillRequiresAConfigurationFile) {
+  ArgvBuilder builder;
+  builder.Add("--check-source");
+
+  auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
+
+  ASSERT_FALSE(result.has_value());
+}
+
+// Both flags parse; the check runs and exits before daemonizing.
+TEST_F(CheckSourceFlag, CombinesWithDaemon) {
+  ArgvBuilder builder;
+  builder.Add("-d").Add("--check-source").Add("config.yaml");
+
+  auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
+
+  ASSERT_TRUE(result.has_value()) << result.error().to_string();
+  EXPECT_TRUE(result->daemon_mode);
+  EXPECT_TRUE(result->check_source_mode);
+  EXPECT_TRUE(result->config_test_mode);
+}
+
+TEST_F(CheckSourceFlag, HelpVersionAndSurfaceWin) {
+  for (const std::string& early : {std::string("-h"), std::string("-v"), std::string("--print-surface")}) {
+    ArgvBuilder builder;
+    builder.Add("--check-source").Add(early).Add("config.yaml");
+
+    auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
+
+    ASSERT_TRUE(result.has_value()) << early;
+    EXPECT_FALSE(result->check_source_mode) << early;
+    EXPECT_TRUE(result->show_help || result->show_version || result->show_surface) << early;
+  }
+}

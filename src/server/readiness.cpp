@@ -6,6 +6,7 @@
 #include "server/readiness.h"
 
 #include "mysql/binlog_reader_interface.h"
+#include "server/protocol_constants.h"
 #include "utils/error.h"
 
 namespace mygramdb::server {
@@ -44,9 +45,23 @@ ReplicationAvailability ClassifyReplication(const ReadinessInputs& inputs) {
 #endif
 }
 
+std::string_view DescribeMissingInitialData(InitialLoadPhase phase) {
+  switch (phase) {
+    case InitialLoadPhase::kInProgress:
+      return "Initial load is in progress";
+    case InitialLoadPhase::kRetryWait:
+      return "Initial load failed and will be retried";
+    case InitialLoadPhase::kNeedsOperator:
+      return protocol::kReadinessReasonNeedsOperator;
+    case InitialLoadPhase::kNotStarted:
+      break;
+  }
+  return "Initial data has not been loaded";
+}
+
 std::string DescribeNotReady(const ReadinessInputs& inputs) {
   if (!inputs.data_initialized) {
-    return "Initial data has not been loaded";
+    return std::string(DescribeMissingInitialData(inputs.load_phase));
   }
   if (inputs.loading) {
     return "Server is loading";
@@ -111,6 +126,20 @@ std::string ReplicationErrorSummary(const mysql::IBinlogReader& reader) {
     return {};
   }
   return mygram::utils::ErrorCodeToString(reader.GetLastErrorCode());
+}
+
+std::string TableSynchronizingMessage(std::string_view table) {
+  std::string message = "Table '";
+  message.append(table);
+  message.append("' is synchronizing, please try again later");
+  return message;
+}
+
+std::string TableNotInitializedMessage(std::string_view table) {
+  std::string message = "Table '";
+  message.append(table);
+  message.append("' has no initial data yet, please try again later");
+  return message;
 }
 
 }  // namespace mygramdb::server

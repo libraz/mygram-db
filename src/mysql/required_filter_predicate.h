@@ -11,6 +11,7 @@
 #include <string>
 #include <string_view>
 #include <variant>
+#include <vector>
 
 #include "config/config.h"
 #include "storage/document_store.h"
@@ -153,6 +154,16 @@ class RequiredFilterPredicate {
   std::string op_;
   Target target_;
 };
+
+/**
+ * @brief Resolve every required filter of every configured table.
+ *
+ * Needs no connection, so the configuration entry points reject a value the
+ * filter type cannot hold before anything is loaded.
+ *
+ * @return One kConfigInvalidValue error per filter that does not resolve; empty when all do.
+ */
+std::vector<mygram::utils::Error> ValidateRequiredFilterValues(const config::Config& config);
 
 }  // namespace mygramdb::mysql
 

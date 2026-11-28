@@ -254,7 +254,7 @@ TEST_F(SnapshotSchedulerTest, ReadinessSkipLeavesStateCountersAndRetentionUntouc
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_, &pause_counter, nullptr, nullptr,
                               {}, &optimization_in_progress_, nullptr, &progress, &stats, nullptr,
-                              [] { return false; });
+                              InitialDataHooks{.is_ready = [] { return false; }});
   mygramdb::server::SnapshotSchedulerTestAccess::RunCycle(scheduler);
 
   const auto progress_after = progress.GetSnapshot();

@@ -1073,7 +1073,7 @@ TEST(ConfigTest, MultiTableAutoInitialSnapshotRejectsLatestStartFrom) {
     std::string error_msg = result.error().message();
     EXPECT_TRUE(error_msg.find("auto_initial_snapshot requires start_from: snapshot") != std::string::npos)
         << error_msg;
-    EXPECT_TRUE(error_msg.find("shared consistent snapshot GTID") != std::string::npos) << error_msg;
+    EXPECT_TRUE(error_msg.find("the position the initial load establishes") != std::string::npos) << error_msg;
   }
 }
 
@@ -1133,7 +1133,7 @@ TEST(ConfigTest, SingleTableAutoInitialSnapshotRejectsLatestStartFrom) {
     std::string error_msg = result.error().message();
     EXPECT_TRUE(error_msg.find("auto_initial_snapshot requires start_from: snapshot") != std::string::npos)
         << error_msg;
-    EXPECT_TRUE(error_msg.find("shared consistent snapshot GTID") != std::string::npos) << error_msg;
+    EXPECT_TRUE(error_msg.find("the position the initial load establishes") != std::string::npos) << error_msg;
   }
 }
 

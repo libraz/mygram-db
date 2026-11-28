@@ -19,6 +19,7 @@
 #include "mysql/binlog_reader_interface.h"
 #include "mysql/connection.h"
 #include "mysql/gtid_waiter.h"
+#include "mysql/source_requirements.h"
 #include "server/log_field_names.h"
 #include "server/replication_pause_counter.h"
 #include "server/response_formatter.h"
@@ -32,6 +33,74 @@ namespace mygramdb::server {
 namespace {
 constexpr int kDefaultSyncWaitTimeoutSec = 30;
 constexpr auto kSyncCatchupTimeout = std::chrono::seconds(60);
+
+/// Message published in SyncState and SyncOutcome for a cancelled SYNC.
+const char* CancelMessage(bool shutting_down) {
+  return shutting_down ? "Server shutdown requested" : "Cancelled by user (SYNC STOP)";
+}
+
+/// Log `reason` field for a cancelled SYNC.
+const char* CancelReason(bool shutting_down) {
+  return shutting_down ? "shutdown" : "user_stop_request";
+}
+
+/**
+ * @brief Reports how one SYNC run ended to the outcome observer, exactly once, on destruction.
+ */
+class OutcomeReporter {
+ public:
+  OutcomeReporter(const SyncOutcomeObserver& observer, std::string table, SyncOrigin origin) : observer_(observer) {
+    outcome_.table = std::move(table);
+    outcome_.origin = origin;
+  }
+  ~OutcomeReporter() {
+    if (!recorded_) {
+      Fail(mygram::utils::ErrorCode::kInternalError, "SYNC ended without reporting an outcome");
+    }
+    if (!observer_) {
+      return;
+    }
+    try {
+      observer_(outcome_);
+    } catch (...) {
+      mygram::utils::StructuredLog()
+          .Event("sync_outcome_observer_failed")
+          .Field(log_fields::kFieldTable, outcome_.table)
+          .Error();
+    }
+  }
+  OutcomeReporter(const OutcomeReporter&) = delete;
+  OutcomeReporter& operator=(const OutcomeReporter&) = delete;
+  OutcomeReporter(OutcomeReporter&&) = delete;
+  OutcomeReporter& operator=(OutcomeReporter&&) = delete;
+
+  void Fail(mygram::utils::ErrorCode code, std::string message) {
+    outcome_.kind = SyncOutcomeKind::kFailed;
+    outcome_.code = code;
+    outcome_.message = std::move(message);
+    recorded_ = true;
+  }
+  void Cancel(bool by_shutdown, std::string message) {
+    outcome_.kind = by_shutdown ? SyncOutcomeKind::kCancelledByShutdown : SyncOutcomeKind::kCancelledByOperator;
+    outcome_.code = mygram::utils::ErrorCode::kSuccess;
+    outcome_.message = std::move(message);
+    recorded_ = true;
+  }
+  void Complete() {
+    outcome_.kind = SyncOutcomeKind::kCompleted;
+    outcome_.code = mygram::utils::ErrorCode::kSuccess;
+    outcome_.message.clear();
+    recorded_ = true;
+  }
+  /// Replaces the message of an already recorded outcome.
+  void SetMessage(std::string message) { outcome_.message = std::move(message); }
+  void SetSnapshotQuerySent(bool sent) { outcome_.snapshot_query_sent = sent; }
+
+ private:
+  const SyncOutcomeObserver& observer_;
+  SyncOutcome outcome_;
+  bool recorded_ = false;
+};
 }  // namespace
 
 namespace internal {
@@ -76,6 +145,10 @@ void SyncOperationManager::SetCurrentConfigProvider(CurrentConfigProvider provid
 
 void SyncOperationManager::SetCompletionCallback(CompletionCallback callback) {
   completion_callback_ = std::move(callback);
+}
+
+void SyncOperationManager::SetOutcomeObserver(SyncOutcomeObserver observer) {
+  outcome_observer_ = std::move(observer);
 }
 
 std::optional<config::Config> SyncOperationManager::GetCurrentConfigSnapshot() const {
@@ -143,7 +216,7 @@ SyncOperationManager::~SyncOperationManager() {
 // sync rather than seeing is_running=false and racing into a duplicate
 // thread launch.
 mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager::StartSync(
-    const std::string& table_name) {
+    const std::string& table_name, SyncOrigin origin) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -258,14 +331,16 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
     sync_states_[table_name].status = "STARTING";
     sync_states_[table_name].table_name = table_name;
     sync_states_[table_name].processed_rows = 0;
+    sync_states_[table_name].error_code = ErrorCode::kSuccess;
     sync_states_[table_name].error_message.clear();
     sync_states_[table_name].end_time.reset();
 
     // Launch async build (store thread instead of detaching)
     // Wrap in try/catch to rollback state if thread creation fails
     try {
-      sync_threads_[table_name] = std::thread(
-          [this, table_name, token = std::move(operation_token)]() mutable { BuildSnapshotAsync(table_name); });
+      sync_threads_[table_name] = std::thread([this, table_name, origin, token = std::move(operation_token)]() mutable {
+        BuildSnapshotAsync(table_name, origin);
+      });
     } catch (const std::system_error& e) {
       // Rollback: remove from syncing_tables_ and reset sync state
       {
@@ -275,6 +350,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
       syncing_tables_cv_.notify_all();
       sync_states_[table_name].is_running = false;
       sync_states_[table_name].status = "FAILED";
+      sync_states_[table_name].error_code = ErrorCode::kSyncThreadCreationFailed;
       sync_states_[table_name].error_message = std::string("Failed to create sync thread: ") + e.what();
       sync_states_[table_name].end_time = std::chrono::steady_clock::now();
       return MakeUnexpected(
@@ -615,7 +691,9 @@ mygram::utils::Expected<void, mygram::utils::Error> SyncOperationManager::CheckN
       mygram::utils::MakeError(mygram::utils::ErrorCode::kSyncAlreadyInProgress, oss.str()));
 }
 
-void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
+void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, SyncOrigin origin) {
+  using mygram::utils::ErrorCode;
+
   // Update state under lock
   {
     std::lock_guard<std::mutex> lock(sync_mutex_);
@@ -643,13 +721,54 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
     const auto iter = sync_states_.find(table_name);
     return iter != sync_states_.end() && iter->second.cancel_requested.load(std::memory_order_acquire);
   };
-  auto publish_cancelled = [this, &update_state]() {
-    const bool shutting_down = shutdown_requested_.load(std::memory_order_acquire);
-    update_state([shutting_down](SyncState& state) {
+  // Declared before SyncGuard so it reports after the table has left syncing_tables_.
+  OutcomeReporter reporter(outcome_observer_, table_name, origin);
+
+  // Publishes CANCELLED; a rollback restart failure is appended to the message and fails replication.
+  auto publish_cancelled = [&update_state, &reporter](bool shutting_down,
+                                                      const std::optional<std::string>& restart_error = std::nullopt) {
+    std::string cancel_msg = CancelMessage(shutting_down);
+    if (restart_error.has_value()) {
+      cancel_msg += "; rollback replication restart failed: " + *restart_error;
+    }
+    update_state([&cancel_msg, &restart_error](SyncState& state) {
       state.status = "CANCELLED";
-      state.error_message = shutting_down ? "Server shutdown requested" : "Cancelled by user (SYNC STOP)";
+      state.error_message = cancel_msg;
       state.is_running = false;
+      if (restart_error.has_value()) {
+        state.replication_status = "FAILED";
+      }
     });
+    reporter.Cancel(shutting_down, std::move(cancel_msg));
+  };
+  auto publish_failure = [&update_state, &reporter](ErrorCode code, const std::string& error_msg,
+                                                    bool replication_failed) {
+    update_state([code, &error_msg, replication_failed](SyncState& state) {
+      state.status = "FAILED";
+      state.error_code = code;
+      state.error_message = error_msg;
+      state.is_running = false;
+      if (replication_failed) {
+        state.replication_status = "FAILED";
+      }
+    });
+    reporter.Fail(code, error_msg);
+  };
+  // Publishes FAILED with its code, for SYNC STATUS and the outcome alike.
+  auto publish_failed = [&publish_failure](ErrorCode code, const std::string& error_msg) {
+    publish_failure(code, error_msg, false);
+  };
+  // Same as publish_failed, also marking replication FAILED.
+  auto publish_replication_failed = [&publish_failure](ErrorCode code, const std::string& error_msg) {
+    publish_failure(code, error_msg, true);
+  };
+  // Replaces a terminal state's message with one that includes the replication restart failure.
+  auto append_restart_failure = [&update_state, &reporter](const std::string& restart_error) {
+    update_state([&restart_error](SyncState& state) {
+      state.replication_status = "FAILED";
+      state.error_message = restart_error;
+    });
+    reporter.SetMessage(restart_error);
   };
 
   // Variables for replication restart on cancellation/failure/exception.
@@ -694,8 +813,11 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
   });
 
   try {
+    if (before_worker_start_hook_) {
+      before_worker_start_hook_();
+    }
     if (cancellation_requested()) {
-      publish_cancelled();
+      publish_cancelled(shutdown_requested_.load(std::memory_order_acquire));
       return;
     }
 
@@ -704,11 +826,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
     // while mutable settings must still come from one coherent snapshot.
     const auto current_config = GetCurrentConfigSnapshot();
     if (!current_config.has_value()) {
-      update_state([](SyncState& state) {
-        state.status = "FAILED";
-        state.error_message = "Configuration not available";
-        state.is_running = false;
-      });
+      publish_failed(ErrorCode::kInternalError, "Configuration not available");
       mygram::utils::StructuredLog()
           .Event("sync_failed")
           .Field(log_fields::kFieldTable, table_name)
@@ -718,24 +836,12 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
     }
 
     // Connect to MySQL
-    mysql::Connection::Config mysql_config{};
-    mysql_config.host = current_config->mysql.host;
-    mysql_config.port = static_cast<uint16_t>(current_config->mysql.port);
-    mysql_config.user = current_config->mysql.user;
-    mysql_config.password = current_config->mysql.password;
-    mysql_config.database = current_config->mysql.database;
-    mysql_config.session_timeout_sec = static_cast<uint32_t>(current_config->mysql.session_timeout_sec);
-
-    auto mysql_conn = std::make_unique<mysql::Connection>(mysql_config);
+    auto mysql_conn = std::make_unique<mysql::Connection>(mysql::BuildConnectionConfig(current_config->mysql));
 
     auto connect_result = mysql_conn->Connect();
     if (!connect_result) {
       std::string error_msg = "Failed to connect: " + connect_result.error().message();
-      update_state([&error_msg](SyncState& state) {
-        state.status = "FAILED";
-        state.error_message = error_msg;
-        state.is_running = false;
-      });
+      publish_failed(connect_result.error().code(), error_msg);
       mygram::utils::StructuredLog()
           .Event("sync_failed")
           .Field(log_fields::kFieldTable, table_name)
@@ -744,18 +850,14 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
       return;
     }
     if (cancellation_requested()) {
-      publish_cancelled();
+      publish_cancelled(shutdown_requested_.load(std::memory_order_acquire));
       return;
     }
 
     // Get table context
     auto table_iter = table_contexts_.find(table_name);
     if (table_iter == table_contexts_.end()) {
-      update_state([](SyncState& state) {
-        state.status = "FAILED";
-        state.error_message = "Table context not found";
-        state.is_running = false;
-      });
+      publish_failed(ErrorCode::kInternalError, "Table context not found");
       mygram::utils::StructuredLog()
           .Event("sync_failed")
           .Field(log_fields::kFieldTable, table_name)
@@ -769,11 +871,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
 
     // Check for null pointers
     if (!ctx->index || !ctx->doc_store) {
-      update_state([](SyncState& state) {
-        state.status = "FAILED";
-        state.error_message = "Table context has null index or doc_store";
-        state.is_running = false;
-      });
+      publish_failed(ErrorCode::kInternalError, "Table context has null index or doc_store");
       return;
     }
 
@@ -808,12 +906,8 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
         replication_pause_scope.emplace(*replication_pause_counter_);
         const bool first_pauser = replication_pause_scope->Acquire();
         if (!first_pauser) {
-          update_state([](SyncState& state) {
-            state.status = "FAILED";
-            state.error_message = "Replication is already paused by another operation";
-            state.is_running = false;
-            state.replication_status = "FAILED";
-          });
+          publish_replication_failed(ErrorCode::kSyncAlreadyInProgress,
+                                     "Replication is already paused by another operation");
           mygram::utils::StructuredLog()
               .Event("sync_failed")
               .Field(log_fields::kFieldTable, table_name)
@@ -868,6 +962,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
       total_rows_ptr->store(progress.total_rows, std::memory_order_relaxed);
       processed_rows_ptr->store(progress.processed_rows, std::memory_order_relaxed);
     });
+    reporter.SetSnapshotQuerySent(loader.SnapshotQuerySent());
     UnregisterLoader(table_name);
     loader_registration.Release();
 
@@ -880,7 +975,8 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
 
     if (was_cancelled) {
       uint64_t partial_rows = loader.GetProcessedRows();
-      std::string cancel_reason = shutdown_requested_ ? "shutdown" : "user_stop_request";
+      const bool shutting_down = shutdown_requested_.load(std::memory_order_acquire);
+      const char* cancel_reason = CancelReason(shutting_down);
 
       mygram::utils::StructuredLog()
           .Event("sync_candidate_discarded")
@@ -890,12 +986,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
           .Field("message", "Candidate data discarded; live table preserved")
           .Warn();
 
-      std::string cancel_msg = shutdown_requested_ ? "Server shutdown requested" : "Cancelled by user (SYNC STOP)";
-      update_state([&cancel_msg](SyncState& state) {
-        state.status = "CANCELLED";
-        state.error_message = cancel_msg;
-        state.is_running = false;
-      });
+      publish_cancelled(shutting_down);
 
       mygram::utils::StructuredLog()
           .Event("sync_cancelled")
@@ -909,11 +1000,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
       if (replication_was_running && !shutdown_requested_) {
         auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_cancelled");
         if (!restart_result) {
-          std::string restart_error = "Cancelled but replication restart failed: " + restart_result.error().message();
-          update_state([&restart_error](SyncState& state) {
-            state.replication_status = "FAILED";
-            state.error_message = restart_error;
-          });
+          append_restart_failure("Cancelled but replication restart failed: " + restart_result.error().message());
         }
       }
       return;
@@ -937,12 +1024,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
               error_msg += "; replication restart failed: " + restart_result.error().message();
             }
           }
-          update_state([&error_msg](SyncState& state) {
-            state.status = "FAILED";
-            state.replication_status = "FAILED";
-            state.error_message = error_msg;
-            state.is_running = false;
-          });
+          publish_replication_failed(catchup_target.error().code(), error_msg);
           mygram::utils::StructuredLog()
               .Event("sync_catchup_target_failed")
               .Field(log_fields::kFieldTable, table_name)
@@ -1053,29 +1135,14 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
         return std::nullopt;
       };
       const auto publish_cancelled_after_rollback = [&](const std::optional<std::string>& restart_error) {
-        std::string cancel_msg = "Cancelled by user (SYNC STOP)";
-        if (restart_error.has_value()) {
-          cancel_msg += "; rollback replication restart failed: " + *restart_error;
-        }
-        update_state([&cancel_msg, &restart_error](SyncState& state) {
-          state.status = "CANCELLED";
-          state.error_message = cancel_msg;
-          state.is_running = false;
-          if (restart_error.has_value()) {
-            state.replication_status = "FAILED";
-          }
-        });
+        const bool shutting_down = shutdown_requested_.load(std::memory_order_acquire);
+        publish_cancelled(shutting_down, restart_error);
         mygram::utils::StructuredLog()
             .Event("sync_cancelled")
             .Field(log_fields::kFieldTable, table_name)
-            .Field("reason", "user_stop_request")
+            .Field("reason", CancelReason(shutting_down))
             .Field("message", "Snapshot discarded after swap; live table restored")
             .Info();
-      };
-      const auto user_cancel_requested = [this, &table_name]() {
-        std::lock_guard<std::mutex> lock(sync_mutex_);
-        const auto iter = sync_states_.find(table_name);
-        return iter != sync_states_.end() && iter->second.cancel_requested.load(std::memory_order_acquire);
       };
 
       bool replication_started = false;
@@ -1120,7 +1187,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
           // Do not expose a snapshot whose replication hand-off failed. Swap
           // the exact previous states back into place before reporting failure.
           const auto restart_error = roll_back_swap("sync_swap_rollback");
-          if (user_cancel_requested()) {
+          if (cancellation_requested()) {
             publish_cancelled_after_rollback(restart_error);
             return;
           }
@@ -1129,12 +1196,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
           if (restart_error.has_value()) {
             error_msg += "; rollback replication restart failed: " + *restart_error;
           }
-          update_state([&error_msg](SyncState& state) {
-            state.status = "FAILED";
-            state.replication_status = "FAILED";
-            state.error_message = error_msg;
-            state.is_running = false;
-          });
+          publish_replication_failed(handoff_error->code(), error_msg);
           mygram::utils::StructuredLog()
               .Event("sync_replication_handoff_failed")
               .Field(log_fields::kFieldTable, table_name)
@@ -1206,6 +1268,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
       if (completion_callback_) {
         completion_callback_(table_name);
       }
+      reporter.Complete();
     } else {
       // SYNC failed. Only the isolated candidate contains partial data; the
       // live table remains byte-for-byte unchanged.
@@ -1232,11 +1295,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
           .Field("message", "Partial candidate discarded; live table preserved")
           .Warn();
 
-      update_state([&error_msg](SyncState& state) {
-        state.status = "FAILED";
-        state.error_message = error_msg;
-        state.is_running = false;
-      });
+      publish_failed(result.error().code(), error_msg);
       mygram::utils::StructuredLog()
           .Event("sync_failed")
           .Field(log_fields::kFieldTable, table_name)
@@ -1248,11 +1307,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
       if (replication_was_running) {
         auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_failed");
         if (!restart_result) {
-          std::string restart_error = error_msg + "; replication restart failed: " + restart_result.error().message();
-          update_state([&restart_error](SyncState& state) {
-            state.replication_status = "FAILED";
-            state.error_message = restart_error;
-          });
+          append_restart_failure(error_msg + "; replication restart failed: " + restart_result.error().message());
         }
       }
     }
@@ -1280,11 +1335,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
       replay_watermark_published = false;
     }
 
-    update_state([&error_msg](SyncState& state) {
-      state.status = "FAILED";
-      state.error_message = error_msg;
-      state.is_running = false;
-    });
+    publish_failed(ErrorCode::kInternalError, error_msg);
     mygram::utils::StructuredLog()
         .Event("sync_exception")
         .Field(log_fields::kFieldTable, table_name)
@@ -1299,11 +1350,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name) {
     if (replication_was_running) {
       auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_exception");
       if (!restart_result) {
-        std::string restart_error = error_msg + "; replication restart failed: " + restart_result.error().message();
-        update_state([&restart_error](SyncState& state) {
-          state.replication_status = "FAILED";
-          state.error_message = restart_error;
-        });
+        append_restart_failure(error_msg + "; replication restart failed: " + restart_result.error().message());
       }
     }
   }

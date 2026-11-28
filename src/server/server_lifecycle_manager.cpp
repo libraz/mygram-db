@@ -48,7 +48,7 @@ mygram::utils::Expected<std::unique_ptr<ServerLifecycleManager>, mygram::utils::
 #endif
     ,
     RateLimiter* rate_limiter, std::atomic<bool>* shutdown_requested, DumpProgress* dump_progress,
-    OperationCoordinator* operation_coordinator, std::function<bool()> initial_data_ready_checker) {
+    OperationCoordinator* operation_coordinator, InitialDataHooks initial_data) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -73,7 +73,7 @@ mygram::utils::Expected<std::unique_ptr<ServerLifecycleManager>, mygram::utils::
       sync_manager
 #endif
       ,
-      rate_limiter, shutdown_requested, dump_progress, operation_coordinator, std::move(initial_data_ready_checker)));
+      rate_limiter, shutdown_requested, dump_progress, operation_coordinator, std::move(initial_data)));
   return manager;
 }
 
@@ -89,7 +89,7 @@ ServerLifecycleManager::ServerLifecycleManager(
 #endif
     ,
     RateLimiter* rate_limiter, std::atomic<bool>* shutdown_requested, DumpProgress* dump_progress,
-    OperationCoordinator* operation_coordinator, std::function<bool()> initial_data_ready_checker)
+    OperationCoordinator* operation_coordinator, InitialDataHooks initial_data)
     : config_(config),
       table_contexts_(table_contexts),
       dump_dir_(dump_dir),
@@ -110,7 +110,7 @@ ServerLifecycleManager::ServerLifecycleManager(
       shutdown_requested_(shutdown_requested),
       dump_progress_(dump_progress),
       operation_coordinator_(operation_coordinator),
-      initial_data_ready_checker_(std::move(initial_data_ready_checker)) {
+      initial_data_(std::move(initial_data)) {
 }
 
 mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifecycleManager::Initialize() {
@@ -330,6 +330,7 @@ ServerLifecycleManager::InitHandlerContext(TableCatalog* table_catalog, cache::C
   context.dump_progress = dump_progress_;
   context.operation_coordinator = operation_coordinator_;
   context.admin_token = config_.admin_token;
+  context.initial_data = initial_data_;
   return std::make_unique<HandlerContext>(std::move(context));
 }
 
@@ -505,7 +506,7 @@ mygram::utils::Expected<std::unique_ptr<SnapshotScheduler>, mygram::utils::Error
       full_config_->dump, table_catalog, full_config_, dump_dir_, binlog_reader_, dump_save_in_progress_,
       replication_paused_for_dump_, &replication_pause_counter_, &dump_load_in_progress_, sync_manager,
       std::function<bool()>{}, &optimization_in_progress_, shutdown_requested_, dump_progress_, &stats_,
-      operation_coordinator_, initial_data_ready_checker_);
+      operation_coordinator_, initial_data_);
 
   return scheduler;
 }

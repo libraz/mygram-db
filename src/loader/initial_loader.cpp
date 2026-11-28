@@ -69,29 +69,17 @@ InitialLoader::InitialLoader(mysql::Connection& connection, index::Index& index,
       build_config_(std::move(build_config)) {}
 
 mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::Load(const ProgressCallback& progress_callback) {
-  return LoadInternal(progress_callback, true, nullptr);
-}
-
-mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadFromExistingSnapshot(
-    const std::string& snapshot_gtid, const ProgressCallback& progress_callback) {
-  return LoadInternal(progress_callback, false, &snapshot_gtid);
-}
-
-mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
-    const ProgressCallback& progress_callback, bool manage_transaction, const std::string* existing_snapshot_gtid) {
   using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
+  snapshot_query_sent_.store(false, std::memory_order_release);
   if (cancelled_.load(std::memory_order_acquire)) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
   }
 
-  auto rollback_if_managed = [&]() {
-    if (!manage_transaction) {
-      return;
-    }
+  auto rollback = [&]() {
     auto rollback_result = connection_.ExecuteUpdate("ROLLBACK");
     if (!rollback_result) {
       mygram::utils::StructuredLog()
@@ -119,7 +107,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
         .Field("operation", "initial_load")
         .Field("error", error_msg)
         .Error();
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
+    return MakeUnexpected(MakeError(ErrorCode::kMySQLDisconnected, error_msg));
   }
 
   // Check if GTID mode is enabled
@@ -163,25 +151,21 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
   }
 
   start_gtid_.clear();
-  if (manage_transaction) {
-    // The connection owns the flavor-specific order of position capture and
-    // snapshot start; see Connection::StartConsistentSnapshot.
-    mygram::utils::StructuredLog().Event("consistent_snapshot_starting").Info();
-    auto snapshot_gtid = connection_.StartConsistentSnapshot(before_snapshot_hook_for_test_);
-    if (!snapshot_gtid) {
-      std::string error_msg = "Failed to start consistent snapshot: " + snapshot_gtid.error().message();
-      mygram::utils::StructuredLog()
-          .Event("loader_error")
-          .Field("operation", "initial_load")
-          .Field("type", "transaction_start_failed")
-          .Field("error", error_msg)
-          .Error();
-      return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
-    }
-    start_gtid_ = *snapshot_gtid;
-  } else if (existing_snapshot_gtid != nullptr) {
-    start_gtid_ = *existing_snapshot_gtid;
+  // The connection owns the flavor-specific order of position capture and
+  // snapshot start; see Connection::StartConsistentSnapshot.
+  mygram::utils::StructuredLog().Event("consistent_snapshot_starting").Info();
+  auto snapshot_gtid = connection_.StartConsistentSnapshot(before_snapshot_hook_for_test_);
+  if (!snapshot_gtid) {
+    std::string error_msg = "Failed to start consistent snapshot: " + snapshot_gtid.error().message();
+    mygram::utils::StructuredLog()
+        .Event("loader_error")
+        .Field("operation", "initial_load")
+        .Field("type", "transaction_start_failed")
+        .Field("error", error_msg)
+        .Error();
+    return MakeUnexpected(MakeError(snapshot_gtid.error().code(), error_msg));
   }
+  start_gtid_ = *snapshot_gtid;
 
   // GTID must not be empty for replication to work
   if (start_gtid_.empty()) {
@@ -199,14 +183,14 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
         .Field("type", "gtid_empty")
         .Field("error", error_msg)
         .Error();
-    rollback_if_managed();
+    rollback();
     return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
   }
 
   mygram::utils::StructuredLog().Event("initial_load_starting").Field("gtid", start_gtid_).Info();
 
   if (cancelled_.load(std::memory_order_acquire)) {
-    rollback_if_managed();
+    rollback();
     return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
   }
 
@@ -214,7 +198,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
   std::string query = BuildSelectQuery();
   if (query.empty()) {
     std::string error_msg = "Invalid identifier or required filter value in initial load query";
-    rollback_if_managed();
+    rollback();
     return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
   }
   mygram::utils::StructuredLog().Event("initial_load_query").Field("query", query).Info();
@@ -222,11 +206,12 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
   auto start_time = std::chrono::steady_clock::now();
 
   // Execute query (within the consistent snapshot transaction)
+  snapshot_query_sent_.store(true, std::memory_order_release);
   auto result_exp = connection_.ExecuteStreaming(query);
   if (!result_exp) {
     std::string error_msg = "Failed to execute SELECT query: " + result_exp.error().message();
-    rollback_if_managed();
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
+    rollback();
+    return MakeUnexpected(MakeError(result_exp.error().code(), error_msg));
   }
 
   // mysql_use_result() keeps unread rows on the wire. No other statement may
@@ -379,10 +364,10 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
   }
 
   if (stream_exhausted && mysql_errno(connection_.GetHandle()) != 0) {
-    const std::string error_msg =
-        "Failed while streaming initial snapshot rows: " + std::string(mysql_error(connection_.GetHandle()));
+    const auto failure = connection_.LastQueryError();
     abort_stream();
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
+    return MakeUnexpected(
+        MakeError(failure.code(), "Failed while streaming initial snapshot rows: " + failure.message()));
   }
 
   // The loop ends before EOF only when cancelled, with rows still on the wire.
@@ -396,7 +381,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
     auto flush_result = FlushBatch(doc_batch, index_batch);
     if (!flush_result) {
       result_exp->reset();
-      rollback_if_managed();
+      rollback();
       return MakeUnexpected(flush_result.error());
     }
   }
@@ -411,19 +396,17 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadInternal(
     return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
   }
 
-  if (manage_transaction) {
-    // Commit the transaction (releases the snapshot)
-    auto commit_result = connection_.ExecuteUpdate("COMMIT");
-    if (!commit_result) {
-      std::string error_msg = "Failed to commit transaction: " + commit_result.error().message();
-      mygram::utils::StructuredLog()
-          .Event("loader_error")
-          .Field("operation", "initial_load")
-          .Field("type", "commit_failed")
-          .Field("error", error_msg)
-          .Error();
-      return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
-    }
+  // Commit the transaction (releases the snapshot)
+  auto commit_result = connection_.ExecuteUpdate("COMMIT");
+  if (!commit_result) {
+    std::string error_msg = "Failed to commit transaction: " + commit_result.error().message();
+    mygram::utils::StructuredLog()
+        .Event("loader_error")
+        .Field("operation", "initial_load")
+        .Field("type", "commit_failed")
+        .Field("error", error_msg)
+        .Error();
+    return MakeUnexpected(MakeError(commit_result.error().code(), error_msg));
   }
 
   auto end_time = std::chrono::steady_clock::now();

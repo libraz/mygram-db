@@ -123,7 +123,7 @@ class ServerLifecycleManager {
       ,
       RateLimiter* rate_limiter = nullptr, std::atomic<bool>* shutdown_requested = nullptr,
       DumpProgress* dump_progress = nullptr, OperationCoordinator* operation_coordinator = nullptr,
-      std::function<bool()> initial_data_ready_checker = {});
+      InitialDataHooks initial_data = {});
 
   ~ServerLifecycleManager() = default;
 
@@ -166,7 +166,7 @@ class ServerLifecycleManager {
 #endif
                          ,
                          RateLimiter* rate_limiter, std::atomic<bool>* shutdown_requested, DumpProgress* dump_progress,
-                         OperationCoordinator* operation_coordinator, std::function<bool()> initial_data_ready_checker);
+                         OperationCoordinator* operation_coordinator, InitialDataHooks initial_data);
 
   // Configuration (const references)
   const ServerConfig& config_;
@@ -190,7 +190,7 @@ class ServerLifecycleManager {
   std::atomic<bool>* shutdown_requested_;
   DumpProgress* dump_progress_;
   OperationCoordinator* operation_coordinator_;
-  std::function<bool()> initial_data_ready_checker_;
+  InitialDataHooks initial_data_;
 
   // Initialization steps (each returns Expected<unique_ptr<T>, Error>)
   mygram::utils::Expected<std::unique_ptr<ThreadPool>, mygram::utils::Error> InitThreadPool() const;

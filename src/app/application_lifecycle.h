@@ -9,6 +9,7 @@
 #include <iostream>
 #include <memory>
 
+#include "app/exit_status.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -48,14 +49,15 @@ mygram::utils::Expected<void, mygram::utils::Error> RunPreFileStartupChecks(bool
  * @tparam ApplicationType Application-like type exposing int Run().
  * @param application Application creation result.
  * @param error_stream Stream used for creation diagnostics.
- * @return Application exit code, or 1 when creation failed.
+ * @return Application exit code, or 78 (EX_CONFIG) when creation failed: every
+ *         creation failure is an argument or configuration error.
  */
 template <typename ApplicationType>
 int RunApplicationInScope(mygram::utils::Expected<std::unique_ptr<ApplicationType>, mygram::utils::Error> application,
                           std::ostream& error_stream = std::cerr) {
   if (!application) {
     error_stream << "Failed to create application: " << application.error().to_string() << '\n';
-    return 1;
+    return kExitConfig;
   }
 
   return (*application)->Run();

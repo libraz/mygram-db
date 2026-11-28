@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cassert>
 #include <chrono>
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -22,6 +23,7 @@
 #include "config/config.h"
 #include "index/index.h"
 #include "query/synonym_dictionary.h"
+#include "server/readiness.h"
 #include "server/replication_pause_counter.h"
 #include "server/server_stats.h"
 #include "storage/document_store.h"
@@ -428,6 +430,31 @@ struct DumpProgress {
 };
 
 /**
+ * @brief Initial-data state shared by both surfaces, the SYNC manager and the dump paths.
+ *
+ * An empty member means "initialized" (or kNotStarted for the phase), so
+ * fixtures that seed data in memory need not set any of them.
+ */
+struct InitialDataHooks {
+  std::function<void(const std::string& table)> mark_table_initialized;
+  std::function<bool()> is_ready;  ///< Every configured table is initialized
+  /// False only for a configured table that is not initialized yet; unknown names are true.
+  std::function<bool(const std::string& table)> is_table_initialized;
+  std::function<InitialLoadPhase()> load_phase;
+
+  void MarkTableInitialized(const std::string& table) const {
+    if (mark_table_initialized) {
+      mark_table_initialized(table);
+    }
+  }
+  [[nodiscard]] bool IsReady() const { return !is_ready || is_ready(); }
+  [[nodiscard]] bool IsTableInitialized(const std::string& table) const {
+    return !is_table_initialized || is_table_initialized(table);
+  }
+  [[nodiscard]] InitialLoadPhase LoadPhase() const { return load_phase ? load_phase() : InitialLoadPhase::kNotStarted; }
+};
+
+/**
  * @brief Context passed to command handlers
  *
  * Contains all necessary dependencies and state for command execution.
@@ -476,14 +503,8 @@ struct HandlerContext {
   // legacy/unit contexts may leave it null and use the existing flags.
   OperationCoordinator* operation_coordinator = nullptr;
 
-  /// Marks one table as containing a complete initial data generation. Both
-  /// SYNC and DUMP LOAD use this hook so readiness cannot remain stale after
-  /// data has been restored successfully.
-  std::function<void(const std::string&)> table_initialized_callback;
-
-  /// Returns whether every configured table has received an initial data
-  /// generation. TCP INFO exposes this alongside its overall readiness.
-  std::function<bool()> initial_data_ready_checker;
+  /// Initial-data state: DUMP LOAD marks restored tables, INFO and the table gate read it.
+  InitialDataHooks initial_data;
 
   /// Token the dispatcher gates administrative commands on (ServerConfig::admin_token);
   /// empty means open. INFO reads the same value to decide what to withhold.

@@ -10,16 +10,13 @@ namespace mygramdb::server {
 std::string DocumentHandler::Handle(const query::Query& query, ConnectionContext& conn_ctx) {
   (void)conn_ctx;  // Unused for GET command
 
-  // Check if server is loading
-  if (auto err = CheckNotLoading(); !err.empty()) {
-    return err;
-  }
-  if (auto err = CheckTableNotSyncing(query.table); !err.empty()) {
-    return err;
+  auto table_key = CheckTableAvailable(query.table);
+  if (!table_key) {
+    return ResponseFormatter::FormatError(table_key.error());
   }
 
   // Get table context
-  auto table_ctx = GetTableContext(query.table);
+  auto table_ctx = GetResolvedTableContext(*table_key);
   if (!table_ctx) {
     return ResponseFormatter::FormatError(table_ctx.error());
   }

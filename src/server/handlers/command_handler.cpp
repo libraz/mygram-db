@@ -7,6 +7,7 @@
 
 #include "index/index.h"
 #include "query/query_parser.h"
+#include "server/readiness.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
 
@@ -40,30 +41,29 @@ mygram::utils::Expected<std::string, mygram::utils::Error> CommandHandler::Resol
   return *resolved;
 }
 
-mygram::utils::Expected<query::Query, mygram::utils::Error> CommandHandler::CanonicalizeQueryTable(
-    const query::Query& query) const {
-  auto resolved = ResolveTableName(query.table);
-  if (!resolved) {
-    return mygram::utils::MakeUnexpected(resolved.error());
-  }
+query::Query CommandHandler::CanonicalizeQueryTable(const query::Query& query, const std::string& table_key) {
   query::Query canonical = query;
-  canonical.table = *resolved;
+  canonical.table = table_key;
   return canonical;
 }
 
 mygram::utils::Expected<CommandHandler::TableContextResult, mygram::utils::Error> CommandHandler::GetTableContext(
     const std::string& table_name) {
+  auto resolved = ResolveTableName(table_name);
+  if (!resolved) {
+    return mygram::utils::MakeUnexpected(resolved.error());
+  }
+  return GetResolvedTableContext(*resolved);
+}
+
+mygram::utils::Expected<CommandHandler::TableContextResult, mygram::utils::Error>
+CommandHandler::GetResolvedTableContext(const std::string& table_key) {
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
-  auto resolved = ResolveTableName(table_name);
-  if (!resolved) {
-    return MakeUnexpected(resolved.error());
-  }
-
-  auto* table_ctx = ctx_.table_catalog->GetTable(*resolved);
+  auto* table_ctx = ctx_.table_catalog->GetTable(table_key);
   if (table_ctx == nullptr) {
-    return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kTableNotFound, "Table not found: " + table_name));
+    return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kTableNotFound, "Table not found: " + table_key));
   }
 
   std::shared_lock<std::shared_mutex> generation_lock(*table_ctx->generation_mutex);
@@ -78,42 +78,38 @@ mygram::utils::Expected<CommandHandler::TableContextResult, mygram::utils::Error
   return result;
 }
 
-std::string CommandHandler::CheckNotLoading() const {
+mygram::utils::Expected<std::string, mygram::utils::Error> CommandHandler::CheckTableAvailable(
+    const std::string& table_name) const {
+  using mygram::utils::ErrorCode;
+  using mygram::utils::MakeError;
+  using mygram::utils::MakeUnexpected;
+
   if (ctx_.dump_load_in_progress) {
-    return ResponseFormatter::FormatError(mygram::utils::MakeError(mygram::utils::ErrorCode::kServerLoading,
-                                                                   "Server is loading, please try again later"));
+    return MakeUnexpected(MakeError(ErrorCode::kServerLoading, "Server is loading, please try again later"));
   }
-  return {};
-}
 
-std::string CommandHandler::CheckTableNotSyncing(const std::string& table_name) const {
+  auto table_key = ResolveTableName(table_name);
+  if (!table_key) {
+    return table_key;
+  }
+
 #ifdef USE_MYSQL
-  if (ctx_.sync_manager == nullptr || table_name.empty()) {
-    return {};
-  }
-
-  // syncing_tables_ is keyed by the qualified `database.table` identity. Resolve
-  // a (possibly bare) request name to that canonical key before comparing so
-  // single-database bare references match an in-flight SYNC.
-  std::string resolved = table_name;
-  if (ctx_.table_catalog != nullptr) {
-    if (auto key = ctx_.table_catalog->ResolveName(table_name); key.has_value()) {
-      resolved = std::move(*key);
+  // syncing_tables_ is keyed by the same qualified identity ResolveTableName returns.
+  if (ctx_.sync_manager != nullptr) {
+    const auto syncing_tables = ctx_.sync_manager->GetSyncingTables();
+    if (syncing_tables.find(*table_key) != syncing_tables.end()) {
+      return MakeUnexpected(
+          MakeError(ErrorCode::kServerNotReady,
+                    TableSynchronizingMessage(ResponseFormatter::SanitizeDelimitedField(*table_key))));
     }
   }
-
-  auto syncing_tables = ctx_.sync_manager->GetSyncingTables();
-  if (syncing_tables.find(resolved) == syncing_tables.end()) {
-    return {};
-  }
-
-  return ResponseFormatter::FormatError(
-      "Table '" + ResponseFormatter::SanitizeDelimitedField(resolved) + "' is synchronizing, please try again later",
-      mygram::utils::ErrorCode::kServerNotReady);
-#else
-  (void)table_name;
-  return {};
 #endif
+
+  if (!ctx_.initial_data.IsTableInitialized(*table_key)) {
+    return MakeUnexpected(MakeError(ErrorCode::kServerNotReady,
+                                    TableNotInitializedMessage(ResponseFormatter::SanitizeDelimitedField(*table_key))));
+  }
+  return table_key;
 }
 
 }  // namespace mygramdb::server

@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -64,6 +65,11 @@ constexpr int kMaxLimit = 1000;
 constexpr int kDefaultQueryLengthLimit = 128;
 
 }  // namespace defaults
+
+/**
+ * @brief Supported filter type names in configuration schema order.
+ */
+[[nodiscard]] const std::vector<std::string_view>& SupportedFilterTypes();
 
 /**
  * @brief MySQL connection configuration

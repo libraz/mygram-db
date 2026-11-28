@@ -76,6 +76,9 @@ Expected<CommandLineArgs, mygram::utils::Error> CommandLineParser::Parse(int arg
     } else if (MatchesOption(arg, "-t", "--config-test")) {
       // Config test mode
       args.config_test_mode = true;
+    } else if (arg == "--check-source") {
+      args.config_test_mode = true;
+      args.check_source_mode = true;
     } else if (MatchesOption(arg, "-s", "--schema")) {
       // Custom schema file
       if (i + 1 >= argc) {
@@ -117,6 +120,9 @@ void CommandLineParser::PrintHelp(const char* program_name) {
   std::cout << "  -c, --config <file>            Configuration file path\n";
   std::cout << "  -d, --daemon                   Run as daemon (background process)\n";
   std::cout << "  -t, --config-test              Test configuration file and exit\n";
+  std::cout << "      --check-source             Test configuration, then connect to and check the source\n";
+  std::cout << "                                 MySQL as startup does before loading data, and exit\n";
+  std::cout << "                                 (replication position setup and dump restore are not run)\n";
   std::cout << "  -s, --schema <schema.json>     Add deployment-specific JSON Schema constraints\n";
   std::cout << "      --print-surface            Print the external surface snapshot and exit\n";
   std::cout << "  -h, --help                     Show this help message\n";

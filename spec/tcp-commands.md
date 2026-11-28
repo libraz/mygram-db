@@ -407,13 +407,16 @@ cache hit (`src/server/response_formatter.cpp`, `src/server/handlers/search_hand
 | Bare table name under a multi-database configuration | `ERROR 4007 Bare table names are not supported; use <database>.<table>: <name>` | `src/server/handlers/command_handler.cpp` |
 | Unknown table | `ERROR 4007 Table not found: <name>` | `src/server/handlers/command_handler.cpp` |
 | `DUMP LOAD` in progress | `ERROR 6028 Server is loading, please try again later` | `src/server/handlers/command_handler.cpp` |
-| Table is being rebuilt by `SYNC` | `ERROR 6029 Table '<name>' is synchronizing, please try again later` | `src/server/handlers/command_handler.cpp` |
+| A `SYNC` gates reads of this table | `ERROR 6029 Table '<database>.<table>' is synchronizing, please try again later` | `src/server/handlers/command_handler.cpp` |
+| Configured table has no initial data yet | `ERROR 6029 Table '<database>.<table>' has no initial data yet, please try again later` | `src/server/handlers/command_handler.cpp` |
 | `HIGHLIGHT` when normalized text is unavailable in the document store | `ERROR 4 HIGHLIGHT requires normalized text in the document store. memory.verify_text controls substring post-filtering only; it does not enable text retention.` | `src/server/handlers/search_handler.cpp` |
 | `SORT _score` with BM25 disabled | `ERROR 3007 SORT _score requires BM25 to be enabled in configuration` | `src/server/search_pipeline.cpp` |
 | `SORT _score` when normalized text is unavailable in the document store | `ERROR 4 SORT _score requires normalized text in the document store. memory.verify_text controls substring post-filtering only; it does not enable text retention.` | `src/server/search_pipeline.cpp` |
 | `SORT <col>` where `<col>` is neither a filter column of the resolved table nor its primary key | `ERROR 3007 Sort column '<col>' not found. Column does not exist as filter column or primary key. Check column name spelling.` | `ResultSorter::SortAndPaginate` (`src/query/result_sorter.cpp`) |
 | Index or document store unavailable | `ERROR 5 Index not available` / `ERROR 5 Document store not available` | `src/server/handlers/search_handler.cpp` |
 | A search term too short to produce n-grams, when normalized text is unavailable for substring fallback | `ERROR 4000 Query term is too short for n-gram search and requires normalized text for substring fallback. memory.verify_text controls substring post-filtering only; it does not enable text retention.` | `src/server/search_pipeline.cpp` |
+
+The common read checks for `SEARCH`, `COUNT`, `GET`, and `FACET` run in this order (`CommandHandler::CheckTableAvailable`, `src/server/handlers/command_handler.cpp`). A dump load returns 6028 first. Table resolution comes next: an unknown table or a bare name under a multi-database configuration returns 4007, even when that table is also synchronizing or has no initial data. A synchronization gate returns 6029 after that. A configured table without initial data returns 6029 last. The initial-data check applies in automatic and manual modes. Both 6029 messages use the catalog-resolved table name. The HTTP routes apply the same order. With replication enabled, an active `SYNC` gates reads of all configured tables. With replication disabled, it gates only the table it rebuilds.
 
 **The sort-column check is result-set dependent.** `SortAndPaginateResults`
 (`src/server/search_pipeline.cpp`) routes every non-`_score` `SEARCH` through
@@ -439,6 +442,7 @@ COUNT <table> <search_text> [AND <term>]... [NOT <term>]... [FILTER <col> <op> <
   `ERROR 3000 ORDER BY is not supported. Use SORT instead (note: COUNT does not support sorting).`
 - Search-text extraction, boolean-expression detection and the term/filter caps are identical
   to `SEARCH`.
+- The loading, table-resolution, synchronization and initial-data checks of §8.1 apply (`src/server/handlers/search_handler.cpp`).
 
 **Success response** (`src/server/response_formatter.cpp`):
 
@@ -472,8 +476,7 @@ integers widened to `int` (`src/server/response_formatter.cpp`).
 
 Document absent → `ERROR 4004 Document not found`
 (`src/server/handlers/document_handler.cpp`, `src/server/response_formatter.cpp`).
-The loading and syncing pre-flight checks of §8.1 apply
-(`src/server/handlers/document_handler.cpp`).
+The loading, table-resolution, synchronization and initial-data checks of §8.1 apply (`src/server/handlers/document_handler.cpp`).
 
 ### 8.4 `FACET`
 
@@ -509,9 +512,7 @@ Values are sanitized per §11.2. The `#`-prefixed lines appear only in debug mod
 (`src/server/handlers/facet_handler.cpp`). The body already ends with `\r\n`, so the
 frame ends `\r\n\r\n`.
 
-**Handler-level errors.** The loading, syncing and table-resolution checks of §8.1 apply
-(`src/server/handlers/facet_handler.cpp`). Beyond those, every citation in the table below is
-`src/server/search_pipeline.cpp`:
+**Handler-level errors.** The loading, table-resolution, synchronization and initial-data checks of §8.1 apply (`src/server/handlers/facet_handler.cpp`). The remaining errors below come from `src/server/search_pipeline.cpp`.
 
 | Condition | Response |
 |---|---|
@@ -689,6 +690,7 @@ version: <v>\r\n
 uptime_seconds: <n>\r\n
 data_initialized: true|false\r\n
 readiness: ready|not_ready\r\n
+[readiness_reason: <reason>\r\n]
 \r\n
 # Stats\r\n ...
 # Commandstats\r\n ...
@@ -711,6 +713,8 @@ peak-memory statistic as a side effect (`src/server/handlers/admin_handler.cpp`)
 When `api.admin_token` is set, the `# Replication` section is withheld from a
 connection that has not completed `AUTH`; with no token configured it is always
 present (`src/server/handlers/admin_handler.cpp`).
+
+An unready frame includes `readiness_reason: <reason>` immediately after `readiness: not_ready`, even before authentication. A ready frame omits the line. The text is the same as the `reason` returned by HTTP `GET /health/ready` and `GET /health/detail` for the same verdict. During an automatic initial load it can be `Initial load is in progress`, `Initial load failed and will be retried`, or `Initial load failed and needs operator action`. When initial data is missing and no automatic load is active, it is `Initial data has not been loaded`. Other reasons follow the same priority as the HTTP probes. (`src/server/readiness.cpp`, `src/server/response_formatter.cpp`.)
 
 Memory, index and per-table figures come from a snapshot shared with the HTTP
 surface and rebuilt at most once a second, so two `INFO` calls inside that window
@@ -791,8 +795,8 @@ is served instead by three independent sites inside `SyncOperationManager::Start
 | Blocking condition | Message |
 |---|---|
 | The long-operation coordinator is held | `Cannot start SYNC while <operation> is in progress` |
-| A worker is already syncing the table | `SYNC already in progress for '<name>'` |
-| A concurrent `StartSync` is joining the previous worker for the table | `SYNC for '<name>' is being restarted; please retry shortly` |
+| A worker is already syncing the table | `SYNC already in progress for '<database>.<table>'` |
+| A concurrent `StartSync` is joining the previous worker for the table | `SYNC for '<database>.<table>' is being restarted; please retry shortly` |
 
 The third is transient: it lasts only for the `JOINING_PREVIOUS` window described in §10.5,
 and the same request succeeds once that window closes.
@@ -810,6 +814,8 @@ and the same request succeeds once that window closes.
 | `REPLICATION START` | replication paused for dump, `DUMP LOAD`, `DUMP SAVE` | 6030 | `src/server/handlers/replication_handler.cpp` |
 | `REPLICATION START` | any in-flight `SYNC` | 4011 | `src/server/handlers/replication_handler.cpp` |
 | `REPLICATION STOP` | replication paused for dump | 6030 | `src/server/handlers/replication_handler.cpp` |
+
+Each attempt of the automatic initial load (§10.5) is an in-flight `SYNC` and holds the long-operation coordinator until it ends. While one runs, an operator `SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or `REPLICATION START` returns 4011 as in the table above (`src/server/sync_operation_manager.cpp`).
 
 `DUMP SAVE` first requires every configured table to have completed its initial load, else
 `ERROR 6029 Cannot save dump before every table has completed its initial load. Please wait for
@@ -843,6 +849,8 @@ initial position.` (`src/server/handlers/dump_handler.cpp`).
 | Not a regular file | `ERROR 2 CONFIG VERIFY: not a regular file` |
 | Config directory unknown | `ERROR 6026 CONFIG VERIFY: active configuration directory is unavailable` |
 | Validation failure | `ERROR <config error code> Configuration validation failed:    <message>` — the handler builds `Configuration validation failed:\r\n  ` and `ResponseFormatter::FormatError` replaces each control character with one space without collapsing runs, so four spaces reach the wire |
+
+On a MySQL-enabled build, `CONFIG VERIFY` also resolves each required filter's configured value against its declared type, without connecting to the source. It reports the first conversion failure as `ERROR 1004 Configuration validation failed:    <message>`. The message is `Table '<database>.<table>': ` followed by the filter validation error (`src/server/handlers/admin_handler.cpp`, `src/mysql/required_filter_predicate.cpp`).
 
 `CONFIG VERIFY` deliberately omits `mysql.user` and `mysql.password` from its summary
 (`src/server/handlers/admin_handler.cpp`).
@@ -898,6 +906,8 @@ case-insensitively before falling through to the table-name branch, a table lite
 | `SYNC STOP` (all) | `OK SYNC CANCELLATION REQUESTED count=<n>` (`src/server/sync_operation_manager.cpp`) |
 | `SYNC STOP <table>` | `OK SYNC CANCELLATION REQUESTED table=<resolved>` (`src/server/sync_operation_manager.cpp`) |
 
+Manual and automatic `SYNC` open separate source sessions with the configured TLS settings and the connect, read, write, and session timeouts used at startup. The snapshot is built for one table at a time. With replication enabled, the rebuilt table is initialized when its replay and catch-up succeed (`src/server/sync_operation_manager.cpp`).
+
 `SYNC STATUS` response when at least one table has state
 (`src/server/sync_operation_manager.cpp`):
 
@@ -932,6 +942,8 @@ OK SYNC_STATUS\r\nstatus=IDLE message="No sync operation performed"\r\nEND\r\n
 `ERROR 8 No active SYNC operation for table: <name>` (specific)
 (`src/server/sync_operation_manager.cpp`).
 
+When `SYNC STOP` cancels an active automatic initial load, the automatic loader gives up on that table. A stop between attempts, when no SYNC is active, returns the same no-active-operation error. A manual `SYNC` can initialize a table the automatic loader has given up on. After giving up on a table the loader moves on to the next uninitialized table, and a manual `SYNC` of the abandoned table returns 4011 while that later table is loading. It succeeds between the loader's attempts or after the loader finishes (§10.2, mutual-exclusion errors).
+
 `SYNC <table>` errors, in the order they are evaluated:
 
 | Condition | Response | Implementation |
@@ -939,8 +951,8 @@ OK SYNC_STATUS\r\nstatus=IDLE message="No sync operation performed"\r\nEND\r\n
 | Table catalog uninitialized | `ERROR 4008 Table catalog not initialized` | `src/server/handlers/command_handler.cpp` |
 | Unknown table, or a bare name under a multi-database configuration | `ERROR 4007 Table not found: <name>` / `ERROR 4007 Bare table names are not supported; use <database>.<table>: <name>` | `src/server/handlers/command_handler.cpp` |
 | `OPTIMIZE`, `DUMP SAVE` or `DUMP LOAD` in progress | `ERROR 6030 Cannot start SYNC while <operation> is in progress` | `src/server/handlers/sync_handler.cpp` |
-| Shutdown already requested | `ERROR 6027 Cannot start SYNC for '<name>': server is shutting down` | `src/server/sync_operation_manager.cpp` |
-| Table absent from the sync manager's own table set | `ERROR 4010 Table '<name>' not found` | `src/server/sync_operation_manager.cpp` |
+| Shutdown already requested | `ERROR 6027 Cannot start SYNC for '<database>.<table>': server is shutting down` | `src/server/sync_operation_manager.cpp` |
+| Table absent from the sync manager's own table set | `ERROR 4010 Table '<database>.<table>' not found` | `src/server/sync_operation_manager.cpp` |
 | Another long operation holds the coordinator, or a `SYNC` already claims the table | `ERROR 4011 <detail>` | `src/server/sync_operation_manager.cpp` |
 | Memory critically low | `ERROR 4012 Memory critically low. Cannot start SYNC.` | `src/server/sync_operation_manager.cpp` |
 | Worker thread could not be created | `ERROR 4013 Failed to create sync thread: <detail>` | `src/server/sync_operation_manager.cpp` |
@@ -1148,9 +1160,7 @@ with the following escapes (`src/server/response_formatter.cpp`):
 
 Applied to highlight snippets, facet values, `SYNC STATUS` fields, `DUMP` status/info fields,
 the filepath in the `DUMP_STARTED`, `SAVED`, `LOADED` and `DUMP_VERIFIED` success frames
-(`src/server/handlers/dump_handler.cpp`) and the table name inside the 6029 synchronizing
-error (`src/server/handlers/command_handler.cpp`). Exposed as
-`ResponseFormatter::SanitizeDelimitedField` (`src/server/response_formatter.cpp`).
+(`src/server/handlers/dump_handler.cpp`) and the table name in the 6029 errors for synchronizing tables and tables without initial data (`src/server/handlers/command_handler.cpp`). Exposed as `ResponseFormatter::SanitizeDelimitedField` (`src/server/response_formatter.cpp`).
 Every CR, LF, TAB and control character is replaced by a single space. No quoting is applied.
 
 ---
@@ -1206,7 +1216,7 @@ ERROR <numeric-code> <message>
 | 8 | `kNotFound` | `CONFIG HELP` unknown path; `SYNC STOP` with nothing running |
 | 9 | `kAlreadyExists` | `REPLICATION START` while already running |
 | 1000 | `kConfigFileNotFound` | `CONFIG VERIFY` missing file |
-| 1001-1004, 1006 | config error codes | `CONFIG VERIFY` validation failure (code propagated from `config::LoadConfigForValidation`); `CONFIG SHOW` unknown path and a `SET` value rejected for a mutable variable (both 1004) |
+| 1001-1004, 1006 | config error codes | `CONFIG VERIFY` forwards config validation failures, including 1004 for required-filter conversion. `CONFIG SHOW` uses 1004 for unknown paths and `SET` uses it for rejected values of mutable variables |
 | 1008 | `kConfigUnknownVariable` | `SET` naming a variable that does not exist |
 | 1009 | `kConfigVariableNotMutable` | `SET` on a variable that is not runtime-mutable |
 | 2002, 2006, 2008, 2012, plus any code propagated | MySQL error codes | `REPLICATION START` failure — see the note below the table |
@@ -1234,7 +1244,7 @@ ERROR <numeric-code> <message>
 | 6026 | `kServerInitMissingDependency` | configuration or variable manager unavailable |
 | 6027 | `kServerShuttingDown` | `SYNC` requested after shutdown has been initiated |
 | 6028 | `kServerLoading` | request during `DUMP LOAD` |
-| 6029 | `kServerNotReady` | table synchronizing; initial load incomplete; missing GTID; replication not running |
+| 6029 | `kServerNotReady` | Read of a synchronizing table or a configured table without initial data. Also an incomplete initial load for `DUMP SAVE`, a missing GTID, or replication stopped where running replication is required |
 | 6030 | `kServerBusy` | rate limit; frame-queue overflow; thread-pool saturation; conflicts with `DUMP SAVE`/`DUMP LOAD`/`OPTIMIZE`; memory gates |
 | 8001 | `kCacheDisabled` | `CACHE` commands with the cache unconfigured or disabled; `SET cache.enabled = true` when the subsystem cannot start |
 

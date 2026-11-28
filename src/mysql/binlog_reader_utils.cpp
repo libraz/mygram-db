@@ -111,12 +111,6 @@ bool BinlogReader::ProcessEvent(const BinlogEvent& event, mygram::utils::Error* 
                                             cache_manager_.load(std::memory_order_acquire), bm25_stats, error_out);
 }
 
-bool BinlogReader::IsRetryableSchemaValidationError(mygram::utils::ErrorCode code) {
-  using mygram::utils::ErrorCode;
-  return code == ErrorCode::kMySQLConnectionFailed || code == ErrorCode::kMySQLDisconnected ||
-         code == ErrorCode::kMySQLTimeout;
-}
-
 BinlogReader::DDLSchemaCheck BinlogReader::ValidateSchemaAfterDDL(const BinlogEvent& event) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
@@ -176,7 +170,7 @@ BinlogReader::DDLSchemaCheck BinlogReader::ValidateSchemaAfterDDL(const BinlogEv
   auto current = DDLSchemaValidator::Capture(*metadata_connection_, table_iter->second->config);
   if (!current) {
     const ErrorCode code = current.error().code();
-    if (IsRetryableSchemaValidationError(code)) {
+    if (IsTransientSourceError(code)) {
       SetLastError(current.error());
       return DDLSchemaCheck::kRetryableFailure;
     }

@@ -26,6 +26,7 @@
 #include "server/operation_coordinator.h"
 #include "server/replication_pause_counter.h"
 #include "server/server_types.h"
+#include "server/sync_outcome.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
@@ -49,7 +50,7 @@ namespace mygramdb::server {
  *
  * Thread Safety Requirements:
  * - Atomic members (is_running, total_rows, processed_rows) are thread-safe
- * - Non-atomic members (table_name, status, error_message, gtid, replication_status,
+ * - Non-atomic members (table_name, status, error_code, error_message, gtid, replication_status,
  *   start_time, end_time)
  *   MUST be accessed only while holding sync_mutex_ in SyncOperationManager
  * - start_time is set when the worker starts; end_time is set on the first
@@ -69,6 +70,8 @@ struct SyncState {
   std::chrono::steady_clock::time_point start_time;
   std::optional<std::chrono::steady_clock::time_point> end_time;
   std::string status;  // Protected by sync_mutex_ - "IDLE", "STARTING", "IN_PROGRESS", "CANCELLING", terminal states
+  // Protected by sync_mutex_ - set together with status FAILED
+  mygram::utils::ErrorCode error_code = mygram::utils::ErrorCode::kSuccess;
   std::string error_message;       // Protected by sync_mutex_
   std::string gtid;                // Protected by sync_mutex_
   std::string replication_status;  // Protected by sync_mutex_ - "STARTED", "ALREADY_RUNNING", "DISABLED", "FAILED"
@@ -156,10 +159,15 @@ class SyncOperationManager {
    * accepted (and existing syncs are cancelled). Callers should not
    * retry such errors.
    *
+   * An accepted SYNC reports exactly one SyncOutcome to the outcome observer;
+   * a rejected one reports none.
+   *
    * @param table_name Table to synchronize
+   * @param origin Who started the SYNC; copied into its outcome
    * @return Expected containing success response string, or Error on failure
    */
-  mygram::utils::Expected<std::string, mygram::utils::Error> StartSync(const std::string& table_name);
+  mygram::utils::Expected<std::string, mygram::utils::Error> StartSync(const std::string& table_name,
+                                                                       SyncOrigin origin = SyncOrigin::kOperator);
 
   /**
    * @brief Stop SYNC operation for a table
@@ -255,10 +263,23 @@ class SyncOperationManager {
    */
   void SetCompletionCallback(CompletionCallback callback);
 
+  /**
+   * @brief Set the observer told how each accepted SYNC ended.
+   *
+   * Installed before request processing starts. Called once per accepted
+   * SYNC from its worker thread, after the SyncState is terminal, after the
+   * completion callback, and after the table has left the syncing set, with
+   * no manager lock held. Exceptions it throws are swallowed.
+   */
+  void SetOutcomeObserver(SyncOutcomeObserver observer);
+
   OperationCoordinator& GetOperationCoordinator() { return *operation_coordinator_; }
   const OperationCoordinator& GetOperationCoordinator() const { return *operation_coordinator_; }
 
 #ifdef MYGRAMDB_SYNC_TEST_HOOKS
+  /// Called by each worker before its first cancellation check.
+  void SetBeforeWorkerStartHookForTest(std::function<void()> hook) { before_worker_start_hook_ = std::move(hook); }
+
   auto RegisterNullLoaderScopedForTest(const std::string& table_name) {
     return RegisterLoaderScoped(table_name, nullptr);
   }
@@ -327,6 +348,8 @@ class SyncOperationManager {
   const config::Config* full_config_;
   CurrentConfigProvider current_config_provider_;
   CompletionCallback completion_callback_;
+  SyncOutcomeObserver outcome_observer_;
+  std::function<void()> before_worker_start_hook_;  ///< Test seam; empty in production
   mysql::IBinlogReader* binlog_reader_;
   replication_pause::Counter* replication_pause_counter_;
   std::atomic<cache::CacheManager*> cache_manager_{nullptr};
@@ -367,8 +390,9 @@ class SyncOperationManager {
   /**
    * @brief Build initial data load asynchronously for a table
    * @param table_name Table to synchronize
+   * @param origin Who started the SYNC; copied into its outcome
    */
-  void BuildSnapshotAsync(const std::string& table_name);
+  void BuildSnapshotAsync(const std::string& table_name, SyncOrigin origin);
 
   /**
    * @brief Read one coherent configuration snapshot for a SYNC operation.

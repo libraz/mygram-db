@@ -1,11 +1,11 @@
 /**
  * @file command_handler_test.cpp
- * @brief Tests for CommandHandler base helpers (loading-state guard).
+ * @brief Tests for CommandHandler base helpers (read-availability checks).
  *
- * Verifies that the CheckNotLoading() helper used by SearchHandler,
- * DocumentHandler, and FacetHandler returns the unified ERROR response
- * when DUMP LOAD is in progress, and that the corresponding handler
- * Handle() entry points propagate that response unchanged.
+ * Verifies that the CheckTableAvailable() helper used by SearchHandler,
+ * DocumentHandler, and FacetHandler answers in order: dump load, table
+ * resolution, synchronization, initial data; and that the handler Handle()
+ * entry points propagate that response unchanged.
  */
 
 #include <gtest/gtest.h>
@@ -34,6 +34,23 @@ namespace mygramdb::server {
 
 namespace {
 constexpr const char* kLoadingError = "ERROR 6028 Server is loading, please try again later";
+
+/// @brief Parse a read command and dispatch it to the handler that serves it.
+std::string RunReadCommand(HandlerContext& handler_ctx, ConnectionContext& conn_ctx, const std::string& command) {
+  query::QueryParser parser;
+  auto query = parser.Parse(command);
+  EXPECT_TRUE(query.has_value()) << command;
+  if (!query.has_value()) {
+    return {};
+  }
+  if (query->type == query::QueryType::GET) {
+    return DocumentHandler(handler_ctx).Handle(*query, conn_ctx);
+  }
+  if (query->type == query::QueryType::FACET) {
+    return FacetHandler(handler_ctx).Handle(*query, conn_ctx);
+  }
+  return SearchHandler(handler_ctx).Handle(*query, conn_ctx);
+}
 }  // namespace
 
 class CommandHandlerLoadingTest : public ::testing::Test {
@@ -248,6 +265,79 @@ TEST_F(CommandHandlerLoadingTest, HandlersDoNotReturnLoadingErrorWhenFlagIsClear
   }
 }
 
+/// Tables awaiting their first load answer the read commands with 6029.
+class UninitializedTableGate : public CommandHandlerLoadingTest {
+ protected:
+  void SetUp() override {
+    CommandHandlerLoadingTest::SetUp();
+    handler_ctx_->initial_data.is_table_initialized = [this](const std::string& table) {
+      return initialized_.load() || table != "articles";
+    };
+  }
+
+  std::string Run(const std::string& command) { return RunReadCommand(*handler_ctx_, conn_ctx_, command); }
+
+  static constexpr const char* kUninitializedError =
+      "ERROR 6029 Table 'articles' has no initial data yet, please try again later";
+  static constexpr const char* kTableNotFoundError = "ERROR 4007 Table not found: missing";
+  std::atomic<bool> initialized_{false};
+};
+
+TEST_F(UninitializedTableGate, EveryReadCommandIsRejected) {
+  for (const char* command :
+       {"SEARCH articles hello", "COUNT articles hello", "GET articles doc-1", "FACET articles category"}) {
+    EXPECT_EQ(Run(command), kUninitializedError) << command;
+  }
+}
+
+TEST_F(UninitializedTableGate, InitializedTableIsServed) {
+  initialized_.store(true);
+  for (const char* command : {"SEARCH articles hello", "COUNT articles hello", "GET articles doc-1"}) {
+    const std::string response = Run(command);
+    EXPECT_NE(response.rfind("ERROR", 0), 0U) << command << ": " << response;
+  }
+}
+
+TEST_F(UninitializedTableGate, UnknownTableKeepsItsOwnError) {
+  handler_ctx_->initial_data.is_table_initialized = [](const std::string&) { return false; };
+  EXPECT_EQ(Run("SEARCH missing hello"), kTableNotFoundError);
+}
+
+TEST_F(UninitializedTableGate, UnknownTableKeepsItsOwnErrorOnGetAndFacet) {
+  handler_ctx_->initial_data.is_table_initialized = [](const std::string&) { return false; };
+  EXPECT_EQ(Run("GET missing doc-1"), kTableNotFoundError);
+  EXPECT_EQ(Run("FACET missing category"), kTableNotFoundError);
+}
+
+TEST_F(UninitializedTableGate, EmptyHookServesTheTable) {
+  handler_ctx_->initial_data.is_table_initialized = {};
+  EXPECT_EQ(Run("SEARCH articles hello").rfind("OK RESULTS 1", 0), 0U);
+  EXPECT_EQ(Run("COUNT articles hello"), "OK COUNT 1");
+  EXPECT_EQ(Run("GET articles doc-1").rfind("OK DOC doc-1", 0), 0U);
+}
+
+TEST_F(UninitializedTableGate, LoadingIsReportedFirst) {
+  dump_load_in_progress_.store(true);
+  EXPECT_EQ(Run("SEARCH articles hello"), kLoadingError);
+}
+
+// A dump load needs no table, so it outranks the table-resolution error.
+TEST_F(UninitializedTableGate, LoadingIsReportedBeforeAnUnknownTable) {
+  dump_load_in_progress_.store(true);
+  for (const char* command :
+       {"SEARCH missing hello", "COUNT missing hello", "GET missing doc-1", "FACET missing category"}) {
+    EXPECT_EQ(Run(command), kLoadingError) << command;
+  }
+}
+
+#ifdef USE_MYSQL
+TEST_F(UninitializedTableGate, SyncingIsReportedBeforeMissingData) {
+  sync_manager_->MarkSyncingTableForTest("articles");
+  const std::string response = Run("SEARCH articles hello");
+  EXPECT_NE(response.find("synchronizing"), std::string::npos) << response;
+}
+#endif
+
 namespace {
 
 /// @brief Build a populated TableContext keyed by a qualified identity.
@@ -431,6 +521,28 @@ TEST_F(MultiDbResolutionTest, QualifiedNameResolves) {
   ASSERT_TRUE(query.has_value());
   SearchHandler handler(*handler_ctx_);
   EXPECT_FALSE(IsErrorResponse(handler.Handle(*query, conn_ctx_)));
+}
+
+// Table resolution outranks the initial-data gate, so a bare name is refused
+// even though the catalog could resolve it to the uninitialized db2.comments.
+TEST_F(MultiDbResolutionTest, BareNameIsRefusedBeforeTheInitialDataGate) {
+  handler_ctx_->initial_data.is_table_initialized = [](const std::string&) { return false; };
+  for (const char* command :
+       {"SEARCH comments hello", "COUNT comments hello", "GET comments doc-1", "FACET comments category"}) {
+    EXPECT_EQ(RunReadCommand(*handler_ctx_, conn_ctx_, command),
+              "ERROR 4007 Bare table names are not supported; use <database>.<table>: comments")
+        << command;
+  }
+}
+
+TEST_F(MultiDbResolutionTest, QualifiedUninitializedTableIsGated) {
+  handler_ctx_->initial_data.is_table_initialized = [](const std::string& table) { return table != "db2.comments"; };
+  for (const char* command : {"SEARCH db2.comments hello", "COUNT db2.comments hello", "GET db2.comments doc-1",
+                              "FACET db2.comments category"}) {
+    EXPECT_EQ(RunReadCommand(*handler_ctx_, conn_ctx_, command),
+              "ERROR 6029 Table 'db2.comments' has no initial data yet, please try again later")
+        << command;
+  }
 }
 
 TEST_F(MultiDbResolutionTest, AmbiguousBareNameRejected) {

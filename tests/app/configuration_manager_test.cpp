@@ -14,10 +14,13 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <sstream>
 #include <string>
 #include <thread>
 #include <vector>
 
+#include "app/application.h"
+#include "app/exit_status.h"
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
 #include "utils/structured_log.h"
@@ -64,6 +67,9 @@ class ConfigurationManagerTestFixture : public ::testing::Test {
     spdlog::set_level(spdlog::level::info);
   }
 };
+
+/// Configuration-test failures that decide the process exit status.
+class ConfigTestFailureKind : public ConfigurationManagerTestFixture {};
 
 /**
  * @brief Create a temporary YAML config file with custom logging settings
@@ -132,8 +138,7 @@ std::string CreateTempTextFile(const std::string& suffix, const std::string& con
 
 std::string CreateConfigWithReferences(const std::string& ssl_ca, const std::string& ssl_cert,
                                        const std::string& ssl_key, const std::string& synonym_file) {
-  const std::string config_path = CreateTempTextFile(".yaml", "");
-  std::ofstream output(config_path);
+  std::ostringstream output;
   output << "mysql:\n"
          << "  host: \"127.0.0.1\"\n"
          << "  port: 3306\n"
@@ -165,8 +170,7 @@ std::string CreateConfigWithReferences(const std::string& ssl_ca, const std::str
   output << "replication:\n"
          << "  enable: false\n"
          << "  server_id: 12345\n";
-  output.close();
-  return config_path;
+  return CreateTempTextFile(".yaml", output.str());
 }
 
 /**
@@ -723,7 +727,7 @@ TEST_F(ConfigurationManagerTestFixture, ApplyLoggingConfigUnknownLevelRejectedBy
   std::filesystem::remove(config_path);
 }
 
-TEST_F(ConfigurationManagerTestFixture, PrintConfigTestRejectsMissingTlsReference) {
+TEST_F(ConfigTestFailureKind, MissingTlsReferenceIsAConfigurationFailure) {
   const std::string missing_ca = CreateTempTextFile(".pem", "temporary");
   std::filesystem::remove(missing_ca);
   const std::string config_path = CreateConfigWithReferences(missing_ca, "", "", "");
@@ -734,16 +738,39 @@ TEST_F(ConfigurationManagerTestFixture, PrintConfigTestRejectsMissingTlsReferenc
 
   testing::internal::CaptureStdout();
   testing::internal::CaptureStderr();
-  EXPECT_EQ(config_mgr->PrintConfigTest(), 1);
+  const auto config_test = config_mgr->PrintConfigTest();
   const std::string stderr_output = testing::internal::GetCapturedStderr();
   const std::string stdout_output = testing::internal::GetCapturedStdout();
+  ASSERT_FALSE(config_test);
   EXPECT_NE(stderr_output.find("mysql.ssl_ca"), std::string::npos);
   EXPECT_EQ(stdout_output.find("Configuration file syntax is OK"), std::string::npos);
 
   std::filesystem::remove(config_path);
 }
 
-TEST_F(ConfigurationManagerTestFixture, PrintConfigTestRejectsMissingEnabledSynonymFile) {
+TEST_F(ConfigTestFailureKind, FailedConfigTestExits78) {
+  const std::string missing_synonyms = CreateTempTextFile(".tsv", "temporary");
+  std::filesystem::remove(missing_synonyms);
+  const std::string config_path = CreateConfigWithReferences("", "", "", missing_synonyms);
+
+  std::string program = "mygramdb";
+  std::string flag = "-t";
+  std::string path = config_path;
+  char* argv[] = {program.data(), flag.data(), path.data()};
+  auto app = Application::Create(3, argv);
+  ASSERT_TRUE(app) << app.error().to_string();
+
+  testing::internal::CaptureStderr();
+  testing::internal::CaptureStdout();
+  const int status = (*app)->Run();
+  testing::internal::GetCapturedStdout();
+  testing::internal::GetCapturedStderr();
+  EXPECT_EQ(status, kExitConfig);
+
+  std::filesystem::remove(config_path);
+}
+
+TEST_F(ConfigTestFailureKind, MissingEnabledSynonymFileIsAConfigurationFailure) {
   const std::string missing_synonyms = CreateTempTextFile(".tsv", "temporary");
   std::filesystem::remove(missing_synonyms);
   const std::string config_path = CreateConfigWithReferences("", "", "", missing_synonyms);
@@ -753,8 +780,9 @@ TEST_F(ConfigurationManagerTestFixture, PrintConfigTestRejectsMissingEnabledSyno
   auto config_mgr = std::move(*config_mgr_result);
 
   testing::internal::CaptureStderr();
-  EXPECT_EQ(config_mgr->PrintConfigTest(), 1);
+  const auto config_test = config_mgr->PrintConfigTest();
   const std::string stderr_output = testing::internal::GetCapturedStderr();
+  ASSERT_FALSE(config_test);
   EXPECT_NE(stderr_output.find("test_table"), std::string::npos);
   EXPECT_NE(stderr_output.find("Cannot open synonym file"), std::string::npos);
 
@@ -773,7 +801,7 @@ TEST_F(ConfigurationManagerTestFixture, PrintConfigTestAcceptsReadableTlsAndSyno
   auto config_mgr = std::move(*config_mgr_result);
 
   testing::internal::CaptureStdout();
-  EXPECT_EQ(config_mgr->PrintConfigTest(), 0);
+  EXPECT_TRUE(config_mgr->PrintConfigTest());
   const std::string stdout_output = testing::internal::GetCapturedStdout();
   EXPECT_NE(stdout_output.find("Configuration file syntax is OK"), std::string::npos);
 
@@ -783,3 +811,33 @@ TEST_F(ConfigurationManagerTestFixture, PrintConfigTestAcceptsReadableTlsAndSyno
   std::filesystem::remove(key_path);
   std::filesystem::remove(synonym_path);
 }
+
+#ifdef USE_MYSQL
+TEST_F(ConfigTestFailureKind, RequiredFilterValueTheTypeCannotHoldIsRejectedWhenLoaded) {
+  const std::string config_path = CreateTempTextFile(".yaml",
+                                                     "mysql:\n"
+                                                     "  user: \"test\"\n"
+                                                     "  database: \"test\"\n"
+                                                     "tables:\n"
+                                                     "  - name: \"test_table\"\n"
+                                                     "    primary_key: \"id\"\n"
+                                                     "    text_source:\n"
+                                                     "      column: \"content\"\n"
+                                                     "    required_filters:\n"
+                                                     "      - name: \"status\"\n"
+                                                     "        type: \"int\"\n"
+                                                     "        op: \"=\"\n"
+                                                     "        value: \"abc\"\n"
+                                                     "replication:\n"
+                                                     "  enable: false\n"
+                                                     "  server_id: 12345\n");
+
+  auto config_mgr_result = ConfigurationManager::Create(config_path, "");
+  ASSERT_FALSE(config_mgr_result);
+  EXPECT_EQ(config_mgr_result.error().code(), mygram::utils::ErrorCode::kConfigInvalidValue);
+  EXPECT_NE(config_mgr_result.error().message().find("status"), std::string::npos)
+      << config_mgr_result.error().message();
+
+  std::filesystem::remove(config_path);
+}
+#endif

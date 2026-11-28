@@ -11,6 +11,9 @@
 #include <fstream>
 #include <iostream>
 
+#ifdef USE_MYSQL
+#include "mysql/required_filter_predicate.h"
+#endif
 #include "query/synonym_dictionary.h"
 #include "server/log_field_names.h"
 #include "utils/log_manager.h"
@@ -96,6 +99,13 @@ mygram::utils::Expected<std::unique_ptr<ConfigurationManager>, mygram::utils::Er
     return mygram::utils::MakeUnexpected(config_result.error());
   }
 
+#ifdef USE_MYSQL
+  // Fails before any log file is opened, like every other configuration error.
+  if (auto value_errors = mysql::ValidateRequiredFilterValues(*config_result); !value_errors.empty()) {
+    return mygram::utils::MakeUnexpected(std::move(value_errors.front()));
+  }
+#endif
+
   // Create manager with loaded config
   auto manager = std::unique_ptr<ConfigurationManager>(
       new ConfigurationManager(config_file, schema_file, std::move(*config_result)));
@@ -107,10 +117,10 @@ ConfigurationManager::ConfigurationManager(std::string config_file, std::string 
                                            config::Config initial_config)
     : config_file_(std::move(config_file)), schema_file_(std::move(schema_file)), config_(std::move(initial_config)) {}
 
-int ConfigurationManager::PrintConfigTest() const {
+mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::PrintConfigTest() const {
   if (auto result = ValidateConfigTestReferences(config_); !result) {
     std::cerr << "Configuration reference validation failed: " << result.error().message() << "\n";
-    return 1;
+    return mygram::utils::MakeUnexpected(result.error());
   }
 
   std::cout << "Configuration file syntax is OK\n";
@@ -124,7 +134,7 @@ int ConfigurationManager::PrintConfigTest() const {
   std::cout << "  API TCP: " << config_.api.tcp.bind << ":" << config_.api.tcp.port << "\n";
   std::cout << "  Replication: " << (config_.replication.enable ? "enabled" : "disabled") << "\n";
   std::cout << "  Logging level: " << config_.logging.level << "\n";
-  return 0;
+  return {};
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::ApplyLoggingConfig() const {

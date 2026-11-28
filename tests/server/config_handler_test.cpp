@@ -8,6 +8,8 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <system_error>
 
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
@@ -63,6 +65,44 @@ class ConfigHandlerTest : public ::testing::Test {
     handler_ = std::make_unique<AdminHandler>(ctx_);
   }
 
+  void TearDown() override {
+    if (!verify_dir_.empty()) {
+      std::error_code ignored;
+      std::filesystem::remove_all(verify_dir_, ignored);
+    }
+  }
+
+  /// Make a scratch dir the active config's directory, so CONFIG VERIFY resolves names in it.
+  void UseVerifyDir(const std::string& prefix) {
+    const auto nonce = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+    // Canonical base: CONFIG VERIFY refuses any path that crosses a symlink (/var -> /private/var on macOS).
+    verify_dir_ = std::filesystem::canonical(std::filesystem::temp_directory_path()) / (prefix + nonce);
+    std::filesystem::create_directories(verify_dir_);
+    test_config_.source_path = (verify_dir_ / "active.yaml").string();
+  }
+
+  /// Write a one-table config into the scratch dir; @p table_extra and @p tail are appended YAML lines.
+  void WriteVerifyConfig(const std::string& name, const std::string& table_extra, const std::string& tail) const {
+    std::ofstream file(verify_dir_ / name);
+    file << "mysql:\n"
+         << "  user: test\n"
+         << "  database: test\n"
+         << "tables:\n"
+         << "  - name: docs\n"
+         << "    text_source: {column: body}\n"
+         << table_extra << "replication:\n"
+         << "  enable: false\n"
+         << tail;
+  }
+
+  std::string Verify(const std::string& filepath) {
+    query::Query query;
+    query.type = query::QueryType::CONFIG_VERIFY;
+    query.filepath = filepath;
+    return handler_->Handle(query, conn_ctx_);
+  }
+
+  std::filesystem::path verify_dir_;
   config::Config test_config_;
   std::unordered_map<std::string, TableContext*> table_contexts_;
   ServerStats stats_;
@@ -352,42 +392,38 @@ TEST_F(ConfigHandlerTest, ConfigVerifyDoesNotResolveAgainstProcessWorkingDirecto
 }
 
 TEST_F(ConfigHandlerTest, ConfigVerifyAppliesTheLoadedCustomSchema) {
-  const auto nonce = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
-  // Canonical base: CONFIG VERIFY refuses any path that crosses a symlink (/var -> /private/var on macOS).
-  const std::filesystem::path dir =
-      std::filesystem::canonical(std::filesystem::temp_directory_path()) / ("mygram-config-schema-" + nonce);
-  std::filesystem::create_directories(dir);
-  const auto write_config = [&](const std::string& name, int max_query_length) {
-    std::ofstream file(dir / name);
-    file << "mysql:\n"
-         << "  user: test\n"
-         << "  database: test\n"
-         << "tables:\n"
-         << "  - name: docs\n"
-         << "    text_source: {column: body}\n"
-         << "replication:\n"
-         << "  enable: false\n"
-         << "api:\n"
-         << "  max_query_length: " << max_query_length << "\n";
-  };
-  write_config("within.yaml", 200);
-  write_config("beyond.yaml", 4096);
-
-  test_config_.source_path = (dir / "active.yaml").string();
+  UseVerifyDir("mygram-config-schema-");
+  WriteVerifyConfig("within.yaml", "", "api:\n  max_query_length: 200\n");
+  WriteVerifyConfig("beyond.yaml", "", "api:\n  max_query_length: 4096\n");
   test_config_.custom_schema = R"({"properties":{"api":{"properties":{"max_query_length":{"maximum":256}}}}})";
 
-  query::Query query;
-  query.type = query::QueryType::CONFIG_VERIFY;
-  query.filepath = "within.yaml";
-  const std::string within = handler_->Handle(query, conn_ctx_);
-  query.filepath = "beyond.yaml";
-  const std::string beyond = handler_->Handle(query, conn_ctx_);
-
-  std::filesystem::remove_all(dir);
+  const std::string within = Verify("within.yaml");
+  const std::string beyond = Verify("beyond.yaml");
 
   EXPECT_NE(within.find("Configuration is valid"), std::string::npos) << within;
   EXPECT_NE(beyond.find("Configuration validation failed"), std::string::npos) << beyond;
 }
+
+#ifdef USE_MYSQL
+class ConfigVerifyRequiredFilterValues : public ConfigHandlerTest {};
+
+TEST_F(ConfigVerifyRequiredFilterValues, ValueTheTypeCannotHoldFailsVerification) {
+  UseVerifyDir("mygram-config-filter-");
+  const auto filter = [](const std::string& value) {
+    return "    required_filters:\n      - {name: status, type: int, op: \"=\", value: \"" + value + "\"}\n";
+  };
+  WriteVerifyConfig("holds.yaml", filter("1"), "");
+  WriteVerifyConfig("cannot-hold.yaml", filter("abc"), "");
+
+  const std::string holds = Verify("holds.yaml");
+  const std::string cannot_hold = Verify("cannot-hold.yaml");
+
+  EXPECT_NE(holds.find("Configuration is valid"), std::string::npos) << holds;
+  EXPECT_EQ(cannot_hold.rfind("ERROR 1004 ", 0), 0U) << cannot_hold;
+  EXPECT_NE(cannot_hold.find("Configuration validation failed"), std::string::npos) << cannot_hold;
+  EXPECT_NE(cannot_hold.find("docs"), std::string::npos) << cannot_hold;
+}
+#endif
 
 // Query Parser integration tests
 

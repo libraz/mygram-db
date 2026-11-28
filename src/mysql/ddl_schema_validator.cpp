@@ -106,7 +106,7 @@ Expected<void, Error> ValidateConfiguredColumnEncoding(const DDLColumnMetadata& 
   return {};
 }
 
-bool IsFilterTypeCompatible(const std::string& configured_type, const std::string& column_type) {
+bool IsFilterTypeCompatible(std::string_view configured_type, const std::string& column_type) {
   const std::string actual = BaseType(column_type);
   const bool actual_unsigned = IsUnsigned(column_type);
 
@@ -155,6 +155,24 @@ bool IsFilterTypeCompatible(const std::string& configured_type, const std::strin
   if (configured_type == "time")
     return actual == "time";
   return false;
+}
+
+std::string FilterTypeSuggestion(const std::string& column_type) {
+  std::string compatible_types;
+  size_t match_count = 0;
+  for (const auto configured_type : config::SupportedFilterTypes()) {
+    if (IsFilterTypeCompatible(configured_type, column_type)) {
+      if (!compatible_types.empty()) {
+        compatible_types += ", ";
+      }
+      compatible_types += configured_type;
+      ++match_count;
+    }
+  }
+  if (match_count == 0) {
+    return " (no filter type accepts this column type)";
+  }
+  return (match_count == 1 ? " (use type: " : " (use one of: ") + compatible_types + ")";
 }
 
 std::string Field(MYSQL_ROW row, unsigned long* lengths, size_t index) {
@@ -370,14 +388,23 @@ Expected<ConfiguredTableSchema, Error> DDLSchemaValidator::ValidateMetadata(
     schema.columns.push_back(*it->second);
   }
 
+  std::string type_errors;
+  std::string first_mismatch_context;
   for (const auto& filter : filters) {
     const auto* actual = by_name.at(filter.name);
     if (!IsFilterTypeCompatible(filter.type, actual->column_type)) {
-      return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidSchema,
-                                      "Configured filter column '" + filter.name + "' expects type '" + filter.type +
-                                          "' but MySQL reports '" + actual->column_type + "' in '" + table_name + "'",
-                                      table_name + "." + filter.name));
+      if (type_errors.empty()) {
+        first_mismatch_context = table_name + "." + filter.name;
+      } else {
+        type_errors += "; ";
+      }
+      type_errors += "Configured filter column '" + filter.name + "' expects type '" + filter.type +
+                     "' but MySQL reports '" + actual->column_type + "' in '" + table_name + "'" +
+                     FilterTypeSuggestion(actual->column_type);
     }
+  }
+  if (!type_errors.empty()) {
+    return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidSchema, type_errors, first_mismatch_context));
   }
   return schema;
 }

@@ -7,6 +7,9 @@ import struct
 import threading
 from contextlib import suppress
 
+# MySQL command byte of a text query; the SQL text follows it.
+COM_QUERY = 0x03
+
 
 class MySQLFaultProxy:
     """Relay MySQL traffic and reset one connection on an armed COM_QUERY."""
@@ -26,6 +29,9 @@ class MySQLFaultProxy:
         self._armed_query: bytes | None = None
         self._remaining_faults = 0
         self._fault_count = 0
+        self._hold_query: bytes | None = None
+        self._hold_started = threading.Event()
+        self._hold_released = threading.Event()
         self._sockets: set[socket.socket] = set()
         self._sockets_lock = threading.Lock()
         self._workers: list[threading.Thread] = []
@@ -61,9 +67,32 @@ class MySQLFaultProxy:
         """Wait until the armed query has been matched and reset."""
         return self._fault_event.wait(timeout)
 
+    def arm_query_hold(self, fragment: bytes) -> None:
+        """Stall the first connection whose COM_QUERY contains the fragment.
+
+        The query is not forwarded until ``release_hold`` is called.
+        """
+        if not fragment:
+            raise ValueError("fragment must not be empty")
+        with self._fault_lock:
+            if self._hold_query is not None:
+                raise RuntimeError("a query hold is already armed")
+            self._hold_query = fragment
+            self._hold_started.clear()
+            self._hold_released.clear()
+
+    def wait_for_hold(self, timeout: float) -> bool:
+        """Wait until the armed query has been matched and is being held."""
+        return self._hold_started.wait(timeout)
+
+    def release_hold(self) -> None:
+        """Forward the held query and let its connection relay normally."""
+        self._hold_released.set()
+
     def stop(self) -> None:
         """Stop the listener and close every active relay socket."""
         self._stop.set()
+        self._hold_released.set()
         self._close_socket(self._listener)
         with self._sockets_lock:
             sockets = list(self._sockets)
@@ -125,6 +154,10 @@ class MySQLFaultProxy:
                     self._reset_socket(client)
                     self._reset_socket(upstream)
                     return
+                if self._consume_hold(payload):
+                    self._hold_released.wait()
+                    if self._stop.is_set():
+                        return
                 upstream.sendall(header + payload)
         except OSError:
             return
@@ -150,18 +183,36 @@ class MySQLFaultProxy:
             self._close_socket(client)
             self._close_socket(upstream)
 
+    @staticmethod
+    def _query_text(payload: bytes) -> bytes | None:
+        """Return the SQL text of a COM_QUERY packet, or None for any other command."""
+        if not payload or payload[0] != COM_QUERY:
+            return None
+        return payload[1:]
+
     def _consume_fault(self, payload: bytes) -> bool:
-        # COM_QUERY is command byte 0x03 followed by the SQL text.
-        if not payload or payload[0] != 0x03:
+        query = self._query_text(payload)
+        if query is None:
             return False
         with self._fault_lock:
-            if self._armed_query is None or self._armed_query not in payload[1:]:
+            if self._armed_query is None or self._armed_query not in query:
                 return False
             self._remaining_faults -= 1
             if self._remaining_faults == 0:
                 self._armed_query = None
             self._fault_count += 1
             self._fault_event.set()
+            return True
+
+    def _consume_hold(self, payload: bytes) -> bool:
+        query = self._query_text(payload)
+        if query is None:
+            return False
+        with self._fault_lock:
+            if self._hold_query is None or self._hold_query not in query:
+                return False
+            self._hold_query = None
+            self._hold_started.set()
             return True
 
     @staticmethod

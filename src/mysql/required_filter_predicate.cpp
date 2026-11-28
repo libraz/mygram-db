@@ -511,6 +511,20 @@ bool RequiredFilterPredicate::MatchesUndecodedValue(std::string_view raw_text) c
   return std::visit(UndecodedValueTest{op_, raw_text}, target_);
 }
 
+std::vector<Error> ValidateRequiredFilterValues(const config::Config& config) {
+  std::vector<Error> errors;
+  for (const auto& table : config.tables) {
+    for (const auto& filter : table.required_filters) {
+      auto predicate = RequiredFilterPredicate::Resolve(filter, config.mysql.datetime_timezone);
+      if (!predicate) {
+        errors.push_back(MakeError(ErrorCode::kConfigInvalidValue, "Table '" + config::QualifiedTableName(table) +
+                                                                       "': " + predicate.error().message()));
+      }
+    }
+  }
+  return errors;
+}
+
 }  // namespace mygramdb::mysql
 
 #endif  // USE_MYSQL

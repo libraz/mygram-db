@@ -104,7 +104,7 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
   }
 
   // A table without its initial load would be restored as complete; refuse before any state changes.
-  if (ctx_.initial_data_ready_checker && !ctx_.initial_data_ready_checker()) {
+  if (!ctx_.initial_data.IsReady()) {
     return ResponseFormatter::FormatError(
         "Cannot save dump before every table has completed its initial load. "
         "Please wait for SYNC to complete.",
@@ -644,11 +644,9 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
     // cannot be restarted below. Overall readiness will still report that
     // replication failure separately, while data_initialized accurately
     // reflects the successful restore.
-    if (ctx_.table_initialized_callback) {
-      for (const auto& [table_name, table_ctx] : ctx_.table_catalog->GetTables()) {
-        (void)table_ctx;
-        ctx_.table_initialized_callback(table_name);
-      }
+    for (const auto& [table_name, table_ctx] : ctx_.table_catalog->GetTables()) {
+      (void)table_ctx;
+      ctx_.initial_data.MarkTableInitialized(table_name);
     }
   }
 

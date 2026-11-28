@@ -19,10 +19,9 @@
 #include "app/signal_manager.h"
 #include "cache/cache_manager.h"
 #include "config/runtime_variable_manager.h"
-#include "loader/initial_loader.h"
 #include "mysql/connection_validator.h"
-#include "mysql/ddl_schema_validator.h"
 #include "mysql/gtid_waiter.h"
+#include "mysql/source_requirements.h"
 #include "query/synonym_dictionary.h"
 #include "server/dump_config_validator.h"
 #include "server/http_server.h"
@@ -39,8 +38,6 @@
 namespace mygramdb::app {
 
 namespace {
-constexpr uint64_t kProgressLogInterval = 10000;  // Log progress every N rows
-constexpr int kMillisecondsPerSecond = static_cast<int>(mygram::constants::kMillisecondsPerSecond);
 constexpr auto kSnapshotCatchupTimeout = std::chrono::seconds(60);
 }  // namespace
 
@@ -50,16 +47,11 @@ mygram::utils::Expected<std::unique_ptr<ServerOrchestrator>, mygram::utils::Erro
   return orchestrator;
 }
 
-ServerOrchestrator::ServerOrchestrator(Dependencies deps)
-    : deps_(deps), initial_data_readiness_(deps.config.tables, deps.config.replication.auto_initial_snapshot) {}
+ServerOrchestrator::ServerOrchestrator(Dependencies deps) : deps_(deps), initial_data_readiness_(deps.config.tables) {}
 
-InitialDataReadinessTracker::InitialDataReadinessTracker(const std::vector<config::TableConfig>& tables,
-                                                         bool initialized) {
+InitialDataReadinessTracker::InitialDataReadinessTracker(const std::vector<config::TableConfig>& tables) {
   for (const auto& table : tables) {
     required_tables_.insert(config::QualifiedTableName(table));
-  }
-  if (initialized) {
-    initialized_tables_ = required_tables_;
   }
 }
 
@@ -75,6 +67,12 @@ bool InitialDataReadinessTracker::IsReady() const {
   return initialized_tables_.size() == required_tables_.size();
 }
 
+bool InitialDataReadinessTracker::IsTableInitialized(const std::string& table_name) const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return required_tables_.find(table_name) == required_tables_.end() ||
+         initialized_tables_.find(table_name) != initialized_tables_.end();
+}
+
 ServerOrchestrator::~ServerOrchestrator() {
   if (started_) {
     (void)Stop();
@@ -86,6 +84,7 @@ ServerOrchestrator::~ServerOrchestrator() {
   }
   tcp_server_.reset();
   http_server_.reset();
+  startup_loader_.reset();
 }
 
 Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const ServerShutdownActions& actions) {
@@ -210,59 +209,89 @@ bool RequiresMysqlConnectionForStartup(const config::Config& config) {
   return config.replication.enable || config.replication.auto_initial_snapshot || config.dump.load_on_startup;
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initialize() {
+Expected<void, StartupFailure> ServerOrchestrator::Initialize() {
   if (initialized_) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "ServerOrchestrator already initialized"));
+    return MakeStartupFailure(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "ServerOrchestrator already initialized"),
+        StartupFailureKind::kRuntime);
   }
 
   // Step 1: Initialize tables
   auto tables_result = InitializeTables();
   if (!tables_result) {
-    return mygram::utils::MakeUnexpected(tables_result.error());
+    return MakeStartupFailure(tables_result.error(), StartupFailureKind::kConfiguration);
   }
 
 #ifdef USE_MYSQL
   // Step 2: Initialize MySQL connection
   auto mysql_result = InitializeMySQL();
   if (!mysql_result) {
-    return mygram::utils::MakeUnexpected(mysql_result.error());
+    return mysql_result;
   }
 
-  // Step 3: Build snapshots (if enabled)
-  auto snapshot_result = BuildSnapshots();
-  if (!snapshot_result) {
-    return mygram::utils::MakeUnexpected(snapshot_result.error());
+  // Step 3: Restore the startup dump (if enabled)
+  auto restore_result = RestoreStartupDump();
+  if (!restore_result) {
+    return MakeStartupFailure(restore_result.error(), StartupFailureKind::kRuntime);
   }
 
   // Step 4: Initialize BinlogReader
   auto binlog_result = InitializeBinlogReader();
   if (!binlog_result) {
-    return mygram::utils::MakeUnexpected(binlog_result.error());
+    return MakeStartupFailure(binlog_result.error(), StartupFailureKind::kRuntime);
   }
 #endif
 
-  // Step 5: Initialize servers
+  // Step 5: Build the startup loader before the servers that report SYNC outcomes to it
+  std::vector<std::string> startup_tables;
+  StartupLoaderDeps loader_deps;
+#ifdef USE_MYSQL
+  if (StartupLoadRuns()) {
+    for (const auto& table_config : deps_.config.tables) {
+      startup_tables.push_back(config::QualifiedTableName(table_config));
+    }
+  }
+  loader_deps.start_sync = [this](const std::string& table) -> Expected<void, mygram::utils::Error> {
+    // The loader thread runs only between a successful Start() and Stop(), while the manager exists.
+    auto started = tcp_server_->GetSyncManager()->StartSync(table, server::SyncOrigin::kStartupLoader);
+    if (!started) {
+      return mygram::utils::MakeUnexpected(started.error());
+    }
+    return {};
+  };
+#endif
+  loader_deps.is_table_initialized = [this](const std::string& table) {
+    return initial_data_readiness_.IsTableInitialized(table);
+  };
+  startup_loader_ = std::make_unique<StartupLoader>(std::move(startup_tables), std::move(loader_deps));
+
+  // Step 6: Initialize servers
   auto servers_result = InitializeServers();
   if (!servers_result) {
-    return mygram::utils::MakeUnexpected(servers_result.error());
+    return MakeStartupFailure(servers_result.error(), StartupFailureKind::kRuntime);
   }
 
   initialized_ = true;
   return {};
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Start() {
+Expected<void, StartupFailure> ServerOrchestrator::Start() {
   try {
-    return StartInternal();
+    auto result = StartInternal();
+    if (!result) {
+      return MakeStartupFailure(result.error(), StartupFailureKind::kRuntime);
+    }
+    return {};
   } catch (const std::exception& e) {
     RollbackPartialStartup();
-    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
-                                                                  std::string("Server startup failed: ") + e.what()));
+    return MakeStartupFailure(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
+                                                       std::string("Server startup failed: ") + e.what()),
+                              StartupFailureKind::kRuntime);
   } catch (...) {
     RollbackPartialStartup();
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Server startup failed"));
+    return MakeStartupFailure(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Server startup failed"),
+        StartupFailureKind::kRuntime);
   }
 }
 
@@ -345,13 +374,27 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::StartInt
         .Info();
   }
 
+  mygram::utils::StructuredLog()
+      .Event("server_listening")
+      .Field("tables", static_cast<uint64_t>(table_contexts_.size()))
+      .Field("tcp_port", static_cast<uint64_t>(deps_.config.api.tcp.port))
+      .Info();
+  listening_ = true;
+  LogServerReadyOnce();
+  startup_loader_->Start();
   started_ = true;
+  return {};
+}
+
+void ServerOrchestrator::LogServerReadyOnce() {
+  if (!listening_ || !initial_data_readiness_.IsReady() || server_ready_logged_.exchange(true)) {
+    return;
+  }
   mygram::utils::StructuredLog()
       .Event("server_ready")
       .Field("tables", static_cast<uint64_t>(table_contexts_.size()))
       .Field("tcp_port", static_cast<uint64_t>(deps_.config.api.tcp.port))
       .Info();
-  return {};
 }
 
 void ServerOrchestrator::RollbackPartialStartup() noexcept {
@@ -376,6 +419,12 @@ void ServerOrchestrator::RollbackPartialStartup() noexcept {
 
 Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
   mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_components").Debug();
+
+  // After Join the loader starts no SYNC; operator SYNCs are refused only once the TCP server stops.
+  if (startup_loader_) {
+    startup_loader_->RequestStop();
+    startup_loader_->Join();
+  }
 
   ServerShutdownActions actions;
   if (http_server_ && http_server_->IsRunning()) {
@@ -525,7 +574,10 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectWithStartupRetry(
   const int max_attempts = std::max(1, policy.max_attempts);
   auto result = attempt();
   int delay_ms = policy.initial_delay_ms;
-  for (int attempt_number = 2; !result && attempt_number <= max_attempts; ++attempt_number) {
+  const auto retryable = [&result]() {
+    return !result && result.error().code() != mygram::utils::ErrorCode::kMySQLAuthFailed;
+  };
+  for (int attempt_number = 2; retryable() && attempt_number <= max_attempts; ++attempt_number) {
     if (cancelled()) {
       return cancellation();
     }
@@ -546,7 +598,11 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectWithStartupRetry(
   return result;
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::InitializeMySQL() {
+mygram::utils::Error DescribeStartupConnectFailure(const mygram::utils::Error& error) {
+  return mygram::utils::MakeError(error.code(), "Failed to connect to MySQL: " + error.message());
+}
+
+Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
 #ifdef USE_MYSQL
   if (!RequiresMysqlConnectionForStartup(deps_.config)) {
     mygram::utils::StructuredLog()
@@ -559,29 +615,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
 
   mygram::utils::StructuredLog().Event("server_debug").Field("action", "initializing_mysql").Debug();
 
-  mysql::Connection::Config mysql_config;
-  mysql_config.host = deps_.config.mysql.host;
-  mysql_config.port = deps_.config.mysql.port;
-  mysql_config.user = deps_.config.mysql.user;
-  mysql_config.password = deps_.config.mysql.password;
-  mysql_config.database = deps_.config.mysql.database;
-  // Use ceiling division to avoid truncating sub-second timeouts to zero
-  auto ceil_div_ms = [](int ms) -> int {
-    if (ms <= 0)
-      return 0;
-    return (ms + kMillisecondsPerSecond - 1) / kMillisecondsPerSecond;
-  };
-  mysql_config.connect_timeout = ceil_div_ms(deps_.config.mysql.connect_timeout_ms);
-  mysql_config.read_timeout = ceil_div_ms(deps_.config.mysql.read_timeout_ms);
-  mysql_config.write_timeout = ceil_div_ms(deps_.config.mysql.write_timeout_ms);
-  mysql_config.session_timeout_sec = deps_.config.mysql.session_timeout_sec;
-  mysql_config.ssl_enable = deps_.config.mysql.ssl_enable;
-  mysql_config.ssl_ca = deps_.config.mysql.ssl_ca;
-  mysql_config.ssl_cert = deps_.config.mysql.ssl_cert;
-  mysql_config.ssl_key = deps_.config.mysql.ssl_key;
-  mysql_config.ssl_verify_server_cert = deps_.config.mysql.ssl_verify_server_cert;
-
-  mysql_connection_ = std::make_unique<mysql::Connection>(mysql_config);
+  mysql_connection_ = std::make_unique<mysql::Connection>(mysql::BuildConnectionConfig(deps_.config.mysql));
 
   // Bounded retry to absorb the two-phase-startup timing gap where MySQL reports
   // healthy but is not yet accepting new connections. Exponential backoff of
@@ -602,12 +636,11 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
       },
       []() { return SignalManager::IsShutdownRequested(); });
   if (!connect_result && connect_result.error().code() == mygram::utils::ErrorCode::kCancelled) {
-    return connect_result;
+    return MakeStartupFailure(connect_result.error(), StartupFailureKind::kRuntime);
   }
   if (!connect_result) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLConnectionFailed,
-                                 "Failed to connect to MySQL: " + connect_result.error().message()));
+    return MakeStartupFailure(DescribeStartupConnectFailure(connect_result.error()),
+                              ClassifyConnectFailure(connect_result.error()));
   }
 
   mygram::utils::StructuredLog().Event("server_debug").Field("action", "mysql_connected").Debug();
@@ -615,35 +648,17 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
   // A source that cannot be replicated from must fail before any snapshot is
   // paid for. The reader repeats this check on every (re)connect.
   if (deps_.config.replication.enable) {
-    std::vector<mysql::ConnectionValidator::RequiredTable> required_tables;
-    required_tables.reserve(deps_.config.tables.size());
-    for (const auto& table_config : deps_.config.tables) {
-      required_tables.push_back({table_config.database, table_config.name});
-    }
-    const auto validation = mysql::ConnectionValidator::ValidateServer(*mysql_connection_, required_tables);
-    if (!validation.valid) {
-      const std::string message = "Connection validation failed: " + validation.error_message;
-      return mygram::utils::MakeUnexpected(
-          validation.error_code.has_value()
-              ? mygram::utils::MakeError(*validation.error_code, message)
-              : mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError, message));
-    }
-
-    // Table requirements are refused with their own codes before any table is scanned.
-    for (const auto& table_config : deps_.config.tables) {
-      auto schema = mysql::DDLSchemaValidator::Capture(*mysql_connection_, table_config);
-      if (!schema) {
-        return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-            schema.error().code(), "Table '" + config::QualifiedTableName(table_config) +
-                                       "' does not meet the table requirements: " + schema.error().message()));
-      }
+    auto refusals = mysql::CheckSourceRequirements(*mysql_connection_, deps_.config);
+    if (!refusals.empty()) {
+      const auto kind = ClassifySourceCheckFailure(refusals.front());
+      return MakeStartupFailure(std::move(refusals.front()), kind);
     }
   }
 #endif
   return {};
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::BuildSnapshots() {
+mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::RestoreStartupDump() {
 #ifdef USE_MYSQL
   if (deps_.config.dump.load_on_startup) {
     const std::string filepath = (std::filesystem::path(deps_.dump_dir) / deps_.config.dump.default_filename).string();
@@ -747,182 +762,12 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::BuildSna
     }
   }
 
-  if (!deps_.config.replication.auto_initial_snapshot && !deps_.config.dump.load_on_startup) {
-    mygram::utils::StructuredLog()
-        .Event("server_debug")
-        .Field("action", "skip_auto_snapshot")
-        .Field("reason", "auto_initial_snapshot=false")
-        .Debug();
-    mygram::utils::StructuredLog().Event("server_debug").Field("action", "manual_sync_required").Debug();
-    return {};
-  }
-
-  const bool use_shared_snapshot = deps_.config.replication.enable && deps_.config.tables.size() > 1;
-  std::string shared_snapshot_gtid;
-  if (use_shared_snapshot) {
-    // The connection owns the flavor-specific order of position capture and
-    // snapshot start; see Connection::StartConsistentSnapshot.
-    auto snapshot_gtid_result = mysql_connection_->StartConsistentSnapshot();
-    if (!snapshot_gtid_result) {
-      return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-          mygram::utils::ErrorCode::kStorageSnapshotBuildFailed,
-          "Failed to start shared consistent snapshot: " + snapshot_gtid_result.error().message()));
-    }
-    shared_snapshot_gtid = *snapshot_gtid_result;
-    if (shared_snapshot_gtid.empty()) {
-      static_cast<void>(mysql_connection_->ExecuteUpdate("ROLLBACK"));
-      return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-          mygram::utils::ErrorCode::kStorageSnapshotBuildFailed,
-          "GTID is empty - cannot start multi-table replication from undefined snapshot position"));
-    }
-
-    snapshot_gtid_ = shared_snapshot_gtid;
-    mygram::utils::StructuredLog()
-        .Event("shared_snapshot_gtid_captured")
-        .Field("gtid", shared_snapshot_gtid)
-        .Field("tables", static_cast<uint64_t>(deps_.config.tables.size()))
-        .Info();
-  }
-
-  auto rollback_shared_snapshot = [this]() {
-    auto rollback_result = mysql_connection_->ExecuteUpdate("ROLLBACK");
-    if (!rollback_result) {
-      mygram::utils::StructuredLog()
-          .Event("loader_warning")
-          .Field("operation", "rollback_shared_snapshot")
-          .Field("error", rollback_result.error().message())
-          .Warn();
-    }
-  };
-
-  for (const auto& table_config : deps_.config.tables) {
-    const auto table_key = config::QualifiedTableName(table_config);
-    auto ctx_iter = table_contexts_.find(table_key);
-    if (ctx_iter == table_contexts_.end() || ctx_iter->second == nullptr) {
-      return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-          mygram::utils::ErrorCode::kStorageSnapshotBuildFailed, "Table context not found: " + table_key));
-    }
-    auto& ctx = ctx_iter->second;
-
-    mygram::utils::StructuredLog()
-        .Event("snapshot_building")
-        .Field("table", table_key)
-        .Field("message", "This may take a while for large tables")
-        .Info();
-
-    loader::InitialLoader initial_loader(*mysql_connection_, *ctx->index, *ctx->doc_store, table_config,
-                                         deps_.config.mysql, deps_.config.build);
-
-    auto progress_callback = [&table_config, &initial_loader](const auto& progress) {
-      // Check cancellation flag in progress callback
-      if (SignalManager::IsShutdownRequested()) {
-        mygram::utils::StructuredLog().Event("initial_load_cancellation_requested").Info();
-        initial_loader.Cancel();
-      }
-
-      if (progress.processed_rows % kProgressLogInterval == 0) {
-        mygram::utils::StructuredLog()
-            .Event("server_debug")
-            .Field("action", "initial_load_progress")
-            .Field("table", table_config.name)
-            .Field("rows", progress.processed_rows)
-            .Field("rows_per_sec", progress.rows_per_second)
-            .Debug();
-      }
-    };
-
-    auto load_result = use_shared_snapshot
-                           ? initial_loader.LoadFromExistingSnapshot(shared_snapshot_gtid, progress_callback)
-                           : initial_loader.Load(progress_callback);
-
-    // Check if shutdown was requested
-    if (SignalManager::IsShutdownRequested()) {
-      if (use_shared_snapshot) {
-        rollback_shared_snapshot();
-      }
-      mygram::utils::StructuredLog()
-          .Event("initial_load_cancelled")
-          .Field("table", table_config.name)
-          .Field("reason", "shutdown_signal")
-          .Warn();
-      return mygram::utils::MakeUnexpected(
-          mygram::utils::MakeError(mygram::utils::ErrorCode::kCancelled, "Initial load cancelled"));
-    }
-
-    if (!load_result) {
-      if (use_shared_snapshot) {
-        rollback_shared_snapshot();
-      }
-      return mygram::utils::MakeUnexpected(load_result.error());
-    }
-
-    mygram::utils::StructuredLog()
-        .Event("initial_load_completed")
-        .Field("table", table_config.name)
-        .Field("documents", initial_loader.GetProcessedRows())
-        .Info();
-    initial_data_readiness_.MarkTableInitialized(table_key);
-
-    // Rebuild BM25 corpus statistics from loaded documents
-    {
-      auto all_doc_ids = ctx->doc_store->GetAllDocIds();
-      uint64_t total_length = 0;
-      uint64_t doc_count = 0;
-      for (auto doc_id : all_doc_ids) {
-        auto text_opt = ctx->doc_store->GetNormalizedText(doc_id);
-        if (text_opt.has_value() && !text_opt->empty()) {
-          total_length += mygram::utils::CountCodePoints(*text_opt);
-          ++doc_count;
-        }
-      }
-      ctx->bm25_stats.SetCorpusStats(total_length, doc_count);
-      mygram::utils::StructuredLog()
-          .Event("bm25_stats_initialized")
-          .Field("table", table_config.name)
-          .Field("doc_count", static_cast<uint64_t>(doc_count))
-          .Field("avg_doc_length", ctx->bm25_stats.avg_doc_length())
-          .Info();
-    }
-
-    // Capture GTID from single-table initial load. Multi-table loads use one
-    // shared transaction and set snapshot_gtid_ before loading any table.
-    if (!use_shared_snapshot && snapshot_gtid_.empty() && deps_.config.replication.enable) {
-      snapshot_gtid_ = initial_loader.GetStartGTID();
-      if (!snapshot_gtid_.empty()) {
-        mygram::utils::StructuredLog().Event("snapshot_gtid_captured").Field("gtid", snapshot_gtid_).Info();
-      }
-    }
-  }
-
-  if (use_shared_snapshot) {
-    auto commit_result = mysql_connection_->ExecuteUpdate("COMMIT");
-    if (!commit_result) {
-      return mygram::utils::MakeUnexpected(
-          mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageSnapshotBuildFailed,
-                                   "Failed to commit shared consistent snapshot: " + commit_result.error().message()));
-    }
-  }
-
-  // The snapshot GTID above is a safe starting point for replication: a lower
-  // bound on MySQL, the exact snapshot position on MariaDB.
-  // Capture a separate post-snapshot target and withhold readiness until the
-  // reader has actually applied through it.
-  if (deps_.config.replication.enable && !table_contexts_.empty()) {
-    auto catchup_target = mysql_connection_->GetLatestGTID();
-    if (!catchup_target) {
-      return mygram::utils::MakeUnexpected(
-          mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageSnapshotBuildFailed,
-                                   "Failed to capture post-snapshot GTID: " + catchup_target.error().message()));
-    }
-    snapshot_catchup_target_gtid_ = *catchup_target;
-    mygram::utils::StructuredLog()
-        .Event("snapshot_catchup_target_captured")
-        .Field("start_gtid", snapshot_gtid_)
-        .Field("target_gtid", snapshot_catchup_target_gtid_)
-        .Info();
-  }
 #endif
   return {};
+}
+
+bool ServerOrchestrator::StartupLoadRuns() const {
+  return deps_.config.replication.auto_initial_snapshot || (deps_.config.dump.load_on_startup && !restored_from_dump_);
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::InitializeBinlogReader() {
@@ -952,13 +797,20 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
   start_gtid = *start_gtid_result;
 
   if (start_from == "snapshot") {
-    if (!snapshot_gtid_available) {
+    if (!snapshot_gtid_available && !StartupLoadRuns()) {
       mygram::utils::StructuredLog()
           .Event("snapshot_gtid_unavailable")
           .Field("action", "replication_from_latest_gtid")
           .Field("gtid", start_gtid)
           .Field("warning", "no snapshot position is available; initial data remains unready until SYNC completes")
           .Warn();
+    } else if (!snapshot_gtid_available) {
+      mygram::utils::StructuredLog()
+          .Event("replication_starting_before_initial_load")
+          .Field("action", "replication_from_latest_gtid")
+          .Field("gtid", start_gtid)
+          .Field("detail", "each table's initial load sets its own position after the server listens")
+          .Info();
     } else {
       mygram::utils::StructuredLog()
           .Event("server_debug")
@@ -1029,22 +881,31 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
   // Initialize TCP server
   auto server_config = server::ServerConfig::FromConfig(deps_.config);
 
+  server::InitialDataHooks initial_data;
+  initial_data.mark_table_initialized = [this](const std::string& table_name) {
+    initial_data_readiness_.MarkTableInitialized(table_name);
+    LogServerReadyOnce();
+  };
+  initial_data.is_ready = [this]() { return initial_data_readiness_.IsReady(); };
+  initial_data.is_table_initialized = [this](const std::string& table_name) {
+    return initial_data_readiness_.IsTableInitialized(table_name);
+  };
+  initial_data.load_phase = [this]() { return startup_loader_->Phase(); };
+
 #ifdef USE_MYSQL
-  tcp_server_ = std::make_unique<server::TcpServer>(
-      server_config, table_contexts_ptrs, deps_.dump_dir, &deps_.config, binlog_reader_.get(),
-      [this](const std::string& table_name) { initial_data_readiness_.MarkTableInitialized(table_name); },
-      [this]() { return initial_data_readiness_.IsReady(); });
+  tcp_server_ = std::make_unique<server::TcpServer>(server_config, table_contexts_ptrs, deps_.dump_dir, &deps_.config,
+                                                    binlog_reader_.get(), std::move(initial_data));
 
   // Set server statistics for binlog reader
   if (binlog_reader_) {
     binlog_reader_->SetServerStats(tcp_server_->GetMutableStats());
   }
 #else
-  tcp_server_ = std::make_unique<server::TcpServer>(
-      server_config, table_contexts_ptrs, deps_.dump_dir, &deps_.config, nullptr,
-      [this](const std::string& table_name) { initial_data_readiness_.MarkTableInitialized(table_name); },
-      [this]() { return initial_data_readiness_.IsReady(); });
+  tcp_server_ = std::make_unique<server::TcpServer>(server_config, table_contexts_ptrs, deps_.dump_dir, &deps_.config,
+                                                    nullptr, std::move(initial_data));
 #endif
+  tcp_server_->SetSyncOutcomeObserver(
+      [loader = startup_loader_.get()](const server::SyncOutcome& outcome) { loader->OnSyncOutcome(outcome); });
 
   mygram::utils::StructuredLog().Event("server_debug").Field("action", "tcp_server_initialized").Debug();
 

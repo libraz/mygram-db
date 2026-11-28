@@ -248,6 +248,19 @@ std::vector<uint8_t> BuildBareTableMap(uint64_t table_id, const std::string& dat
   return buf;
 }
 
+/// TABLE_MAP_EVENT for app.audit_log with an INT and a JSON column (4-byte length prefix).
+std::vector<uint8_t> BuildIntJsonTableMap(uint64_t table_id) {
+  auto event = BuildBareTableMap(table_id, "app", "audit_log",
+                                 {static_cast<uint8_t>(ColumnType::kLong), static_cast<uint8_t>(ColumnType::kJson)});
+  // Replace the empty metadata block before the one-byte NULL bitmap and CRC32.
+  auto metadata_length = event.end() - sizeof(uint32_t) - 2;
+  *metadata_length = 1;
+  event.insert(metadata_length + 1, uint8_t{4});  // JSON payload length prefix width
+  test::BinlogEventBuilder::FixEventSizeWithChecksum(event);
+  test::BinlogEventBuilder::FixChecksum(event);
+  return event;
+}
+
 /// SIGNEDNESS and COLUMN_NAME blocks for a single signed INT column named "id".
 std::vector<uint8_t> SingleIntColumnRowMetadata() {
   constexpr uint8_t kSignedness = 1;
@@ -350,6 +363,54 @@ TEST_F(BinlogReaderFixture, ReusedTableIdForUnmonitoredTableDropsTheReplicatedMa
   EXPECT_EQ(reader_->schema_cache_.table_maps().Get(kTableId), nullptr);
   EXPECT_FALSE(
       reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, rows.data(), rows.size()));
+}
+
+/**
+ * @brief A JSON column in an unmonitored table neither stops replication nor blocks the next monitored row.
+ */
+TEST_F(BinlogReaderFixture, UnmonitoredTableWithJsonColumnIsSkippedSilently) {
+  using test::BinlogEventBuilder;
+  constexpr uint64_t kUnmonitoredTableId = 67;
+  constexpr uint64_t kMonitoredTableId = 68;
+  table_config_.text_source.column = "id";
+  table_config_.required_filters.clear();
+  table_config_.filters.clear();
+  ResetReader();
+
+  const auto parse_rows = [this](const auto& frame) {
+    return BinlogEventParser::ParseBinlogEvent(frame.data(), frame.size(), "ffffffff-0000-0000-0000-000000000001:2",
+                                               reader_->schema_cache_.table_maps(), reader_->table_contexts_, nullptr,
+                                               true);
+  };
+  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
+  const auto unmonitored = BuildIntJsonTableMap(kUnmonitoredTableId);
+  ASSERT_EQ(reader_->HandleTableMapEvent(unmonitored.data(), unmonitored.size(), &failure_kind),
+            BinlogReader::TableMapAction::kContinue);
+  EXPECT_EQ(reader_->schema_cache_.table_maps().Get(kUnmonitoredTableId), nullptr);
+
+  // Non-NULL INT 7 and binary JSON literal true.
+  auto unmonitored_rows = BinlogEventBuilder::BuildWriteRowsV2(kUnmonitoredTableId, 0, 2, {}, 2, {0x03},
+                                                               {0x00, 7, 0, 0, 0, 2, 0, 0, 0, 0x04, 0x01});
+  BinlogEventBuilder::FixChecksum(unmonitored_rows);
+  EXPECT_TRUE(parse_rows(unmonitored_rows).empty());
+  EXPECT_FALSE(reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, unmonitored_rows.data(),
+                                                         unmonitored_rows.size()));
+  EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kSuccess);
+  EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
+
+  auto monitored = BuildBareTableMap(kMonitoredTableId, "app", table_config_.name,
+                                     {static_cast<uint8_t>(ColumnType::kLong)}, SingleIntColumnRowMetadata());
+  BinlogEventBuilder::FixChecksum(monitored);
+  ASSERT_EQ(reader_->HandleTableMapEvent(monitored.data(), monitored.size(), &failure_kind),
+            BinlogReader::TableMapAction::kContinue);
+  auto monitored_rows = BinlogEventBuilder::BuildWriteRowsV2(kMonitoredTableId, 0, 2, {}, 1, {0x01}, {0, 8, 0, 0, 0});
+  BinlogEventBuilder::FixChecksum(monitored_rows);
+  const auto events = parse_rows(monitored_rows);
+  ASSERT_EQ(events.size(), 1U);
+  ASSERT_TRUE(reader_->ProcessQueuedEvent(events.front()));
+  EXPECT_TRUE(doc_store_.GetDocId("8").has_value());
+  EXPECT_FALSE(doc_store_.GetDocId("7").has_value());
 }
 
 /**
@@ -1304,24 +1365,13 @@ TEST_F(BinlogReaderFixture, AlterTableRenameHaltsWithTheRenameDiagnosticInBothDi
   }
 }
 
-TEST_F(BinlogReaderFixture, PermanentSchemaReadFailureIsNotRetried) {
-  using mygram::utils::ErrorCode;
-
-  EXPECT_TRUE(reader_->IsRetryableSchemaValidationError(ErrorCode::kMySQLConnectionFailed));
-  EXPECT_TRUE(reader_->IsRetryableSchemaValidationError(ErrorCode::kMySQLDisconnected));
-  EXPECT_TRUE(reader_->IsRetryableSchemaValidationError(ErrorCode::kMySQLTimeout));
-  EXPECT_FALSE(reader_->IsRetryableSchemaValidationError(ErrorCode::kMySQLQueryFailed));
-  EXPECT_FALSE(reader_->IsRetryableSchemaValidationError(ErrorCode::kMySQLTableNotFound));
-  EXPECT_FALSE(reader_->IsRetryableSchemaValidationError(ErrorCode::kPermissionDenied));
-}
-
-TEST_F(BinlogReaderFixture, TransientServerQueryErrorsAreRetriedNotLatchedIncompatible) {
+TEST(BinlogReaderQueryErrors, TransientServerQueryErrorsAreRetriedNotLatchedIncompatible) {
   using mygramdb::mysql::internal::ClassifyQueryErrorCode;
 
   for (const unsigned int native_error : {1053U, 1152U, 1158U, 1159U, 1160U, 1161U, 1927U, 4031U, 1317U, 1213U}) {
-    EXPECT_TRUE(reader_->IsRetryableSchemaValidationError(ClassifyQueryErrorCode(native_error))) << native_error;
+    EXPECT_TRUE(mygramdb::mysql::IsTransientSourceError(ClassifyQueryErrorCode(native_error))) << native_error;
   }
-  EXPECT_FALSE(reader_->IsRetryableSchemaValidationError(ClassifyQueryErrorCode(1146)));
+  EXPECT_FALSE(mygramdb::mysql::IsTransientSourceError(ClassifyQueryErrorCode(1146)));
 }
 
 TEST_F(BinlogReaderFixture, ProcessingFailureClassificationPreservesTransportFailures) {

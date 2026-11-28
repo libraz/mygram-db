@@ -35,14 +35,16 @@ namespace mygramdb::server {
 
 constexpr int kShutdownCheckIntervalMs = 1000;  ///< Check for shutdown every second
 
-SnapshotScheduler::SnapshotScheduler(
-    config::DumpConfig config, TableCatalog* catalog, const config::Config* full_config, std::string dump_dir,
-    mysql::IBinlogReader* binlog_reader, std::atomic<bool>& dump_save_in_progress,
-    std::atomic<bool>& replication_paused_for_dump, replication_pause::Counter* replication_pause_counter,
-    std::atomic<bool>* dump_load_in_progress, SyncOperationManager* sync_manager,
-    std::function<bool()> sync_in_progress_checker, std::atomic<bool>* optimization_in_progress,
-    std::atomic<bool>* shutdown_requested, DumpProgress* dump_progress, ServerStats* stats,
-    OperationCoordinator* operation_coordinator, std::function<bool()> initial_data_ready_checker)
+SnapshotScheduler::SnapshotScheduler(config::DumpConfig config, TableCatalog* catalog,
+                                     const config::Config* full_config, std::string dump_dir,
+                                     mysql::IBinlogReader* binlog_reader, std::atomic<bool>& dump_save_in_progress,
+                                     std::atomic<bool>& replication_paused_for_dump,
+                                     replication_pause::Counter* replication_pause_counter,
+                                     std::atomic<bool>* dump_load_in_progress, SyncOperationManager* sync_manager,
+                                     std::function<bool()> sync_in_progress_checker,
+                                     std::atomic<bool>* optimization_in_progress, std::atomic<bool>* shutdown_requested,
+                                     DumpProgress* dump_progress, ServerStats* stats,
+                                     OperationCoordinator* operation_coordinator, InitialDataHooks initial_data)
     : config_(std::move(config)),
       catalog_(catalog),
       full_config_(full_config),
@@ -66,7 +68,7 @@ SnapshotScheduler::SnapshotScheduler(
       shutdown_requested_(shutdown_requested),
       dump_progress_(dump_progress),
       stats_(stats),
-      initial_data_ready_checker_(std::move(initial_data_ready_checker)) {
+      initial_data_(std::move(initial_data)) {
   // Precondition: catalog must be non-null. Enforced by ServerLifecycleManager::InitScheduler,
   // which is the only production caller. Tests must also provide a non-null catalog.
 }
@@ -213,7 +215,7 @@ bool SnapshotScheduler::TakeSnapshot() {
     // A scheduled save cannot create a useful snapshot until every configured
     // table has initialized. Keep this gate before guards, progress changes,
     // replication pause, and counters so readiness skips are inert.
-    if (initial_data_ready_checker_ && !initial_data_ready_checker_()) {
+    if (!initial_data_.IsReady()) {
       mygram::utils::StructuredLog().Event("auto_snapshot_skipped").Field("reason", "initial data is not ready").Info();
       return false;
     }

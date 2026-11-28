@@ -45,9 +45,11 @@ Runtime mutation is available through the variable surface. The mutable set is a
 
 `mysql.binlog_format` and `mysql.binlog_row_image` are assertions about the server, not settings sent to it. The parser rejects any value other than `ROW`/`FULL`, and the actual enforcement queries the live server (`src/mysql/connection_validator.cpp`). The configured values themselves are never used to drive behavior.
 
+Startup, manual and automatic `SYNC`, and `--check-source` derive their MySQL connection settings from the same configuration. The connection uses `mysql.connect_timeout_ms`, `mysql.read_timeout_ms`, and `mysql.write_timeout_ms`, rounded up to whole seconds, as well as `mysql.session_timeout_sec`. Its TLS settings come from `mysql.ssl_enable`, `mysql.ssl_ca`, `mysql.ssl_cert`, `mysql.ssl_key`, and `mysql.ssl_verify_server_cert`. (`src/app/server_orchestrator.cpp`, `src/app/application.cpp`, `src/server/sync_operation_manager.cpp`.)
+
 ### Server requirements
 
-The source server is probed at startup, before any snapshot is built, and again on every reconnect (`src/mysql/connection_validator.cpp`, `src/app/server_orchestrator.cpp`). A failed probe stops replication with the code shown. The version ranges are those named in `README.md`.
+With replication enabled, startup checks the source and its configured tables before restoring a dump or opening the listeners. `--check-source` runs the same source and table checks. The reader checks source settings again on reconnect and reports the applicable error code on failure. See `README.md` for supported source versions. (`src/mysql/connection_validator.cpp`, `src/app/server_orchestrator.cpp`.)
 
 | Requirement | Applies to | Code |
 |---|---|---|
@@ -65,6 +67,10 @@ The source server is probed at startup, before any snapshot is built, and again 
 Whether the server is a replica is decided by `SHOW REPLICA STATUS` returning rows (MySQL) or by a non-empty `@@GLOBAL.gtid_slave_pos` (MariaDB: the SQL thread records every replicated GTID group there, in GTID and in file/position mode, and reading it needs no privilege). On MySQL the statement needs `REPLICATION CLIENT`; when it is refused, validation fails with the server's privilege error rather than assuming the server is not a replica. A MariaDB server that was once a replica keeps a non-empty `gtid_slave_pos`, so it is held to the same requirement. The required account grants are `REPLICATION SLAVE`, `REPLICATION CLIENT` and `SELECT` on the monitored schema.
 
 The snapshot and metadata session is pinned to `time_zone='+00:00'` and an empty `sql_mode` (so `PAD_CHAR_TO_FULL_LENGTH` cannot pad `CHAR` values the binlog row image does not pad), and the initial snapshot runs under `REPEATABLE READ`. On MariaDB the snapshot position is the exact binlog position of the snapshot (`Binlog_snapshot_file`/`Binlog_snapshot_position` converted with `BINLOG_GTID_POS`); on MySQL it is the `gtid_executed` value read just before the snapshot opens.
+
+Every MygramDB source connection tries to remove its session statement time limit after identifying the server flavor. It runs `SET SESSION max_execution_time = 0` on MySQL or `SET SESSION max_statement_time = 0` on MariaDB. The global value and other sessions are unaffected. If the source refuses the statement, the connection remains open and MygramDB logs `session_statement_limit_not_lifted` with the native error number (`src/mysql/connection.cpp`).
+
+An enforced MySQL 3024 or MariaDB 1969 is reported as 2001, with a hint to exempt the account from the source or proxy limit. Automatic initial loading gives up on that table after this error. After correcting the limit, run `SYNC <table>`.
 
 ### Stream handling
 
@@ -86,6 +92,31 @@ Checked for each monitored table at startup and again after every DDL on it (`sr
 - No column, configured or not, is an old-format MariaDB `TIME(n)`, `DATETIME(n)` or `TIMESTAMP(n)` with `n > 0` (`SHOW COLUMNS` shows `/* mariadb-5.3 */`); the width of such a column is not described by TABLE_MAP, so no row of the table can be decoded. The same types with `n = 0` are accepted.
 - No configured column is declared `year(2)`.
 - A change to a configured column's type, nullability, collation, generation kind (`STORED`/`VIRTUAL`) or generation expression after DDL is a schema change, including `MODIFY ... AS (expr) STORED`.
+
+A filter's configured type must match the declared column type. This table describes the type match for both `filters` and `required_filters`. The other column requirements above also apply. (`IsFilterTypeCompatible` in `src/mysql/ddl_schema_validator.cpp`.)
+
+| Configured type | Accepted source declaration |
+|---|---|
+| `tinyint` | signed `tinyint`, including `tinyint(1)` |
+| `tinyint_unsigned` | `tinyint unsigned` |
+| `smallint` | signed `smallint` |
+| `smallint_unsigned` | `smallint unsigned` |
+| `mediumint` | signed `mediumint` |
+| `mediumint_unsigned` | `mediumint unsigned` |
+| `int` | signed `int` or `integer` |
+| `int_unsigned` | `int unsigned` or `integer unsigned` |
+| `bigint` | signed `bigint` |
+| `bigint_unsigned` | `bigint unsigned` |
+| `double` | `double` or `real` |
+| `string`, `varchar`, `text` | `char`, `varchar`, `tinytext`, `text`, `mediumtext`, or `longtext` |
+| `datetime`, `date`, `timestamp`, `time` | the corresponding source type |
+| `boolean` | signed `tinyint(1)` |
+
+A type mismatch returns 2012. The diagnostic lists the table's mismatched filter columns in configuration order, with required filters first. It joins the clauses with `; `. Each clause ends with `(use type: <type>)`, `(use one of: <type>, <type>, ...)` in schema enum order, or `(no filter type accepts this column type)`. Each clause names the table as `<database>.<table>`. A table check can report the following message.
+
+```text
+Configured filter column 'comic_type_id' expects type 'int' but MySQL reports 'tinyint unsigned' in 'mydb.comics' (use type: tinyint_unsigned); Configured filter column 'flag' expects type 'int' but MySQL reports 'tinyint(1)' in 'mydb.comics' (use one of: tinyint, boolean)
+```
 
 ## `tables[]`
 
@@ -150,12 +181,20 @@ This value is applied only to tables that do not carry their own `ngram_size` (`
 | `replication.enable` | boolean | — | `true` | startup-only | `src/config/config-schema.json` |
 | `replication.auto_initial_snapshot` | boolean | — | `false` | startup-only | `src/config/config-schema.json`, cross-check `src/config/config.cpp` |
 | `replication.server_id` | integer | 0–4294967295; must be non-zero when replication is enabled (including when the block is omitted) and operationally unique among replication clients | `0` (valid only when disabled) | startup-only | `src/config/config-schema.json`, final-state validation in `src/config/config_validator.cpp` |
-| `replication.start_from` | string | `snapshot`, `latest`, or `gtid=<position>`, where the position is a MySQL GTID set (`UUID[:tag]:txn[-txn]`, comma-separated per source; a transaction number must be below 2^63−1) or a MariaDB GTID list (`domain-server-seq`, comma-separated per domain); a value neither grammar accepts, including one holding only separators (`gtid=,`), is rejected | `snapshot` | startup-only | `src/config/config.cpp` |
+| `replication.start_from` | string | `snapshot`, `latest`, or `gtid=<position>`, where the position is a MySQL GTID set (`UUID[:tag]:txn[-txn]`, comma-separated per source; a transaction number must be below 2^63−1) or a MariaDB GTID list (`domain-server-seq`, comma-separated per domain); a value neither grammar accepts, including one holding only separators (`gtid=,`), is rejected when replication is enabled | `snapshot` | startup-only | `src/config/config.cpp` |
 | `replication.queue_size` | integer | 100–1000000 | `10000` | startup-only | `src/config/config-schema.json` |
 | `replication.reconnect_backoff_min_ms` | integer | 100–60000 | `500` | startup-only · unread | `src/config/config-schema.json` |
 | `replication.reconnect_backoff_max_ms` | integer | 1000–600000 | `10000` | startup-only · unread | `src/config/config-schema.json` |
 
-`auto_initial_snapshot: true` requires `start_from: snapshot`; any other start position is a hard failure (`src/config/config.cpp`).
+With `replication.enable: true`, `auto_initial_snapshot: true` requires `start_from: snapshot`. Any other start position is a hard failure (`src/config/config.cpp`). With replication disabled, the server accepts the combination and ignores `start_from`.
+
+On a MySQL-enabled build with `auto_initial_snapshot: true`, the server opens the TCP listener and the HTTP listener when enabled, then runs `SYNC` for each uninitialized table in configuration order. It also loads uninitialized tables this way if `dump.load_on_startup: true` and no dump is restored. A successful startup dump restore takes place before the listeners open. With replication enabled, the catch-up to the source position after a restored dump runs once the TCP port is bound, before the TCP server accepts connections and before the HTTP listener opens. It waits up to 60 seconds, and a TCP client that connects during it waits instead of being refused. When replication starts from `snapshot` and there is no snapshot GTID, the reader starts at the latest source position.
+
+Each table has its own consistent snapshot. With replication enabled, each snapshot starts at its own GTID position and the table counts as initialized after its replay and catch-up complete. During the load, tables can represent different source positions. The server stays `not_ready` until every table is initialized and the other readiness conditions are met. Replication can apply rows to an uninitialized table before its snapshot replaces the live data. Its document count in `INFO` and `/metrics` can therefore be nonzero while the table rejects reads. With replication enabled, an active `SYNC` gates all configured tables because it uses the shared reader. Reads of those tables return 6029. An initialized table can answer between attempts. With replication disabled, a `SYNC` blocks reads only of its own table.
+
+The automatic loader retries source failures 2000, 2002, and 2004. It waits 5 seconds after the first failure and doubles the delay for each consecutive failure up to 300 seconds. A failed `SYNC` with 4011 because replication is already paused follows the same backoff. That failure occurs before the snapshot query and leaves the budget intact. Only retryable failures after the snapshot `SELECT` has been sent consume the per-table budget. The fifth such failure ends automatic loading of that table. Permanent failures also end automatic loading of the affected table. The process stays up, and an operator can correct the cause and run `SYNC <table>`. Each automatic attempt is an in-flight `SYNC`: while one runs, an operator `SYNC` (including one for a table the loader has given up on while it loads another table), `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or `REPLICATION START` returns 4011, so the manual `SYNC` succeeds between attempts or after the loader finishes. A configuration with auto loading disabled and no startup dump request needs a manual `SYNC` or `DUMP LOAD` to initialize its tables.
+
+The server logs `server_listening` once when the listeners are open. It logs `server_ready` once, when all configured tables first have initial data and the listeners are open. If a startup dump restore initializes every table, this happens at listen time. If an operator initializes the tables with `SYNC` or `DUMP LOAD`, it happens when the last table is initialized. Use `/health/ready` or the TCP `INFO` readiness fields for the current readiness verdict. An automatic load that gives up on a table logs `startup_load_abandoned` at error level. The entry identifies the table, error code, message, and budget used.
 
 A bare `UUID:N` or `UUID:tag:N` entry in a MySQL start position means "through N": the reader widens it to `UUID:1-N` or `UUID:tag:1-N` once, when the position enters the reader (`src/mysql/binlog_reader.cpp`, `src/mysql/binlog_reader_utils.cpp`), for each source separately. An entry that is already a range or carries several intervals is taken as written. Every later reconnect resumes from the applied position, which stays a single range from that start.
 
@@ -331,15 +370,37 @@ Parsed by `src/app/command_line_parser.cpp`. `-h`/`--help`, `-v`/`--version` and
 | `-c`, `--config` | file path | Configuration file to load | — |
 | (positional) | file path | Same as `--config`; a second positional argument is an error | — |
 | `-d`, `--daemon` | — | Daemonize; also absolutizes `dump.dir`, `logging.file`, `mysql.ssl_ca`, `mysql.ssl_cert`, `mysql.ssl_key`, `api.unix_socket.path`, and each `tables[].synonyms.file` before any file is opened (`src/app/configuration_manager.cpp`) | — |
-| `-t`, `--config-test` | — | Load the config, validate referenced files, print a summary, exit (`src/app/configuration_manager.cpp`) | — |
+| `-t`, `--config-test` | — | Load and validate the config and referenced files, print a summary, and exit without connecting to MySQL (`src/app/configuration_manager.cpp`) | — |
+| `--check-source` | — | Run `--config-test`, then check the MySQL connection and source requirements under the same conditions as startup (`src/app/application.cpp`) | — |
 | `-s`, `--schema` | schema file path | Validate the config against this schema *in addition to* the built-in schema | — |
 | `-h`, `--help` | — | Print usage and exit 0 | — |
 | `-v`, `--version` | — | Print version and exit 0 | — |
 | `--print-surface` | — | Print the external surface snapshot and exit 0 without reading a configuration file (`src/app/surface_descriptor.cpp`) | — |
 
+`mygramdb -c <config> --check-source` validates the configuration before making a network connection. The flag takes no argument and runs once even if repeated or combined with `-t`. It ignores `-d`. Help, version, and `--print-surface` take precedence.
+
+- If replication, automatic initial loading and startup dump restore are all disabled, it prints `Source check skipped: this configuration does not connect to MySQL` and exits 0.
+- Otherwise it tries the source connection once. A failed connection writes one line of the form `[<code description> (<code>)] Failed to connect to MySQL: <client error>` to stderr. If it connects and replication is disabled, it prints `Source requirement checks skipped: replication is disabled` and exits 0.
+- With replication enabled, it checks server requirements first. A server requirement failure is reported alone. If those checks pass, it checks each configured table and writes one diagnostic per failing table to stderr in configuration order. The first diagnostic matches the one startup reports for the same failure and determines the exit status. Each diagnostic line has the form `[<code description> (<code>)] <message>`. A table diagnostic's message starts with `Table '<database>.<table>' does not meet the table requirements: `, and a server requirement diagnostic's message starts with `Connection validation failed: `. If all checks pass, the command prints `Source meets the requirements` and exits 0.
+- A build without MySQL support prints `Source check skipped: this build does not connect to MySQL` and exits 0 after config validation (`src/app/application.cpp`).
+
+The source check covers the connection and source-validation stage of startup. Dump restore, reader initialization, GTID setup for streaming, and opening listeners occur later during normal startup. Normal startup can retry connection failures. Authentication failure (2003) ends the connection stage immediately in both modes.
+
 A configuration file path is mandatory; omitting it is an error (`src/app/command_line_parser.cpp`). An unrecognized `-`-prefixed argument is an error (`src/app/command_line_parser.cpp`).
 
 No CLI flag overrides a configuration key. The only override mechanism is the environment.
+
+### Exit status
+
+The server binary uses the stage that failed to determine its exit status, including for `-t` and `--check-source` (`src/app/application.cpp`, `src/app/application_lifecycle.h`).
+
+| Status | Condition |
+|---|---|
+| 0 | Normal exit, graceful startup cancellation, or successful check, including a skipped source check after successful config validation. |
+| 78 (`EX_CONFIG`) | Argument, configuration file, configuration validation, or table initialization failure. Also an invalid TLS or synonym file reference found by `-t`, refusal to run as root, source authentication failure (2003), or a diagnosed source requirement failure such as missing grants, an unsupported source setting, or an incompatible table. |
+| 1 | Other failures, including unreachable source, a source check that returns 2000, 2001, 2002 or 2004, log or dump-directory setup failure, daemon path resolution or daemonization failure, reader initialization or start failure that prevents serving, or listener bind failure. |
+
+With `-d`, the launcher exits 0 when it hands off to the daemon. A subsequent daemon error does not change that status. The shipped systemd units restart failures after 5 seconds and suppress restarts for status 78. After fixing the cause of a 78 exit, start the service again. The Docker entrypoint passes through the config-test status (`support/docker/entrypoint.sh`). The container health check probes liveness when HTTP is enabled. A container can be healthy while its tables are still loading.
 
 ### Precedence
 
@@ -379,11 +440,13 @@ Parsed by `src/cli/mygram-cli.cpp`. The first argument that is not a recognized 
 | `-s` | SOCKET_PATH | Connect over a Unix domain socket instead of TCP | (unset) |
 | `--timeout` | MS | Command timeout; also sets the dump save/load/verify and optimize timeouts to the same value | `30000`; `300000` for dump and optimize operations |
 | `--connect-timeout` | MS | Connection timeout; must be a positive integer | `30000` |
-| `--retry` | N | Retry a refused connection N times; must be ≥ 0 | `0` |
+| `--retry` | N | Retry budget for refused connections and, with `--wait-ready`, for retryable command replies. Must be ≥ 0 | `0` |
 | `--retry-interval` | SEC | Seconds between retries; must be ≥ 0 | `3` |
-| `--wait-ready` | — | Keep retrying until the server answers; sets the retry count to 100 unless `--retry` was given explicitly (`src/cli/mygram-cli.cpp`) | off |
+| `--wait-ready` | — | Retry connection failures, retryable command errors such as 6028 and 6029, and `INFO` replies that report `not_ready`. An `OK INFO` frame containing `readiness_reason: Initial load failed and needs operator action` ends the wait immediately with status 1. Defaults to 100 retries unless `--retry` is explicit (`src/cli/mygram-cli.cpp`) | off |
 | `--version`, `-V` | — | Print client version and exit 0 | — |
 | `--help` | — | Print usage and exit 0 | — |
+
+`mygram-cli --wait-ready --retry 0 INFO` makes a single readiness probe and exits nonzero when the server is unready. Plain `mygram-cli INFO` exits 0 for a successful INFO frame even when it reports `not_ready`. When the server is reachable, `--wait-ready SEARCH …` retries 6029 even for a table whose initial load needs operator action.
 
 `-h` is the host flag, not help; help is `--help` only. The client reads no environment variables and no configuration file.
 
@@ -391,7 +454,7 @@ Parsed by `src/cli/mygram-cli.cpp`. The first argument that is not a recognized 
 
 ### Hard startup failure
 
-The process exits non-zero. Config-file problems surface before any socket or log file is opened.
+The process exits with the status for the stage that fails. Config-file problems surface before any socket or log file is opened.
 
 **File and format**
 
@@ -425,7 +488,7 @@ The process exits non-zero. Config-file problems surface before any socket or lo
 - Table name, database, primary key, text-source column, concat column, or filter name that is empty or not a quotable identifier — `src/config/config.cpp`
 - Filter type `enum` or `set` — `src/config/config.cpp`
 - Filter type `float` — `src/config/config.cpp`
-- Any other unsupported filter type — `src/config/config.cpp`
+- Any other unsupported filter type — `src/config/config.cpp`. The parser's unsupported-type and missing-required-filter-type diagnostics list all nineteen supported types in schema order.
 - `kanji_ngram_size` outside 0–10 — `src/config/config.cpp`
 - `where_clause` present — `src/config/config.cpp`
 - Invalid required-filter operator — `src/config/config.cpp`
@@ -433,6 +496,7 @@ The process exits non-zero. Config-file problems surface before any socket or lo
 - `value` present with `IS NULL`/`IS NOT NULL`, or absent with any other operator — `src/config/config.cpp`
 - Empty `value` on a non-string filter type — `src/config/config.cpp`
 - `value` given as an array, object, or null — `src/config/config.cpp`
+- A required-filter value that cannot be converted to the declared type, such as `value: "abc"` for `type: int` — `ValidateRequiredFilterValues` in `src/mysql/required_filter_predicate.cpp`. MySQL-enabled builds check these values during normal config loading, `-t`, and TCP `CONFIG VERIFY`, without connecting to the source. The check reports 1004 (`kConfigInvalidValue`).
 - Same filter column declared with two different types — `src/config/config.cpp`
 - `synonyms.enable: true` with an empty `synonyms.file` — `src/config/config.cpp`
 - `..` component or NUL in `synonyms.file` — `src/config/config.cpp`
@@ -453,9 +517,9 @@ The types that pass are the ones both paths render identically: the integer widt
 **Replication**
 
 - `replication.enable: true` with `server_id` of 0, including when the `replication` block is omitted and `enable` defaults to true — final-state validation in `src/config/config_validator.cpp`
-- `start_from` that is not `snapshot`, `latest`, or `gtid=…` — `src/config/config.cpp`
-- `gtid=` value that neither the MySQL GTID-set grammar nor the MariaDB GTID-list grammar accepts, including `gtid=,` — `src/config/config.cpp`
-- `auto_initial_snapshot: true` with a `start_from` other than `snapshot` — `src/config/config.cpp`
+- `replication.enable: true` with a `start_from` that is not `snapshot`, `latest`, or `gtid=…` — `src/config/config.cpp`
+- `replication.enable: true` with a `gtid=` value that neither the MySQL GTID-set grammar nor the MariaDB GTID-list grammar accepts, including `gtid=,` — `src/config/config.cpp`
+- `replication.enable: true` and `auto_initial_snapshot: true` with a `start_from` other than `snapshot` — `src/config/config.cpp`
 - `dump.load_on_startup: true` with replication enabled and `start_from` other than `snapshot` — `src/config/config.cpp`
 
 **Network and API**
@@ -489,7 +553,7 @@ The types that pass are the ones both paths render identically: the integer widt
 
 - `network.allow_cidrs` empty or omitted — every connection will be denied, health probes included; logged as `network_acl_empty` and startup proceeds (`src/app/server_orchestrator.cpp`).
 - Physical memory size cannot be detected — the `cache.max_memory_mb` ratio check is skipped; logged as `config_warning` with reason `system_memory_info_unavailable` (`src/config/config.cpp`).
-- `dump.load_on_startup: true` and the dump cannot be read, fails an integrity or identity check, or the MySQL source UUID is unavailable — logged as `startup_dump_load_failed` with `action: fallback_to_mysql_snapshot`, and startup continues by building a snapshot from MySQL (`src/app/server_orchestrator.cpp`).
+- `dump.load_on_startup: true` and the dump cannot be read, fails an integrity or identity check, or the MySQL source UUID is unavailable — logged as `startup_dump_load_failed` with `action: fallback_to_mysql_snapshot`. If startup reaches the listening stage, the server loads uninitialized tables from MySQL in the background (`src/app/server_orchestrator.cpp`).
 - `logging.level` outside the enum — logged as "Unknown log level, keeping current level" and startup continues (`src/app/configuration_manager.cpp`). Unreachable through a schema-validated configuration, because the schema enum rejects the value first.
 
 ## Known divergences

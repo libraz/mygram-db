@@ -15,6 +15,7 @@
 
 #include "config/config.h"
 #include "server/replication_pause_counter.h"
+#include "server/server_types.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -65,6 +66,7 @@ class SnapshotScheduler {
    * @param optimization_in_progress Optional OPTIMIZE flag; auto snapshots skip while it is set.
    * @param shutdown_requested Optional server-shutdown flag. Once asserted,
    *        snapshots never restart replication.
+   * @param initial_data Initial-data hooks; scheduled saves skip until every configured table is initialized.
    */
   SnapshotScheduler(config::DumpConfig config, TableCatalog* catalog, const config::Config* full_config,
                     std::string dump_dir, mysql::IBinlogReader* binlog_reader, std::atomic<bool>& dump_save_in_progress,
@@ -75,7 +77,7 @@ class SnapshotScheduler {
                     std::atomic<bool>* optimization_in_progress = nullptr,
                     std::atomic<bool>* shutdown_requested = nullptr, DumpProgress* dump_progress = nullptr,
                     ServerStats* stats = nullptr, OperationCoordinator* operation_coordinator = nullptr,
-                    std::function<bool()> initial_data_ready_checker = {});
+                    InitialDataHooks initial_data = {});
 
   // Disable copy and move
   SnapshotScheduler(const SnapshotScheduler&) = delete;
@@ -165,7 +167,7 @@ class SnapshotScheduler {
   std::atomic<bool>* shutdown_requested_;
   DumpProgress* dump_progress_;
   ServerStats* stats_;
-  std::function<bool()> initial_data_ready_checker_;
+  InitialDataHooks initial_data_;
 };
 
 }  // namespace mygramdb::server

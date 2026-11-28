@@ -255,7 +255,8 @@ TEST(ConfigErrorHandlingTest, RequiredFilterMissingTypeListsSchemaTypes) {
   ASSERT_FALSE(result.has_value());
   const std::string message = result.error().message();
   EXPECT_NE(message.find("time"), std::string::npos);
-  EXPECT_EQ(message.find("bool"), std::string::npos);
+  EXPECT_NE(message.find("boolean"), std::string::npos);
+  EXPECT_NE(message.find("mediumint"), std::string::npos);
   EXPECT_NE(message.find("bigint_unsigned"), std::string::npos);
 }
 

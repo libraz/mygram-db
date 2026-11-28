@@ -73,11 +73,23 @@ constexpr unsigned int kMySQLErrNetWriteInterrupted = 1161;       ///< ER_NET_WR
 constexpr unsigned int kMariaDBErrConnectionKilled = 1927;        ///< MariaDB ER_CONNECTION_KILLED
 constexpr unsigned int kMySQLErrClientInteractionTimeout = 4031;  ///< ER_CLIENT_INTERACTION_TIMEOUT
 
+/// Server error codes for a statement cut off by a source-side execution time limit.
+constexpr unsigned int kMySQLErrQueryTimeout = 3024;        ///< ER_QUERY_TIMEOUT
+constexpr unsigned int kMariaDBErrStatementTimeout = 1969;  ///< MariaDB ER_STATEMENT_TIMEOUT
+
+/// Whether a classified failure came from the source being unreachable or
+/// interrupted, so running the same work again can succeed.
+bool IsTransientSourceError(mygram::utils::ErrorCode code);
+
 namespace internal {
 
 /// Classify a native MySQL query error into the stable application error
 /// domain. Kept visible for unit tests and connection-validator retry policy.
 mygram::utils::ErrorCode ClassifyQueryErrorCode(unsigned int native_error);
+
+/// Message for a failed query: the server's text, plus an operator hint when
+/// the statement was cut off by a time limit the session could not lift.
+std::string DescribeQueryError(unsigned int native_errno, const char* native_message);
 
 /// Whether a native error ends the connection without saying anything about the
 /// statement: the server went away, shut down, killed the connection, timed it
@@ -265,6 +277,9 @@ class Connection {
    * @return Expected<void, Error> - success or query execution error
    */
   mygram::utils::Expected<void, mygram::utils::Error> ExecuteUpdate(const std::string& query);
+
+  /// Error the last failed call left on the handle, classified and described; @p context goes to Error::context().
+  [[nodiscard]] mygram::utils::Error LastQueryError(const std::string& context = "") const;
 
   /**
    * @brief Get current GTID executed on the server

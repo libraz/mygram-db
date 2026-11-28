@@ -215,6 +215,37 @@ TEST(MySQLConnectionTest, ConnectErrorClassificationSeparatesRefusedCredentials)
   EXPECT_EQ(internal::ClassifyConnectErrorCode(0), ErrorCode::kMySQLConnectionFailed);
 }
 
+TEST(QueryErrorDescription, StatementTimeLimitStaysPermanentAndCarriesTheOperatorHint) {
+  using mygram::utils::ErrorCode;
+
+  for (const unsigned int native_error : {kMySQLErrQueryTimeout, kMariaDBErrStatementTimeout}) {
+    EXPECT_EQ(internal::ClassifyQueryErrorCode(native_error), ErrorCode::kMySQLQueryFailed) << native_error;
+    const std::string message = internal::DescribeQueryError(native_error, "Query execution was interrupted");
+    EXPECT_EQ(message.rfind("Query execution was interrupted; ", 0), 0U) << message;
+    EXPECT_NE(message.find("exempt this account"), std::string::npos) << message;
+  }
+}
+
+TEST(QueryErrorDescription, OtherErrorsKeepTheServerMessageVerbatim) {
+  for (const unsigned int native_error : {1146U, 1317U, 2013U, 1064U}) {
+    EXPECT_EQ(internal::DescribeQueryError(native_error, "server text"), "server text") << native_error;
+  }
+  EXPECT_EQ(internal::DescribeQueryError(1146U, nullptr), "");
+}
+
+TEST(TransientSourceError, OnlyUnreachableOrInterruptedSourceIsTransient) {
+  using mygram::utils::ErrorCode;
+
+  EXPECT_TRUE(IsTransientSourceError(ErrorCode::kMySQLConnectionFailed));
+  EXPECT_TRUE(IsTransientSourceError(ErrorCode::kMySQLDisconnected));
+  EXPECT_TRUE(IsTransientSourceError(ErrorCode::kMySQLTimeout));
+  for (const ErrorCode code :
+       {ErrorCode::kMySQLQueryFailed, ErrorCode::kMySQLAuthFailed, ErrorCode::kMySQLTableNotFound,
+        ErrorCode::kMySQLColumnNotFound, ErrorCode::kPermissionDenied, ErrorCode::kStorageSnapshotBuildFailed}) {
+    EXPECT_FALSE(IsTransientSourceError(code)) << static_cast<int>(code);
+  }
+}
+
 /**
  * @brief Test MySQLResult RAII wrapper prevents memory leak
  *

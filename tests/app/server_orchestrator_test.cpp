@@ -1,6 +1,6 @@
 /**
  * @file server_orchestrator_test.cpp
- * @brief ServerOrchestrator teardown after a shutdown that timed out.
+ * @brief ServerOrchestrator teardown after a shutdown that timed out, and its readiness tracker.
  *
  * TcpServer::Stop() gives up after its bounded drain while the reactor keeps
  * serving, and ~TcpServer then drains without a deadline. Everything the TCP
@@ -129,6 +129,23 @@ TEST(ServerOrchestratorShutdownTest, DestructionAfterStopTimeoutKeepsTcpCallback
   held_operation.reset();
   destroyer.join();
   std::filesystem::remove_all(dump_dir);
+}
+
+TEST(InitialDataReadinessTrackerTableTest, ConfiguredTableIsUninitializedUntilMarked) {
+  const auto config = MakeServerConfig();
+  mygramdb::app::InitialDataReadinessTracker tracker(config.tables);
+
+  EXPECT_FALSE(tracker.IsTableInitialized("catalog.posts"));
+  tracker.MarkTableInitialized("catalog.posts");
+  EXPECT_TRUE(tracker.IsTableInitialized("catalog.posts"));
+}
+
+TEST(InitialDataReadinessTrackerTableTest, NameOutsideTheConfiguredSetCountsAsInitialized) {
+  const auto config = MakeServerConfig();
+  mygramdb::app::InitialDataReadinessTracker tracker(config.tables);
+
+  EXPECT_TRUE(tracker.IsTableInitialized("catalog.other"));
+  EXPECT_FALSE(tracker.IsReady());
 }
 
 }  // namespace

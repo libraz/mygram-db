@@ -209,7 +209,7 @@ TEST_F(DumpHandlerTest, DumpSaveSetsReadOnlyMode) {
 
 TEST_F(DumpHandlerTest, DumpLoadBasic) {
   std::vector<std::string> initialized_tables;
-  handler_ctx_->table_initialized_callback = [&initialized_tables](const std::string& table_name) {
+  handler_ctx_->initial_data.mark_table_initialized = [&initialized_tables](const std::string& table_name) {
     initialized_tables.push_back(table_name);
   };
   // First save
@@ -357,7 +357,7 @@ TEST_F(DumpHandlerTest, DumpLoadRequiresFilepath) {
 
 TEST_F(DumpHandlerTest, DumpLoadNonExistentFile) {
   size_t callback_count = 0;
-  handler_ctx_->table_initialized_callback = [&callback_count](const std::string&) { ++callback_count; };
+  handler_ctx_->initial_data.mark_table_initialized = [&callback_count](const std::string&) { ++callback_count; };
   query::Query query;
   query.type = query::QueryType::DUMP_LOAD;
   query.filepath = "/tmp/nonexistent.dmp";
@@ -1027,7 +1027,7 @@ TEST_F(DumpHandlerTest, DumpSaveBlockedDuringOptimize) {
 
 TEST_F(DumpHandlerTest, DumpSaveRefusedWhileInitialDataIsNotReady) {
   bool initial_data_ready = false;
-  handler_ctx_->initial_data_ready_checker = [&initial_data_ready]() { return initial_data_ready; };
+  handler_ctx_->initial_data.is_ready = [&initial_data_ready]() { return initial_data_ready; };
 
   query::Query save_query;
   save_query.type = query::QueryType::DUMP_SAVE;
@@ -1724,7 +1724,7 @@ TEST_F(DumpHandlerGtidTest, DumpLoadRejectsMismatchedMySQLSourceServerUuid) {
 TEST_F(DumpHandlerGtidTest, DumpLoadReportsErrorWhenReplicationRestartFails) {
   const std::string original_gtid = "uuid:restart-failure";
   size_t callback_count = 0;
-  handler_ctx_->table_initialized_callback = [&callback_count](const std::string&) { ++callback_count; };
+  handler_ctx_->initial_data.mark_table_initialized = [&callback_count](const std::string&) { ++callback_count; };
 
   mock_binlog_reader_->SetGtidForTest(original_gtid);
   query::Query save_query;

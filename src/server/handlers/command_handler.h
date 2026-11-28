@@ -105,9 +105,10 @@ class CommandHandler {
    * entries where no invalidation ever looks.
    *
    * @param query Query as parsed from the client request.
-   * @return The canonicalized query, or an error if the table is rejected.
+   * @param table_key Canonical key returned by CheckTableAvailable() for `query.table`.
+   * @return The canonicalized query.
    */
-  mygram::utils::Expected<query::Query, mygram::utils::Error> CanonicalizeQueryTable(const query::Query& query) const;
+  static query::Query CanonicalizeQueryTable(const query::Query& query, const std::string& table_key);
 
   /**
    * @brief Get table context for a query
@@ -117,25 +118,24 @@ class CommandHandler {
   mygram::utils::Expected<TableContextResult, mygram::utils::Error> GetTableContext(const std::string& table_name);
 
   /**
-   * @brief Check whether a DUMP LOAD operation is in progress.
-   *
-   * Returns an empty string if the server is ready to handle requests, or a
-   * pre-formatted ERROR response describing the loading state. Handlers should
-   * call this helper at the start of request processing and return the result
-   * directly when it is non-empty.
-   *
-   * @return Empty string when ready, or a formatted ERROR response otherwise.
+   * @brief Get table context for a key that has already been resolved.
+   * @param table_key Canonical key from ResolveTableName() or CheckTableAvailable().
+   * @return Table context result or error
    */
-  std::string CheckNotLoading() const;
+  mygram::utils::Expected<TableContextResult, mygram::utils::Error> GetResolvedTableContext(
+      const std::string& table_key);
 
   /**
-   * @brief Check whether the requested table is currently being rebuilt by SYNC.
+   * @brief Run the common read checks and resolve the table name once.
    *
-   * Returns an empty string if the table is ready, or a pre-formatted ERROR
-   * response otherwise. This avoids silently serving empty or partial
-   * index/doc_store state while SYNC has cleared and is rebuilding the table.
+   * Checks, in order: a DUMP LOAD in progress (6028), table resolution through
+   * ResolveTableName() (4007), a SYNC rebuilding the table (6029), and a table
+   * still awaiting its initial data (6029). Used by SEARCH, COUNT, GET and FACET.
+   *
+   * @param table_name Table identifier from the request (bare or qualified).
+   * @return The canonical table key, or the error to send.
    */
-  std::string CheckTableNotSyncing(const std::string& table_name) const;
+  mygram::utils::Expected<std::string, mygram::utils::Error> CheckTableAvailable(const std::string& table_name) const;
 };
 
 }  // namespace mygramdb::server

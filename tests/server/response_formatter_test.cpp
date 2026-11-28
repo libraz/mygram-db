@@ -108,15 +108,48 @@ TEST_F(ResponseFormatterTest, FormatInfoResponseExposesDataInitializationAndRead
   ServerStats stats;
   auto metrics = StatisticsService::AggregateMetrics(table_contexts_);
 
-  const std::string not_ready =
-      ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, nullptr, nullptr, false, false);
+  ReadinessInputs missing_data;
+  missing_data.data_initialized = false;
+  const std::string not_ready = ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, nullptr, nullptr,
+                                                                      EvaluateReadiness(missing_data));
   EXPECT_NE(not_ready.find("data_initialized: false\r\n"), std::string::npos);
   EXPECT_NE(not_ready.find("readiness: not_ready\r\n"), std::string::npos);
 
-  const std::string ready =
-      ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, nullptr, nullptr, true, true);
+  const std::string ready = ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, nullptr, nullptr,
+                                                                  EvaluateReadiness(ReadinessInputs{}));
   EXPECT_NE(ready.find("data_initialized: true\r\n"), std::string::npos);
   EXPECT_NE(ready.find("readiness: ready\r\n"), std::string::npos);
+}
+
+TEST(ReadinessReasonLine, FollowsReadinessOnlyWhenNotReady) {
+  ServerStats stats;
+  std::unordered_map<std::string, TableContext*> no_tables;
+  const AggregatedMetrics metrics;
+
+  ReadinessInputs loading;
+  loading.data_initialized = false;
+  loading.load_phase = InitialLoadPhase::kInProgress;
+  const std::string not_ready =
+      ResponseFormatter::FormatInfoResponse(metrics, stats, no_tables, nullptr, nullptr, EvaluateReadiness(loading));
+  EXPECT_NE(not_ready.find("readiness: not_ready\r\nreadiness_reason: Initial load is in progress\r\n"),
+            std::string::npos)
+      << not_ready;
+
+  const std::string ready = ResponseFormatter::FormatInfoResponse(metrics, stats, no_tables, nullptr, nullptr,
+                                                                  EvaluateReadiness(ReadinessInputs{}));
+  EXPECT_EQ(ready.find("readiness_reason"), std::string::npos) << ready;
+}
+
+TEST(ReadinessReasonLine, CarriesTheSameReasonAsTheVerdict) {
+  ServerStats stats;
+  std::unordered_map<std::string, TableContext*> no_tables;
+  const AggregatedMetrics metrics;
+
+  ReadinessInputs syncing;
+  syncing.sync_in_progress = true;
+  const ReadinessVerdict verdict = EvaluateReadiness(syncing);
+  const std::string info = ResponseFormatter::FormatInfoResponse(metrics, stats, no_tables, nullptr, nullptr, verdict);
+  EXPECT_NE(info.find("readiness_reason: " + verdict.reason + "\r\n"), std::string::npos) << info;
 }
 
 /**
@@ -602,8 +635,8 @@ TEST_F(ResponseFormatterTest, FormattersCanOmitEveryReplicationFieldAndCounter) 
   stats.IncrementReplInsertApplied();
   MockResponseBinlogReader reader;
 
-  const std::string hidden_info =
-      ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, &reader, nullptr, true, true, false);
+  const std::string hidden_info = ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, &reader,
+                                                                        nullptr, ReadinessVerdict{}, false);
   EXPECT_EQ(hidden_info.find("replication_"), std::string::npos) << hidden_info;
 
   const std::string hidden_metrics =
@@ -611,8 +644,8 @@ TEST_F(ResponseFormatterTest, FormattersCanOmitEveryReplicationFieldAndCounter) 
   EXPECT_EQ(hidden_metrics.find("mygramdb_replication_"), std::string::npos) << hidden_metrics;
   EXPECT_NE(hidden_metrics.find("mygramdb_server_info"), std::string::npos) << hidden_metrics;
 
-  const std::string visible_info =
-      ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, &reader, nullptr, true, true, true);
+  const std::string visible_info = ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, &reader,
+                                                                         nullptr, ReadinessVerdict{}, true);
   EXPECT_NE(visible_info.find("replication_gtid: " + reader.current_gtid), std::string::npos);
   EXPECT_NE(visible_info.find("replication_inserts_applied: 1"), std::string::npos);
 

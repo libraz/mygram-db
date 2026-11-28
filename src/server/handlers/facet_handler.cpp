@@ -22,20 +22,14 @@
 namespace mygramdb::server {
 
 std::string FacetHandler::Handle(const query::Query& query, ConnectionContext& conn_ctx) {
-  if (auto err = CheckNotLoading(); !err.empty()) {
-    return err;
+  auto table_key = CheckTableAvailable(query.table);
+  if (!table_key) {
+    return ResponseFormatter::FormatError(table_key.error());
   }
-  if (auto err = CheckTableNotSyncing(query.table); !err.empty()) {
-    return err;
-  }
-
-  auto canonical_query = CanonicalizeQueryTable(query);
-  if (!canonical_query) {
-    return ResponseFormatter::FormatError(canonical_query.error());
-  }
+  const query::Query canonical_query = CanonicalizeQueryTable(query, *table_key);
 
   // Get table context
-  auto table_ctx = GetTableContext(canonical_query->table);
+  auto table_ctx = GetResolvedTableContext(*table_key);
   if (!table_ctx) {
     return ResponseFormatter::FormatError(table_ctx.error());
   }
@@ -56,7 +50,7 @@ std::string FacetHandler::Handle(const query::Query& query, ConnectionContext& c
   }
   params.load_in_progress = [this]() { return ctx_.dump_load_in_progress.load(std::memory_order_acquire); };
 
-  auto facet_output = search_pipeline::ExecuteFacetPipeline(*canonical_query, params);
+  auto facet_output = search_pipeline::ExecuteFacetPipeline(canonical_query, params);
   if (!facet_output) {
     return ResponseFormatter::FormatError(facet_output.error());
   }

@@ -94,16 +94,6 @@ class InitialLoader {
       const ProgressCallback& progress_callback = {});
 
   /**
-   * @brief Load initial data using an already-open consistent snapshot.
-   *
-   * The caller must have obtained snapshot_gtid from
-   * Connection::StartConsistentSnapshot on the shared connection.
-   * This method does not COMMIT on success; the caller owns the transaction.
-   */
-  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> LoadFromExistingSnapshot(
-      const std::string& snapshot_gtid, const ProgressCallback& progress_callback = {});
-
-  /**
    * @brief Get GTID captured at load time
    *
    * Binlog replication should start from this GTID. On MySQL it is a lower
@@ -131,6 +121,9 @@ class InitialLoader {
    */
   bool IsCancelled() const { return cancelled_; }
 
+  /** Whether the snapshot SELECT was sent to the source during the last Load(). */
+  [[nodiscard]] bool SnapshotQuerySent() const { return snapshot_query_sent_.load(std::memory_order_acquire); }
+
   /** Test seam called immediately before the consistent snapshot starts. */
   void SetBeforeSnapshotHookForTest(std::function<void()> hook) { before_snapshot_hook_for_test_ = std::move(hook); }
 
@@ -148,11 +141,9 @@ class InitialLoader {
 
   std::atomic<uint64_t> processed_rows_{0};
   std::atomic<bool> cancelled_{false};
+  std::atomic<bool> snapshot_query_sent_{false};
   std::string start_gtid_;  // GTID captured at load time
   std::function<void()> before_snapshot_hook_for_test_;
-
-  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> LoadInternal(
-      const ProgressCallback& progress_callback, bool manage_transaction, const std::string* existing_snapshot_gtid);
 
   /**
    * @brief Flush accumulated document and index batches to storage

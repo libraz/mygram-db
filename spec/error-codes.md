@@ -79,7 +79,7 @@ All Configuration codes except 1007 reach TCP through the administrative command
 | 1001 | `kConfigParseError` | Configuration parse error | `TCP+` (`CONFIG VERIFY`), `internal` (startup, synonym-dictionary loading) | `src/config/config_loader.cpp`, `src/query/synonym_dictionary.cpp` (6 sites total) |
 | 1002 | `kConfigValidationError` | Configuration validation error | `TCP+` (`CONFIG VERIFY`) | `src/config/config_validator.cpp`, `src/config/config.cpp` |
 | 1003 | `kConfigMissingRequired` | Missing required configuration | `TCP+` (`CONFIG VERIFY`) | `src/config/config.cpp` (4 sites total) |
-| 1004 | `kConfigInvalidValue` | Invalid configuration value | `TCP+` (`CONFIG VERIFY`, `CONFIG SHOW`, `CONFIG HELP`, `SET`) — the value of a known, mutable variable was rejected; the name-level rejections are 1008 and 1009 | `src/config/runtime_variable_manager.cpp`, `src/config/config_validator.cpp`, `src/config/config.cpp` (60 sites total) |
+| 1004 | `kConfigInvalidValue` | Invalid configuration value | `TCP+` (`CONFIG VERIFY`, `CONFIG SHOW`, `CONFIG HELP`, `SET`), `internal` (configuration loading). `CONFIG VERIFY` propagates required-filter conversion failures. `SET` uses 1004 when the value of a known, mutable variable is rejected and 1008 or 1009 for name or mutability failures | `src/config/runtime_variable_manager.cpp`, `src/config/config_validator.cpp`, `src/config/config.cpp`, `src/mysql/required_filter_predicate.cpp` |
 | 1005 | `kConfigSchemaError` | JSON schema error | `TCP+` (`CONFIG HELP`) | `src/config/config_help.cpp` |
 | 1006 | `kConfigYamlError` | YAML parsing error | `TCP+` (`CONFIG VERIFY`) | `src/config/config_loader.cpp` |
 | 1007 | `kConfigJsonError` | JSON parsing error | `internal` — only reachable for a JSON config file at startup; `CONFIG VERIFY` rejects any extension other than `.yaml`/`.yml` (`src/server/handlers/admin_handler.cpp`) | `src/config/config_loader.cpp` |
@@ -90,13 +90,15 @@ All Configuration codes except 1007 reach TCP through the administrative command
 
 `BinlogReader::Start()` returns the underlying error verbatim (`src/mysql/binlog_reader.cpp`), and `ReplicationHandler` forwards that code into the TCP frame (`src/server/handlers/replication_handler.cpp`). Separately, `BinlogReader::SetLastError` (`src/mysql/binlog_reader.h`) publishes a code into the `status field`. Codes are marked `TCP+` here only where a `REPLICATION START` path can return them.
 
+A snapshot load preserves classified source errors, including 2000, 2001, 2002, 2004, 2009, 2010 and 7. It adds the load-stage context to the diagnostic. `SYNC STATUS` includes the failure message in its `error` field. Native MySQL 3024 and MariaDB 1969 are both 2001. Those two errors append `; the source enforces a statement time limit that the session setting could not lift (proxy or account policy) - exempt this account`. (`src/mysql/connection.cpp`, `src/loader/initial_loader.cpp`, `src/server/sync_operation_manager.cpp`.)
+
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
 | 2000 | `kMySQLConnectionFailed` | MySQL connection failed | `status field`, `internal` (startup) | `src/mysql/binlog_reader.cpp`, `src/mysql/connection.cpp` (9 sites total) |
 | 2001 | `kMySQLQueryFailed` | MySQL query failed | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp`, `src/mysql/connection.cpp`, `src/mysql/ddl_schema_validator.cpp` (13 sites total) |
 | 2002 | `kMySQLDisconnected` | MySQL disconnected | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/connection_validator.cpp`, `src/mysql/connection.cpp` (16 sites total) |
 | 2003 | `kMySQLAuthFailed` | MySQL authentication failed | `status field`, `internal` (startup) — a server that answered and refused the credentials, as opposed to 2000 for one that could not be reached | `src/mysql/connection.cpp` (classified from the native error) |
-| 2004 | `kMySQLTimeout` | MySQL timeout | `unreferenced` — the only appearance is a comparison in `IsRetryableSchemaValidationError` (`src/mysql/binlog_reader_utils.cpp`) | — |
+| 2004 | `kMySQLTimeout` | MySQL timeout | `status field`, `internal` — a statement the server aborted without answering (deadlock 1213, `KILL QUERY` 1317); `IsTransientSourceError` (`src/mysql/connection.cpp`) treats it as retryable alongside 2000 and 2002 | `src/mysql/connection.cpp` (classified from the native error) |
 | 2005 | `kMySQLInvalidGTID` | Invalid GTID | `TCP+` (`REPLICATION START`), `status field`, `internal` | `src/mysql/connection.cpp`, `src/mysql/binlog_reader_utils.cpp`, `src/mysql/connection_validator.cpp` (8 sites total) |
 | 2006 | `kMySQLGTIDNotEnabled` | GTID mode not enabled | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp`, `src/mysql/binlog_reader.cpp` |
 | 2007 | `kMySQLReplicationError` | Replication error | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp` (4 sites total) |
@@ -169,7 +171,7 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 | 5006 | `kStorageCompressionFailed` | Compression failed | `unreferenced` | — |
 | 5007 | `kStorageDecompressionFailed` | Decompression failed | `unreferenced` | — |
 | 5008 | `kStorageInvalidFormat` | Invalid format | `internal` — masked into 5011 by `src/storage/dump_format_internal.cpp` | `src/index/index_serialization.cpp` (5 sites total) |
-| 5009 | `kStorageSnapshotBuildFailed` | Snapshot build failed | `internal` — initial load and startup snapshot build | `src/loader/initial_loader.cpp`, `src/app/server_orchestrator.cpp` (24 sites total) |
+| 5009 | `kStorageSnapshotBuildFailed` | Snapshot build failed | `internal` — a source whose GTID mode is disabled, an empty snapshot GTID, a snapshot query that cannot be rendered, a snapshot row whose column lengths are unavailable or that lacks its primary key or text source, an internal batch size mismatch, or cancellation in the loader. Failed source queries and row streams retain their own classified error | `src/loader/initial_loader.cpp` |
 | 5010 | `kStorageDocIdExhausted` | DocID exhausted | `internal` | `src/storage/document_store.cpp` |
 | 5011 | `kStorageDumpReadError` | Storage dump read error | `TCP+` (`DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`), `internal` (startup restore) | `src/storage/dump_format_v2.cpp`, `src/storage/dump_format_v1.cpp`, `src/server/handlers/dump_handler.cpp` (227 sites total) |
 | 5012 | `kStorageDumpWriteError` | Storage dump write error | `TCP+` (`DUMP SAVE`) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v2.cpp`, `src/storage/dump_format_v1.cpp` (174 sites total) |
@@ -207,7 +209,7 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 | 6026 | `kServerInitMissingDependency` | Server initialization missing required dependency | `TCP+`, `HTTP` (503 on `GET /config` and `POST /optimize`), `internal` (startup) | `src/server/handlers/admin_handler.cpp`, `src/server/handlers/variable_handler.cpp`, `src/server/http_server.cpp` (9 sites total) |
 | 6027 | `kServerShuttingDown` | Server is shutting down | `TCP+` (`SYNC`), `internal` (TCP shutdown) | `src/server/sync_operation_manager.cpp`, `src/server/tcp_server.cpp` |
 | 6028 | `kServerLoading` | Server is loading | `TCP+`, `HTTP` (503) | `src/server/handlers/command_handler.cpp`, `src/server/search_pipeline.cpp`, `src/server/http_server.cpp` (4 sites total) |
-| 6029 | `kServerNotReady` | Server is not ready | `TCP+`, `HTTP` (503) | `src/server/handlers/command_handler.cpp`, `src/server/handlers/dump_handler.cpp`, `src/server/handlers/replication_handler.cpp`, `src/server/http_server.cpp` (8 sites total) |
+| 6029 | `kServerNotReady` | Server is not ready | `TCP+`, `HTTP` (503). Query and document reads use this code for a synchronizing table or a configured table whose initial data is unavailable. TCP also uses it for the dump and replication prerequisites | `src/server/handlers/command_handler.cpp`, `src/server/handlers/dump_handler.cpp`, `src/server/handlers/replication_handler.cpp`, `src/server/http_server.cpp` |
 | 6030 | `kServerBusy` | Server is busy | `TCP+` (rate limit, long-operation conflict, backpressure), `HTTP` (429 on rate limit) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/server/handlers/dump_handler.cpp` (30 sites total) |
 
 6009 and 6022 are not assigned.
@@ -377,4 +379,4 @@ Factual observations about the current behaviour.
 
 - **No duplicate numeric values.** All 129 enumerators have distinct values. Three numbers inside allocated ranges are unassigned: 4009, 6009, and 6022.
 
-- **20 codes are defined but never constructed:** 10, 2004, 2022, 3002, 3003, 3004, 3011, 4001, 4005, 4006, 5006, 5007, 6002, 6003, 6004, 6005, 6006, 6008, 6024, 8000. All except 2022 and 6024 appear in `tests/utils/error_test.cpp`, which asserts their `ErrorCodeToString` text; none has a production construction site. 2004's only appearance is a comparison (`src/mysql/binlog_reader_utils.cpp`).
+- **19 codes are defined but never constructed:** 10, 2022, 3002, 3003, 3004, 3011, 4001, 4005, 4006, 5006, 5007, 6002, 6003, 6004, 6005, 6006, 6008, 6024, 8000. All except 2022 and 6024 appear in `tests/utils/error_test.cpp`, which asserts their `ErrorCodeToString` text; none has a production construction site.

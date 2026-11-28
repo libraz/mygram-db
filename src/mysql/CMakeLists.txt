@@ -14,6 +14,7 @@ if(USE_MYSQL AND MYSQL_FOUND)
     binlog_event_parser.cpp
     binlog_filter_evaluator.cpp
     required_filter_predicate.cpp
+    source_requirements.cpp
     binlog_event_processor.cpp
     table_metadata.cpp
     table_schema_cache.cpp
@@ -28,6 +29,7 @@ if(USE_MYSQL AND MYSQL_FOUND)
   target_link_libraries(mygramdb_mysql
     ${MYSQL_LIBRARIES}
     mygramdb_utils
+    mygramdb_config   # ddl_schema_validator calls config::SupportedFilterTypes
     mygramdb_storage  # Includes mygramdb_index transitively
     mygramdb_cache    # binlog_event_processor calls cache::CacheManager
     mybinlog::mybinlog

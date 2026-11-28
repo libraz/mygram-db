@@ -107,6 +107,22 @@ mygram::utils::ErrorCode internal::ClassifyQueryErrorCode(unsigned int native_er
   }
 }
 
+std::string internal::DescribeQueryError(unsigned int native_errno, const char* native_message) {
+  std::string message = native_message != nullptr ? native_message : "";
+  if (native_errno == kMySQLErrQueryTimeout || native_errno == kMariaDBErrStatementTimeout) {
+    message +=
+        "; the source enforces a statement time limit that the session setting could not lift (proxy or account "
+        "policy) - exempt this account";
+  }
+  return message;
+}
+
+bool IsTransientSourceError(mygram::utils::ErrorCode code) {
+  using mygram::utils::ErrorCode;
+  return code == ErrorCode::kMySQLConnectionFailed || code == ErrorCode::kMySQLDisconnected ||
+         code == ErrorCode::kMySQLTimeout;
+}
+
 mygram::utils::Expected<internal::BinlogSnapshotPosition, mygram::utils::Error> internal::ParseBinlogSnapshotStatus(
     const std::vector<std::pair<std::string, std::string>>& status_rows) {
   using mygram::utils::ErrorCode;
@@ -471,6 +487,18 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
     }
   }
 
+  // A source-wide execution time limit would cut off the snapshot SELECT;
+  // lifting it per session needs no privilege. Failure is not fatal.
+  const char* lift_statement_limit =
+      flavor_ == ServerFlavor::kMariaDB ? "SET SESSION max_statement_time = 0" : "SET SESSION max_execution_time = 0";
+  if (mysql_query(mysql_, lift_statement_limit) != 0) {
+    mygram::utils::StructuredLog()
+        .Event("session_statement_limit_not_lifted")
+        .Field("errno", static_cast<uint64_t>(mysql_errno(mysql_)))
+        .Field("error", GetMySQLErrorMessage())
+        .Warn();
+  }
+
   std::string context_prefix = context.empty() ? "" : "[" + context + "] ";
   std::string db_info = config_.database.empty() ? "" : "/" + config_.database;
   std::string ssl_info = config_.ssl_enable ? " (SSL/TLS)" : "";
@@ -574,6 +602,12 @@ void Connection::Close() {
   }
 }
 
+mygram::utils::Error Connection::LastQueryError(const std::string& context) const {
+  const unsigned int native_errno = mysql_errno(mysql_);
+  return mygram::utils::MakeError(internal::ClassifyQueryErrorCode(native_errno),
+                                  internal::DescribeQueryError(native_errno, mysql_error(mysql_)), context);
+}
+
 mygram::utils::Expected<MySQLResult, mygram::utils::Error> Connection::Execute(const std::string& query) {
   using mygram::utils::Error;
   using mygram::utils::ErrorCode;
@@ -587,18 +621,16 @@ mygram::utils::Expected<MySQLResult, mygram::utils::Error> Connection::Execute(c
   mygram::utils::StructuredLog().Event("mysql_debug").Field("action", "execute_query").Field("query", query).Debug();
 
   if (mysql_query(mysql_, query.c_str()) != 0) {
-    const auto code = internal::ClassifyQueryErrorCode(mysql_errno(mysql_));
-    std::string error = GetMySQLErrorMessage();
-    mygram::utils::LogMySQLQueryError(query, error);
-    return MakeUnexpected(MakeError(code, error, query));
+    auto failure = LastQueryError(query);
+    mygram::utils::LogMySQLQueryError(query, failure.message());
+    return MakeUnexpected(std::move(failure));
   }
 
   MYSQL_RES* result = mysql_store_result(mysql_);
   if ((result == nullptr) && mysql_field_count(mysql_) > 0) {
-    const auto code = internal::ClassifyQueryErrorCode(mysql_errno(mysql_));
-    std::string error = GetMySQLErrorMessage();
-    mygram::utils::LogMySQLQueryError(query, "Failed to store result: " + error);
-    return MakeUnexpected(MakeError(code, error, query));
+    auto failure = LastQueryError(query);
+    mygram::utils::LogMySQLQueryError(query, "Failed to store result: " + failure.message());
+    return MakeUnexpected(std::move(failure));
   }
 
   return MySQLResult(result);
@@ -621,18 +653,16 @@ mygram::utils::Expected<MySQLResult, mygram::utils::Error> Connection::ExecuteSt
       .Debug();
 
   if (mysql_query(mysql_, query.c_str()) != 0) {
-    const auto code = internal::ClassifyQueryErrorCode(mysql_errno(mysql_));
-    std::string error = GetMySQLErrorMessage();
-    mygram::utils::LogMySQLQueryError(query, error);
-    return MakeUnexpected(MakeError(code, error, query));
+    auto failure = LastQueryError(query);
+    mygram::utils::LogMySQLQueryError(query, failure.message());
+    return MakeUnexpected(std::move(failure));
   }
 
   MYSQL_RES* result = mysql_use_result(mysql_);
   if ((result == nullptr) && mysql_field_count(mysql_) > 0) {
-    const auto code = internal::ClassifyQueryErrorCode(mysql_errno(mysql_));
-    std::string error = GetMySQLErrorMessage();
-    mygram::utils::LogMySQLQueryError(query, "Failed to start streaming result: " + error);
-    return MakeUnexpected(MakeError(code, error, query));
+    auto failure = LastQueryError(query);
+    mygram::utils::LogMySQLQueryError(query, "Failed to start streaming result: " + failure.message());
+    return MakeUnexpected(std::move(failure));
   }
 
   return MySQLResult(result);
@@ -651,15 +681,14 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::ExecuteUpdate(co
   mygram::utils::StructuredLog().Event("mysql_debug").Field("action", "execute_update").Field("query", query).Debug();
 
   if (mysql_query(mysql_, query.c_str()) != 0) {
-    const auto code = internal::ClassifyQueryErrorCode(mysql_errno(mysql_));
-    std::string error = GetMySQLErrorMessage();
+    auto failure = LastQueryError(query);
     mygram::utils::StructuredLog()
         .Event("mysql_error")
         .Field("operation", "execute_update")
         .Field("query", query)
-        .Field("error", error)
+        .Field("error", failure.message())
         .Error();
-    return MakeUnexpected(MakeError(code, error, query));
+    return MakeUnexpected(std::move(failure));
   }
 
   return {};

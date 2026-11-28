@@ -710,9 +710,6 @@ class BinlogReader final : public IBinlogReader {
 
   enum class DDLSchemaCheck : uint8_t { kCompatible, kRetryableFailure, kIncompatible };
 
-  /** Only transport failures can be retried after a post-DDL schema check. */
-  static bool IsRetryableSchemaValidationError(mygram::utils::ErrorCode code);
-
   /** Map a preserved error code to its processing recovery class. */
   static ProcessingFailureKind ClassifyProcessingFailure(mygram::utils::ErrorCode code);
 

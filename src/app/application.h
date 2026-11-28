@@ -10,6 +10,7 @@
 
 #include "app/command_line_parser.h"
 #include "app/configuration_manager.h"
+#include "app/exit_status.h"
 #include "app/server_orchestrator.h"
 #include "app/signal_manager.h"
 #include "utils/error.h"
@@ -87,7 +88,8 @@ class Application {
 
   /**
    * @brief Run the application
-   * @return Exit code (0 = success, non-zero = error)
+   * @return Exit code: 0 on success, 78 (EX_CONFIG) when configuration or the
+   *         source requirements refused startup, 1 for any other failure
    *
    * Workflow:
    * 1. Handle special modes (--help, --version, --config-test)
@@ -107,8 +109,8 @@ class Application {
   Application(CommandLineArgs args, std::unique_ptr<ConfigurationManager> config_mgr);
 
   // Lifecycle steps
-  Expected<void, mygram::utils::Error> Initialize();
-  Expected<void, mygram::utils::Error> Start();
+  Expected<void, StartupFailure> Initialize();
+  Expected<void, StartupFailure> Start();
   void RunMainLoop();
   Expected<void, mygram::utils::Error> Stop();
 

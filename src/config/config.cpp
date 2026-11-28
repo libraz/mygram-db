@@ -32,6 +32,22 @@
 
 namespace mygramdb::config {
 
+const std::vector<std::string_view>& SupportedFilterTypes() {
+  static const std::vector<std::string_view> kTypes = {
+      "tinyint",   "tinyint_unsigned",
+      "smallint",  "smallint_unsigned",
+      "mediumint", "mediumint_unsigned",
+      "int",       "int_unsigned",
+      "bigint",    "bigint_unsigned",
+      "double",    "string",
+      "varchar",   "text",
+      "datetime",  "date",
+      "timestamp", "time",
+      "boolean",
+  };
+  return kTypes;
+}
+
 size_t DistinctDatabaseCount(const Config& cfg) {
   std::set<std::string> databases;
   for (const auto& table : cfg.tables) {
@@ -205,19 +221,20 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateNetworkExposure(cons
 }
 
 bool IsSupportedFilterType(const std::string& type) {
-  static const std::set<std::string> kSupportedFilterTypes = {
-      "tinyint",   "tinyint_unsigned",
-      "smallint",  "smallint_unsigned",
-      "int",       "int_unsigned",
-      "mediumint", "mediumint_unsigned",
-      "bigint",    "bigint_unsigned",
-      "double",    "string",
-      "varchar",   "text",
-      "datetime",  "date",
-      "timestamp", "time",
-      "boolean",
-  };
+  const auto& types = SupportedFilterTypes();
+  static const std::set<std::string_view> kSupportedFilterTypes(types.begin(), types.end());
   return kSupportedFilterTypes.find(type) != kSupportedFilterTypes.end();
+}
+
+std::string SupportedFilterTypesMessage() {
+  std::string message;
+  for (const auto type : SupportedFilterTypes()) {
+    if (!message.empty()) {
+      message += ", ";
+    }
+    message += type;
+  }
+  return "Valid types: " + message;
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> ValidateFilterType(const std::string& type,
@@ -244,11 +261,8 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateFilterType(const std
   }
 
   if (!IsSupportedFilterType(type)) {
-    return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue,
-                                    context + " has unsupported type '" + type +
-                                        "'. Valid types: tinyint, tinyint_unsigned, smallint, smallint_unsigned, int, "
-                                        "int_unsigned, mediumint, mediumint_unsigned, bigint, bigint_unsigned, "
-                                        "double, string, varchar, text, datetime, date, timestamp, time, boolean"));
+    return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, context + " has unsupported type '" + type + "'. " +
+                                                                        SupportedFilterTypesMessage()));
   }
 
   return {};
@@ -660,18 +674,16 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
   }
 
   if (!json_obj.contains("type") || json_obj["type"].get<std::string>().empty()) {
-    return MakeUnexpected(MakeError(ErrorCode::kConfigMissingRequired,
-                                    "Required filter error: 'type' field is required for filter '" + config.name +
-                                        "'\n"
-                                        "  Valid types: tinyint, tinyint_unsigned, smallint, smallint_unsigned, int, "
-                                        "int_unsigned, bigint, bigint_unsigned, double, string, varchar, text, "
-                                        "datetime, date, timestamp, time\n"
-                                        "  Example:\n"
-                                        "    required_filters:\n"
-                                        "      - name: status\n"
-                                        "        type: int\n"
-                                        "        op: \"=\"\n"
-                                        "        value: 1"));
+    return MakeUnexpected(
+        MakeError(ErrorCode::kConfigMissingRequired, "Required filter error: 'type' field is required for filter '" +
+                                                         config.name + "'\n  " + SupportedFilterTypesMessage() +
+                                                         "\n"
+                                                         "  Example:\n"
+                                                         "    required_filters:\n"
+                                                         "      - name: status\n"
+                                                         "        type: int\n"
+                                                         "        op: \"=\"\n"
+                                                         "        value: 1"));
   }
   config.type = json_obj["type"].get<std::string>();
   if (auto type_validation = ValidateFilterType(config.type, "Required filter '" + config.name + "'");
@@ -1127,7 +1139,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
         std::stringstream err_msg;
         err_msg << "Replication configuration error: auto_initial_snapshot requires start_from: snapshot\n";
         err_msg << "  start_from '" << start
-                << "' would ignore the shared consistent snapshot GTID and can skip binlog events.\n";
+                << "' would ignore the position the initial load establishes and can skip binlog events.\n";
         err_msg << "  Use start_from: snapshot, or disable auto_initial_snapshot and run SYNC/DUMP LOAD explicitly.";
         return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, err_msg.str()));
       }

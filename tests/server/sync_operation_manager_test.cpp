@@ -11,8 +11,10 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <future>
 #include <memory>
+#include <mutex>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -23,6 +25,7 @@
 #include "index/index.h"
 #include "server/server_types.h"
 #include "storage/document_store.h"
+#include "support/network_test_utils.h"
 
 namespace mygramdb::server {
 namespace {
@@ -279,6 +282,125 @@ TEST_F(SyncOperationManagerApiTest, ConcurrentStartSyncIsRaceFree) {
   }
   manager_->RequestShutdown();
   EXPECT_TRUE(manager_->WaitForCompletion(/*timeout_sec=*/30));
+}
+
+/// Outcomes reported by the manager, with what the observer saw while being called.
+class SyncOutcomeTest : public SyncOperationManagerApiTest {
+ protected:
+  struct Observed {
+    SyncOutcome outcome;
+    std::string status_during_call;
+    bool table_still_syncing = true;
+  };
+
+  void SetUp() override {
+    SyncOperationManagerApiTest::SetUp();
+    // Nothing listens here, so the worker's connection is refused at once.
+    config_->mysql.host = "127.0.0.1";
+    config_->mysql.port = mygramdb::testing::FindAvailableLoopbackPort();
+    config_->mysql.connect_timeout_ms = 2000;
+    manager_->SetOutcomeObserver([this](const SyncOutcome& outcome) {
+      Observed observed{outcome, manager_->GetSyncStatus(), manager_->GetSyncingTables().count(outcome.table) != 0};
+      {
+        std::lock_guard<std::mutex> lock(observed_mutex_);
+        observed_.push_back(std::move(observed));
+      }
+      observed_cv_.notify_all();
+    });
+  }
+
+  std::vector<Observed> WaitForOutcome() {
+    std::unique_lock<std::mutex> lock(observed_mutex_);
+    observed_cv_.wait_for(lock, std::chrono::seconds(20), [this]() { return !observed_.empty(); });
+    return observed_;
+  }
+
+  std::vector<Observed> DrainAndCollect() {
+    EXPECT_TRUE(manager_->WaitForCompletion(/*timeout_sec=*/20));
+    std::lock_guard<std::mutex> lock(observed_mutex_);
+    return observed_;
+  }
+
+  std::mutex observed_mutex_;
+  std::condition_variable observed_cv_;
+  std::vector<Observed> observed_;
+};
+
+TEST_F(SyncOutcomeTest, RefusedConnectionReportsOneFailureWithItsCode) {
+  ASSERT_TRUE(manager_->StartSync("users", SyncOrigin::kStartupLoader));
+  ASSERT_FALSE(WaitForOutcome().empty());
+
+  const auto observed = DrainAndCollect();
+  ASSERT_EQ(observed.size(), 1U);
+  const auto& outcome = observed.front().outcome;
+  EXPECT_EQ(outcome.table, "users");
+  EXPECT_EQ(outcome.origin, SyncOrigin::kStartupLoader);
+  EXPECT_EQ(outcome.kind, SyncOutcomeKind::kFailed);
+  EXPECT_EQ(outcome.code, mygram::utils::ErrorCode::kMySQLConnectionFailed) << outcome.message;
+  EXPECT_FALSE(outcome.snapshot_query_sent);
+  EXPECT_NE(outcome.message.find("Failed to connect"), std::string::npos) << outcome.message;
+}
+
+TEST_F(SyncOutcomeTest, ObserverRunsAfterTheStateIsTerminalAndTheTableIsReleased) {
+  ASSERT_TRUE(manager_->StartSync("users"));
+  ASSERT_FALSE(WaitForOutcome().empty());
+
+  const auto observed = DrainAndCollect();
+  ASSERT_EQ(observed.size(), 1U);
+  EXPECT_EQ(observed.front().outcome.origin, SyncOrigin::kOperator);
+  EXPECT_NE(observed.front().status_during_call.find("status=FAILED"), std::string::npos)
+      << observed.front().status_during_call;
+  EXPECT_FALSE(observed.front().table_still_syncing);
+}
+
+TEST_F(SyncOutcomeTest, RejectedStartReportsNothing) {
+  manager_->RequestShutdown();
+  EXPECT_FALSE(manager_->StartSync("users"));
+
+  EXPECT_TRUE(DrainAndCollect().empty());
+}
+
+/// Holds the worker before its first cancellation check until released.
+class SyncOutcomeHeldWorkerTest : public SyncOutcomeTest {
+ protected:
+  void SetUp() override {
+    SyncOutcomeTest::SetUp();
+    manager_->SetBeforeWorkerStartHookForTest([this]() {
+      entered_.set_value();
+      release_.get_future().wait();
+    });
+  }
+
+  void StartAndHold() {
+    ASSERT_TRUE(manager_->StartSync("users", SyncOrigin::kStartupLoader));
+    ASSERT_EQ(entered_.get_future().wait_for(std::chrono::seconds(20)), std::future_status::ready);
+  }
+
+  std::promise<void> entered_;
+  std::promise<void> release_;
+};
+
+TEST_F(SyncOutcomeHeldWorkerTest, SyncStopReportsCancelledByOperator) {
+  StartAndHold();
+  manager_->StopSync("users");
+  release_.set_value();
+
+  const auto observed = DrainAndCollect();
+  ASSERT_EQ(observed.size(), 1U);
+  EXPECT_EQ(observed.front().outcome.kind, SyncOutcomeKind::kCancelledByOperator);
+  EXPECT_EQ(observed.front().outcome.code, mygram::utils::ErrorCode::kSuccess);
+  EXPECT_EQ(observed.front().outcome.origin, SyncOrigin::kStartupLoader);
+}
+
+TEST_F(SyncOutcomeHeldWorkerTest, ShutdownReportsCancelledByShutdown) {
+  StartAndHold();
+  manager_->RequestShutdown();
+  release_.set_value();
+
+  const auto observed = DrainAndCollect();
+  ASSERT_EQ(observed.size(), 1U);
+  EXPECT_EQ(observed.front().outcome.kind, SyncOutcomeKind::kCancelledByShutdown);
+  EXPECT_EQ(observed.front().outcome.code, mygram::utils::ErrorCode::kSuccess);
 }
 
 }  // namespace

@@ -1301,3 +1301,105 @@
 <   "error": "Rate limit exceeded",
 <   "error_code": 6030
 < }
+### 121 TCP INFO not ready
+> INFO
+< OK INFO\r
+< \r
+< # Server\r
+< version: MygramDB v<VERSION>\r
+< uptime_seconds: <INT>\r
+< data_initialized: false\r
+< readiness: not_ready\r
+< readiness_reason: Initial data has not been loaded\r
+< \r
+< # Stats\r
+< total_commands_processed: <INT>\r
+< total_connections_received: <INT>\r
+< total_requests: <INT>\r
+< text_normalization_failures: 0\r
+< \r
+< # Commandstats\r
+< cmd_info: <INT>\r
+< \r
+< # Memory\r
+< used_memory_bytes: <INT>\r
+< used_memory_human: <BYTES_HUMAN>\r
+< used_memory_peak_bytes: <INT>\r
+< used_memory_peak_human: <BYTES_HUMAN>\r
+< used_memory_index: <BYTES_HUMAN>\r
+< used_memory_documents: <BYTES_HUMAN>\r
+< memory_fragmentation_ratio: <FLOAT>\r
+< total_system_memory: <BYTES_HUMAN>\r
+< available_system_memory: <BYTES_HUMAN>\r
+< system_memory_usage_ratio: <FLOAT>\r
+< process_rss: <BYTES_HUMAN>\r
+< process_rss_peak: <BYTES_HUMAN>\r
+< memory_health: <ENUM>\r
+< \r
+< # Index\r
+< total_documents: 6\r
+< total_terms: 79\r
+< total_postings: 128\r
+< avg_postings_per_term: 1.62\r
+< delta_encoded_lists: 49\r
+< roaring_bitmap_lists: 30\r
+< optimization_status: idle\r
+< \r
+< # Tables\r
+< tables: app.articles\r
+< \r
+< # Clients\r
+< connected_clients: <INT>\r
+< \r
+< # Replication\r
+< replication_status: disabled\r
+< replication_inserts_applied: 0\r
+< replication_inserts_skipped: 0\r
+< replication_updates_applied: 0\r
+< replication_updates_added: 0\r
+< replication_updates_removed: 0\r
+< replication_updates_modified: 0\r
+< replication_updates_skipped: 0\r
+< replication_deletes_applied: 0\r
+< replication_deletes_skipped: 0\r
+< replication_ddl_executed: 0\r
+< replication_events_skipped_other_tables: 0\r
+< \r
+< # Cache\r
+< cache_enabled: 1\r
+< cache_hits: <INT>\r
+< cache_misses: <INT>\r
+< cache_misses_not_found: <INT>\r
+< cache_misses_ttl_expired: <INT>\r
+< cache_misses_invalidated: <INT>\r
+< cache_total_queries: <INT>\r
+< cache_hit_rate: <FLOAT>\r
+< cache_current_entries: <INT>\r
+< cache_memory_bytes: <INT>\r
+< cache_memory_human: <INT>\r
+< cache_invalidation_queue_memory_bytes: <INT>\r
+< cache_accounted_memory_bytes: <INT>\r
+< cache_accounted_memory_human: <INT>\r
+< cache_evictions: <INT>\r
+< cache_ttl_expirations: <INT>\r
+< cache_rejections: <INT>\r
+< cache_rejection_oversize: <INT>\r
+< cache_rejection_memory_budget: <INT>\r
+< cache_rejection_duplicate: <INT>\r
+< cache_stale_entry_removals: <INT>\r
+< cache_decompression_failures: <INT>\r
+< cache_stale_lru_entries: <INT>\r
+< cache_forced_clears: <INT>\r
+< cache_invalidations_immediate: <INT>\r
+< cache_invalidations_deferred: <INT>\r
+< cache_invalidations_batches: <INT>\r
+< cache_avg_hit_latency_ms: <DURATION_MS>\r
+< cache_avg_miss_latency_ms: <DURATION_MS>\r
+< cache_total_time_saved_ms: <DURATION_MS>\r
+< cache_max_memory_bytes: 33554432\r
+< cache_max_memory_human: 32.0MB\r
+< cache_min_query_cost_ms: 10.000\r
+< cache_ttl_seconds: 3600\r
+< cache_compression_enabled: 1\r
+< \r
+< END\r

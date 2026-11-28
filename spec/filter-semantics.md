@@ -181,20 +181,11 @@ domain and no generic fallback (`src/mysql/required_filter_predicate.cpp`). A do
 cannot decide membership, or the reverse, does not compile. Nothing else in the tree renders
 a required-filter comparison or evaluates one.
 
-**Resolution is where a filter can be refused.** `Resolve`
-(`src/mysql/required_filter_predicate.cpp`) checks the operator against a fixed list, bounds the configured value at 1 MiB
-(`src/mysql/required_filter_predicate.h`), and parses the value into the domain. Every
-failure is an `Expected` error, and the two surfaces act on it differently:
+`RequiredFilterPredicate::Resolve` validates the operator, bounds the configured value at 1 MiB, and parses it into the comparison domain (`src/mysql/required_filter_predicate.cpp`, `src/mysql/required_filter_predicate.h`). MySQL-enabled builds perform this check when reading the config for normal startup, `-t`, or `CONFIG VERIFY`. An invalid configured threshold is rejected with 1004 (`kConfigInvalidValue`) before a snapshot or replication can use it.
 
-- **Initial load**: the conjunct cannot be rendered, `BuildInitialLoadSelectQuery` returns an
-  empty string, and the load fails with `kStorageSnapshotBuildFailed` — "Invalid identifier
-  or required filter value in initial load query" (`src/loader/initial_loader.cpp`).
-- **Replication**: the row is rejected (`src/mysql/binlog_filter_evaluator.cpp`).
+The ingest paths also handle resolution errors defensively. If an initial-load predicate cannot be rendered, the load fails with `kStorageSnapshotBuildFailed` (5009). If a required predicate cannot be resolved during replication, the row is rejected. A missing decoded filter value is evaluated under the rules in §3.4 when the raw value is available. A required-filter column absent from the row altogether rejects the row. (`src/loader/initial_loader.cpp`, `src/mysql/binlog_filter_evaluator.cpp`.)
 
-The postures differ — fail-stop against fail-closed — but the outcome does not: under a
-configuration that cannot be resolved, no row enters the index by either route, so the two
-cannot disagree about one. A required-filter column missing from the row's filter map also
-rejects the row (`src/mysql/binlog_filter_evaluator.cpp`).
+The schema constrains the JSON shape of `value` to a string, a number, or a boolean. `ParseRequiredFilterConfig` checks whether the operator requires or forbids a value and whether an empty value is accepted (`src/config/config.cpp`). `ValidateRequiredFilterValues` in `src/mysql/required_filter_predicate.cpp` applies the declared comparison domain after parsing. For example, it rejects `value: "abc"` for `type: int` with 1004. This check concerns the configured threshold. Values found in source rows follow §3.4.
 
 Two literal encoders build the right-hand side. `EncodeMySQLStringLiteral` renders bytes as
 `_utf8mb4 X'<hex>'`, a byte-exact character literal that keeps the column's implicit
@@ -210,11 +201,7 @@ the operator, and the verdict is the column's NULL state. They agree for every t
 
 ### 3.2 Per-type table
 
-`type` accepts exactly the nineteen values enumerated at
-`src/config/config-schema.json`, mirrored in `IsSupportedFilterType`
-(`src/config/config.cpp`). All nineteen accept all eight operators per the schema,
-except `boolean`, which configuration load narrows to `=`, `!=`, `IS NULL` and `IS NOT NULL`
-(`src/config/config.cpp`).
+`type` accepts the nineteen values in the two filter enums in `src/config/config-schema.json`. `SupportedFilterTypes` in `src/config/config.cpp` lists the same names in schema order for validation and diagnostics. The schema accepts eight operators. Config loading restricts `boolean` to `=`, `!=`, `IS NULL`, and `IS NOT NULL`.
 
 **`float`, `enum` and `set` are not filter types.** None of the three appears in the schema
 enum, so a configuration naming one fails to load with `kConfigValidationError` (1002) and
@@ -341,27 +328,11 @@ not a list of intentions.
 index on that column (`src/mysql/required_filter_predicate.cpp`). The wrap exists to make the
 SQL agree with the evaluator, and it costs the index. See section 5.
 
-### 4.2 Configuration does not check that a value is comparable under its declared type
-
-The configured `value` is validated for presence, for compatibility with `IS NULL`, and for
-emptiness — all three in `ParseRequiredFilterConfig` (`src/config/config.cpp`), each
-rejection being `kConfigInvalidValue` (1004) — but not against the declared `type`. The
-schema constrains `value` only to a string, a number or a boolean
-(`src/config/config-schema.json`); it relates it to neither `type` nor `op`. A
-filter declared `type: int` with `value: "abc"` loads successfully and fails later, at
-`RequiredFilterPredicate::Resolve`, as an aborted initial load
-(`src/mysql/required_filter_predicate.cpp`, `src/loader/initial_loader.cpp`).
-Replication rejects every row under the same configuration, so the failure is consistent —
-but it is reported at first load rather than at configuration parse.
-
 ---
 
 ## 5. Sargability and cost
 
-An initial load runs one streaming `SELECT` per table
-(`src/loader/initial_loader.cpp`). Whether MySQL
-can serve its `WHERE` from an index is fixed by the shape of the predicate the domain emits.
-Every predicate below is emitted by `src/mysql/required_filter_predicate.cpp`.
+Each initial-load attempt that reaches the snapshot query sends one streaming `SELECT` for one table (`src/loader/initial_loader.cpp`). An automatic retry that reaches the query reads the table again. The shape of the WHERE predicate determines whether MySQL can use an index. `src/mysql/required_filter_predicate.cpp` emits the predicates below.
 
 | Type | Left-hand side emitted | Right-hand side emitted | Index usable |
 |---|---|---|---|
