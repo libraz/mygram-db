@@ -1,6 +1,6 @@
 # Multi-stage build for MygramDB
 # Stage 1: Builder - Build the application
-FROM ubuntu:22.04 AS builder
+FROM ubuntu:26.04 AS builder
 
 # Build argument for version (pass with --build-arg MYGRAMDB_VERSION=x.y.z)
 ARG MYGRAMDB_VERSION
@@ -49,21 +49,23 @@ RUN mkdir -p build && cd build && \
     make install DESTDIR=/install
 
 # Stage 2: Runtime - Minimal runtime image
-FROM ubuntu:22.04
+FROM ubuntu:26.04
 
 # Install runtime dependencies only
 RUN apt-get update && apt-get install -y \
     libstdc++6 \
-    libmysqlclient21 \
+    libmysqlclient24 \
     liblz4-1 \
-    libicu70 \
-    libreadline8 \
+    libicu78 \
+    libreadline8t64 \
     ca-certificates \
     curl \
     && rm -rf /var/lib/apt/lists/*
 
-# Create non-root user for running the application
-RUN groupadd -g 1000 mygramdb && \
+# Create non-root user for running the application. The base image's default
+# "ubuntu" account holds UID/GID 1000, which existing data volumes expect.
+RUN userdel --remove ubuntu && \
+    groupadd -g 1000 mygramdb && \
     useradd -r -u 1000 -g mygramdb -s /bin/bash mygramdb
 
 # Copy binaries and files from builder

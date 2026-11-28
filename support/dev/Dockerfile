@@ -1,8 +1,8 @@
 # Development Dockerfile for Linux environment testing
-# This mirrors the GitHub Actions CI environment (Ubuntu 22.04)
+# This mirrors the GitHub Actions CI environment (Ubuntu 26.04, ubuntu-latest)
 # Use this to catch platform-specific issues before pushing to CI
 
-FROM ubuntu:22.04
+FROM ubuntu:26.04
 
 # Prevent interactive prompts
 ENV DEBIAN_FRONTEND=noninteractive
@@ -22,23 +22,13 @@ RUN apt-get update && apt-get install -y \
     liblz4-dev \
     # Testing and coverage
     lcov \
-    # LLVM/Clang for linting
-    wget \
-    lsb-release \
-    software-properties-common \
-    gnupg \
+    # LLVM/Clang 18 for linting (same as CI)
+    clang-format-18 \
+    clang-tidy-18 \
     ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
-
-# Install LLVM/Clang 18 (same as CI)
-RUN wget https://apt.llvm.org/llvm.sh && \
-    chmod +x llvm.sh && \
-    ./llvm.sh 18 && \
-    apt-get install -y clang-format-18 clang-tidy-18 && \
-    rm llvm.sh && \
-    update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-18 100 && \
-    update-alternatives --install /usr/bin/clang-tidy clang-tidy /usr/bin/clang-tidy-18 100 && \
-    rm -rf /var/lib/apt/lists/*
+    && rm -rf /var/lib/apt/lists/* \
+    && update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-18 100 \
+    && update-alternatives --install /usr/bin/clang-tidy clang-tidy /usr/bin/clang-tidy-18 100
 
 # Configure ccache
 RUN ccache --set-config=max_size=500M
