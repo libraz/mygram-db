@@ -99,10 +99,13 @@ jobs:
     - name: Install LLVM/Clang 18
       run: sudo apt-get install -y clang-format-18 clang-tidy-18
 
-    - name: Setup LLVM alternatives
+    # LLVM 18's bin directory goes first on PATH so clang-format and clang-tidy
+    # resolve to release 18 whatever the runner image ships.
+    - name: Put LLVM 18 first on PATH
       run: |
-        sudo update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-18 100
-        sudo update-alternatives --install /usr/bin/clang-tidy clang-tidy /usr/bin/clang-tidy-18 100
+        echo /usr/lib/llvm-18/bin >> "$GITHUB_PATH"
+        /usr/lib/llvm-18/bin/clang-format --version
+        /usr/lib/llvm-18/bin/clang-tidy --version
 
     # Note: format-check and clang-tidy are only run on develop branch (see develop-ci.yml)
     # Main branch focuses on functionality tests and coverage only
