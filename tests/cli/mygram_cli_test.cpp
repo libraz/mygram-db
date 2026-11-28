@@ -15,8 +15,10 @@
 
 #include <array>
 #include <atomic>
+#include <cstdint>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -24,6 +26,8 @@
 #define main cli_main
 #include "cli/mygram-cli.cpp"  // NOLINT(bugprone-suspicious-include)
 #undef main
+
+#include "support/network_test_utils.h"
 
 namespace {
 
@@ -38,6 +42,39 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 #else
 constexpr int kSendFlags = 0;
 #endif
+
+constexpr std::string_view kNeedsOperatorReasonLine = "readiness_reason: Initial load failed and needs operator action";
+
+struct LoopbackListener {
+  int fd = -1;
+  uint16_t port = 0;
+};
+
+/// Listen on an ephemeral loopback port; fd is -1 on failure.
+LoopbackListener OpenLoopbackListener(int backlog) {
+  const int fd = socket(AF_INET, SOCK_STREAM, 0);
+  if (fd < 0) {
+    return {};
+  }
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t address_size = sizeof(address);
+  if (bind(fd, reinterpret_cast<sockaddr*>(&address), sizeof(address)) != 0 || listen(fd, backlog) != 0 ||
+      getsockname(fd, reinterpret_cast<sockaddr*>(&address), &address_size) != 0) {
+    close(fd);
+    return {};
+  }
+  return {fd, ntohs(address.sin_port)};
+}
+
+/// Keep a send() to a peer that already closed from raising SIGPIPE where MSG_NOSIGNAL is missing.
+void SuppressSigpipe([[maybe_unused]] int fd) {
+#ifdef SO_NOSIGPIPE
+  int nosigpipe = 1;
+  (void)setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
+#endif
+}
 
 /**
  * @brief RAII helper to capture stdout into a string.
@@ -213,16 +250,9 @@ TEST_F(CliConstantsTest, ConnectionFailureClassificationUsesErrorCodes) {
 }
 
 TEST_F(CliConstantsTest, WaitReadyReconnectsAfterDroppedConnection) {
-  int listener = socket(AF_INET, SOCK_STREAM, 0);
-  ASSERT_GE(listener, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = 0;
-  ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
-  ASSERT_EQ(listen(listener, 2), 0);
-  socklen_t address_size = sizeof(address);
-  ASSERT_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &address_size), 0);
+  const LoopbackListener loopback = OpenLoopbackListener(2);
+  ASSERT_GE(loopback.fd, 0);
+  const int listener = loopback.fd;
 
   std::atomic<int> served{0};
   std::thread server([&] {
@@ -231,10 +261,7 @@ TEST_F(CliConstantsTest, WaitReadyReconnectsAfterDroppedConnection) {
       if (connection < 0) {
         return;
       }
-#ifdef SO_NOSIGPIPE
-      int nosigpipe = 1;
-      (void)setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
-#endif
+      SuppressSigpipe(connection);
       std::array<char, 256> request{};
       (void)recv(connection, request.data(), request.size(), 0);
       if (connection_index == 1) {
@@ -248,7 +275,7 @@ TEST_F(CliConstantsTest, WaitReadyReconnectsAfterDroppedConnection) {
 
   Config config;
   config.host = "127.0.0.1";
-  config.port = ntohs(address.sin_port);
+  config.port = loopback.port;
   config.wait_ready = true;
   config.retry_count = 1;
   config.retry_interval = 0;
@@ -262,16 +289,9 @@ TEST_F(CliConstantsTest, WaitReadyReconnectsAfterDroppedConnection) {
 }
 
 TEST_F(CliConstantsTest, WaitReadyFailsWhenRetriesRunOutWhileNotReady) {
-  int listener = socket(AF_INET, SOCK_STREAM, 0);
-  ASSERT_GE(listener, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = 0;
-  ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
-  ASSERT_EQ(listen(listener, 1), 0);
-  socklen_t address_size = sizeof(address);
-  ASSERT_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &address_size), 0);
+  const LoopbackListener loopback = OpenLoopbackListener(1);
+  ASSERT_GE(loopback.fd, 0);
+  const int listener = loopback.fd;
 
   constexpr int kAttempts = 2;
   std::atomic<int> served{0};
@@ -280,10 +300,7 @@ TEST_F(CliConstantsTest, WaitReadyFailsWhenRetriesRunOutWhileNotReady) {
     if (connection < 0) {
       return;
     }
-#ifdef SO_NOSIGPIPE
-    int nosigpipe = 1;
-    (void)setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
-#endif
+    SuppressSigpipe(connection);
     for (int attempt = 0; attempt < kAttempts; ++attempt) {
       std::array<char, 256> request{};
       if (recv(connection, request.data(), request.size(), 0) <= 0) {
@@ -298,7 +315,7 @@ TEST_F(CliConstantsTest, WaitReadyFailsWhenRetriesRunOutWhileNotReady) {
 
   Config config;
   config.host = "127.0.0.1";
-  config.port = ntohs(address.sin_port);
+  config.port = loopback.port;
   config.wait_ready = true;
   config.retry_count = kAttempts - 1;
   config.retry_interval = 0;
@@ -312,6 +329,137 @@ TEST_F(CliConstantsTest, WaitReadyFailsWhenRetriesRunOutWhileNotReady) {
   close(listener);
   EXPECT_EQ(served.load(), kAttempts);
   EXPECT_NE(stderr_capture.GetOutput().find("did not become ready"), std::string::npos);
+}
+
+void ExpectWaitReadyExchange(Config config, const std::string& command, std::array<std::string_view, 2> replies,
+                             int expected_exit, size_t expected_requests) {
+  const LoopbackListener loopback = OpenLoopbackListener(1);
+  ASSERT_GE(loopback.fd, 0);
+  const int listener = loopback.fd;
+
+  config.port = loopback.port;
+  config.timeout_ms = 1000;
+  config.connect_timeout_ms = 1000;
+  config.retry_interval = 0;
+  MygramClient client(config);
+  const bool connected = client.Connect();
+  if (!connected) {
+    close(listener);
+  }
+  ASSERT_TRUE(connected);
+
+  size_t served = 0;
+  std::thread server([&] {
+    const int connection = accept(listener, nullptr, nullptr);
+    if (connection < 0) {
+      return;
+    }
+    timeval receive_timeout{};
+    receive_timeout.tv_sec = 1;
+    (void)setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout));
+    SuppressSigpipe(connection);
+    for (const auto reply : replies) {
+      char byte = '\0';
+      while (recv(connection, &byte, 1, 0) == 1 && byte != '\n') {
+      }
+      if (byte != '\n' ||
+          send(connection, reply.data(), reply.size(), kSendFlags) != static_cast<ssize_t>(reply.size())) {
+        break;
+      }
+      ++served;
+    }
+    close(connection);
+  });
+
+  const int exit_code = client.RunSingleCommand(command);
+  client.Disconnect();
+  server.join();
+  close(listener);
+  EXPECT_EQ(exit_code, expected_exit);
+  EXPECT_EQ(served, expected_requests);
+}
+
+TEST_F(CliConstantsTest, WaitReadyNeedsOperatorStopsAfterFirstInfoReply) {
+  Config config;
+  config.wait_ready = true;
+  config.retry_count = 1;
+  StdoutCapture stdout_capture;
+  StderrCapture stderr_capture;
+
+  const std::string first_reply =
+      "OK INFO\r\nreadiness: not_ready\r\n" + std::string(kNeedsOperatorReasonLine) + "\r\nEND\r\n";
+  ExpectWaitReadyExchange(config, "INFO", {first_reply, "OK INFO\r\nreadiness: ready\r\nEND\r\n"}, kExitFailure, 1);
+
+  EXPECT_NE(stdout_capture.GetOutput().find(kNeedsOperatorReasonLine), std::string::npos);
+  EXPECT_EQ(stderr_capture.GetOutput().find("retrying in"), std::string::npos);
+}
+
+TEST_F(CliConstantsTest, WaitReadyNeedsOperatorDoesNotAffectSearchRetriesOrSnippets) {
+  Config config;
+  config.wait_ready = true;
+  config.retry_count = 1;
+  StdoutCapture stdout_capture;
+
+  const std::string snippet_reply = "OK RESULTS 1\r\n42\t" + std::string(kNeedsOperatorReasonLine) + "\r\n\r\n";
+  ExpectWaitReadyExchange(
+      config, "SEARCH articles load HIGHLIGHT",
+      {"ERROR 6029 Table 'articles' has no initial data yet, please try again later\r\n", snippet_reply}, kExitSuccess,
+      2);
+
+  EXPECT_NE(stdout_capture.GetOutput().find(kNeedsOperatorReasonLine), std::string::npos);
+}
+
+TEST_F(CliConstantsTest, WaitReadyNeedsOperatorRequiresAnExactReasonLine) {
+  EXPECT_TRUE(MygramClient::IsWaitReadyRetryableResponse("OK INFO\r\nreadiness: not_ready\r\n" +
+                                                         std::string(kNeedsOperatorReasonLine) + " later\r\nEND"));
+  EXPECT_TRUE(
+      MygramClient::IsWaitReadyRetryableResponse("OK INFO\r\nreadiness: not_ready\r\n"
+                                                 "readiness_reason: Initial load failed and will be retried\r\nEND"));
+}
+
+TEST_F(CliConstantsTest, WaitReadySingleProbeFailsOnNotReadyInfo) {
+  char program[] = "mygram-cli";
+  char wait_ready[] = "--wait-ready";
+  char retry[] = "--retry";
+  char zero[] = "0";
+  char info[] = "INFO";
+  std::array<char*, 5> argv = {program, wait_ready, retry, zero, info};
+  const auto parsed = ParseArguments(static_cast<int>(argv.size()), argv.data());
+  ASSERT_FALSE(parsed.exit_now);
+  StdoutCapture stdout_capture;
+  StderrCapture stderr_capture;
+
+  ExpectWaitReadyExchange(
+      parsed.config, "INFO",
+      {"OK INFO\r\nreadiness: not_ready\r\nreadiness_reason: Initial load is in progress\r\nEND\r\n",
+       "OK INFO\r\nreadiness: ready\r\nEND\r\n"},
+      kExitFailure, 1);
+
+  EXPECT_NE(stderr_capture.GetOutput().find("Server did not become ready after 1 attempts"), std::string::npos);
+}
+
+TEST_F(CliConstantsTest, ConnectionRefusedHintListsStartupAndEndpointCauses) {
+  // Nothing is bound to the port, so connect() is refused rather than timing out.
+  const uint16_t refused_port = mygramdb::testing::FindAvailableLoopbackPort();
+  ASSERT_NE(refused_port, 0);
+
+  Config config;
+  config.port = refused_port;
+  config.connect_timeout_ms = 1000;
+  MygramClient client(config);
+  StderrCapture capture;
+  EXPECT_FALSE(client.Connect());
+
+  const auto diagnostics = capture.GetOutput();
+  EXPECT_NE(diagnostics.find("1. MygramDB server is not running"), std::string::npos);
+  EXPECT_NE(diagnostics.find("2. Wrong address or port (check config.yaml - default port is 11016)"),
+            std::string::npos);
+  EXPECT_NE(
+      diagnostics.find("3. Server has just started and is not yet listening (for example, while restoring a dump)"),
+      std::string::npos);
+  for (const auto obsolete : {"still initializing", "10-30 minutes", "after initialization completes"}) {
+    EXPECT_EQ(diagnostics.find(obsolete), std::string::npos);
+  }
 }
 
 TEST_F(CliConstantsTest, WaitReadyRetriesNameResolutionFailures) {
@@ -964,20 +1112,13 @@ TEST_F(CliSingleCommandExitStatusTest, PayloadContainingDisconnectWordsStillExit
 }
 
 TEST_F(CliSingleCommandExitStatusTest, DumpSaveWaitsForCompletion) {
-  const int listener = socket(AF_INET, SOCK_STREAM, 0);
-  ASSERT_GE(listener, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = 0;
-  ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
-  ASSERT_EQ(listen(listener, 1), 0);
-  socklen_t address_size = sizeof(address);
-  ASSERT_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &address_size), 0);
+  const LoopbackListener loopback = OpenLoopbackListener(1);
+  ASSERT_GE(loopback.fd, 0);
+  const int listener = loopback.fd;
 
   Config config;
   config.host = "127.0.0.1";
-  config.port = ntohs(address.sin_port);
+  config.port = loopback.port;
   config.timeout_ms = 1000;
   MygramClient client(config);
   ASSERT_TRUE(client.Connect());
@@ -989,10 +1130,7 @@ TEST_F(CliSingleCommandExitStatusTest, DumpSaveWaitsForCompletion) {
       timeval receive_timeout{};
       receive_timeout.tv_sec = 1;
       (void)setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout));
-#ifdef SO_NOSIGPIPE
-      int nosigpipe = 1;
-      (void)setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
-#endif
+      SuppressSigpipe(connection);
       constexpr std::array<std::string_view, 2> responses = {
           "OK DUMP_STARTED /tmp/cli-dump.dmp\r\n",
           "OK DUMP_STATUS\r\nstatus: COMPLETED\r\nfilepath: /tmp/cli-dump.dmp\r\nresult_filepath: "
@@ -1032,20 +1170,13 @@ TEST_F(CliSingleCommandExitStatusTest, DumpSaveWaitsForCompletion) {
  * --wait-ready retries a server ERROR 6028 here like any other command's.
  */
 TEST_F(CliSingleCommandExitStatusTest, DumpSaveErrorRetriesUnderWaitReady) {
-  const int listener = socket(AF_INET, SOCK_STREAM, 0);
-  ASSERT_GE(listener, 0);
-  sockaddr_in address{};
-  address.sin_family = AF_INET;
-  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-  address.sin_port = 0;
-  ASSERT_EQ(bind(listener, reinterpret_cast<sockaddr*>(&address), sizeof(address)), 0);
-  ASSERT_EQ(listen(listener, 1), 0);
-  socklen_t address_size = sizeof(address);
-  ASSERT_EQ(getsockname(listener, reinterpret_cast<sockaddr*>(&address), &address_size), 0);
+  const LoopbackListener loopback = OpenLoopbackListener(1);
+  ASSERT_GE(loopback.fd, 0);
+  const int listener = loopback.fd;
 
   Config config;
   config.host = "127.0.0.1";
-  config.port = ntohs(address.sin_port);
+  config.port = loopback.port;
   config.timeout_ms = 1000;
   config.wait_ready = true;
   config.retry_count = 1;
@@ -1060,10 +1191,7 @@ TEST_F(CliSingleCommandExitStatusTest, DumpSaveErrorRetriesUnderWaitReady) {
       timeval receive_timeout{};
       receive_timeout.tv_sec = 1;
       (void)setsockopt(connection, SOL_SOCKET, SO_RCVTIMEO, &receive_timeout, sizeof(receive_timeout));
-#ifdef SO_NOSIGPIPE
-      int nosigpipe = 1;
-      (void)setsockopt(connection, SOL_SOCKET, SO_NOSIGPIPE, &nosigpipe, sizeof(nosigpipe));
-#endif
+      SuppressSigpipe(connection);
       constexpr std::array<std::string_view, 2> responses = {
           "ERROR 6028 Server is loading, please try again later\r\n",
           "OK SAVED /tmp/cli-dump-retry.dmp\r\n",

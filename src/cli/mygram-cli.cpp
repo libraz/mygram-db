@@ -729,10 +729,15 @@ class MygramClient {
       }
     }
     PrintResponse(response);
-    // An exhausted retry budget still leaves a not-ready reply, which is a failure under --wait-ready.
-    if (config_.wait_ready && IsWaitReadyRetryableResponse(response, error_code)) {
-      std::cerr << "Server did not become ready after " << max_attempts << " attempts\n";
-      return kExitFailure;
+    if (config_.wait_ready) {
+      if (InfoNeedsOperatorAction(response)) {
+        return kExitFailure;
+      }
+      // A not-ready reply is a failure once the retry budget is exhausted.
+      if (IsWaitReadyRetryableResponse(response, error_code)) {
+        std::cerr << "Server did not become ready after " << max_attempts << " attempts\n";
+        return kExitFailure;
+      }
     }
     return ExitCodeForSingleCommandResponse(response);
   }
@@ -890,8 +895,8 @@ class MygramClient {
     // non-ready signal that never arrives as an ERROR frame -- an OK INFO
     // response has no error_code at all -- so it is checked directly on
     // the response body, ahead of every ERROR-frame-only branch below.
-    if (StartsWith(response, proto::kOkInfoPrefix) && response.find("readiness: not_ready") != std::string_view::npos) {
-      return true;
+    if (IsNotReadyInfo(response)) {
+      return !InfoNeedsOperatorAction(response);
     }
 
     if (error_code.has_value() && *error_code != ErrorCode::kClientServerError) {
@@ -921,6 +926,43 @@ class MygramClient {
   }
 
  private:
+  /**
+   * @brief Detect an OK INFO reply that reports readiness: not_ready.
+   */
+  static bool IsNotReadyInfo(std::string_view response) {
+    static const std::string kNotReadyLine =
+        std::string(proto::kInfoReadinessKey) + ": " + std::string(proto::kInfoReadinessNotReady);
+    return StartsWith(response, proto::kOkInfoPrefix) && response.find(kNotReadyLine) != std::string_view::npos;
+  }
+
+  /**
+   * @brief Detect a not-ready OK INFO reply whose readiness reason line says it needs operator action.
+   */
+  static bool InfoNeedsOperatorAction(std::string_view response) {
+    constexpr std::string_view kCrlf = "\r\n";
+    static const std::string kReason =
+        std::string(proto::kInfoReadinessReasonKey) + ": " + std::string(proto::kReadinessReasonNeedsOperator);
+    if (!IsNotReadyInfo(response)) {
+      return false;
+    }
+    const size_t header_end = response.find(kCrlf);
+    if (header_end == std::string_view::npos || response.substr(0, header_end) != proto::kOkInfoPrefix) {
+      return false;
+    }
+    response.remove_prefix(header_end + kCrlf.size());
+    for (size_t line_end = response.find(kCrlf); line_end != std::string_view::npos; line_end = response.find(kCrlf)) {
+      const auto line = response.substr(0, line_end);
+      if (line == kReason) {
+        return true;
+      }
+      if (line == "END") {
+        break;
+      }
+      response.remove_prefix(line_end + kCrlf.size());
+    }
+    return false;
+  }
+
   /**
    * @brief Detect commands that should not be added to readline history
    *        (no point storing 'help', 'quit', empty lines, etc.).
@@ -954,13 +996,11 @@ class MygramClient {
     if (message.find("Connection refused") != std::string::npos) {
       std::cerr << "\nPossible reasons:\n"
                 << "  1. MygramDB server is not running\n"
-                << "  2. Server is still initializing (building initial index from MySQL)\n"
-                << "  3. Wrong port (check config.yaml - default is " << kDefaultPort << ")\n"
+                << "  2. Wrong address or port (check config.yaml - default port is " << kDefaultPort << ")\n"
+                << "  3. Server has just started and is not yet listening (for example, while restoring a dump)\n"
                 << "\nTo check server status:\n"
                 << "  ps aux | grep mygramdb\n"
-                << "  lsof -i -P | grep LISTEN | grep " << kDefaultPort << "\n"
-                << "\nFor large datasets, initial index build may take 10-30 minutes.\n"
-                << "Server will start accepting connections after initialization completes.\n";
+                << "  lsof -i -P | grep LISTEN | grep " << kDefaultPort << "\n";
     } else if (message.find("Operation timed out") != std::string::npos ||
                message.find("timed out") != std::string::npos) {
       std::cerr << "\nServer is not responding. Check if the server is running and network is accessible.\n";
