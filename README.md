@@ -8,102 +8,100 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](https://github.com/libraz/mygram-db)
 [![Docs](https://img.shields.io/badge/docs-mygramdb.libraz.net-2563eb)](https://mygramdb.libraz.net)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue?logo=docker)](https://github.com/libraz/mygram-db/pkgs/container/mygram-db)
-[![MySQL](https://img.shields.io/badge/MySQL-8.4--9.7-blue?logo=mysql)](https://dev.mysql.com/)
+[![MySQL](https://img.shields.io/badge/MySQL-8.4%20%7C%209.7%20%7C%2026.x-blue?logo=mysql)](https://dev.mysql.com/)
+[![MariaDB](https://img.shields.io/badge/MariaDB-10.11%20%7C%2011.x%20%7C%2012.x-blue?logo=mariadb)](https://mariadb.org/)
 
-**MygramDB is an in-memory full-text search engine synchronized from MySQL or
-MariaDB binlogs.** Keep MySQL/MariaDB as the source of truth and send search
-traffic to MygramDB.
+**MygramDB is an in-memory full-text search engine kept in sync with MySQL or MariaDB through GTID binlog replication.** MySQL/MariaDB stays the source of truth and keeps every write; search traffic goes to MygramDB over TCP or HTTP, with no change to the application's write path.
 
-**Use it when you need to:**
+📖 **[Documentation](https://mygramdb.libraz.net)** &nbsp;·&nbsp; **[Getting started](https://mygramdb.libraz.net/docs/getting-started)** &nbsp;·&nbsp; **[Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment)**
 
-- **Search MySQL data quickly** — n-gram search, filters, facets, BM25 sorting, highlights, and fuzzy matching run from memory.
-- **Keep application writes unchanged** — GTID binlog replication follows INSERT, UPDATE, DELETE, and supported schema changes.
-- **Operate a separate search replica** — use TCP or HTTP for reads while MySQL/MariaDB continues to own writes and SQL access.
+## What it does
 
-📖 **[Documentation](https://mygramdb.libraz.net)** &nbsp;·&nbsp; **[Getting started](https://mygramdb.libraz.net/docs/getting-started)** &nbsp;·&nbsp; **[Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment)** &nbsp;·&nbsp; **[Query syntax](https://mygramdb.libraz.net/docs/query-syntax)** &nbsp;·&nbsp; **[Operations](https://mygramdb.libraz.net/docs/operations)**
+- **N-gram full-text search** — boolean and phrase queries, filters, sorting, BM25 ranking, highlighting, fuzzy matching, FACET and synonyms, all from memory. [Query syntax](https://mygramdb.libraz.net/docs/query-syntax) · [Queries](https://mygramdb.libraz.net/docs/queries)
+- **GTID binlog replication** — follows INSERT, UPDATE, DELETE and supported DDL from MySQL 8.4/9.7/26.x (tagged GTIDs included) and MariaDB 10.11+/11.x/12.x. [MySQL replication](https://mygramdb.libraz.net/docs/replication)
+- **Snapshot and resume** — `SYNC` builds the initial index from the table; `DUMP SAVE`/`DUMP LOAD` restart from a saved state and resume at the recorded GTID. [Snapshot](https://mygramdb.libraz.net/docs/snapshot)
+- **TCP and HTTP surfaces** — a text protocol with search and administrative commands, and an HTTP API for search, documents, health and metrics. [Protocol](https://mygramdb.libraz.net/docs/protocol) · [HTTP API](https://mygramdb.libraz.net/docs/http-api)
+- **Multilingual text** — ICU NFKC normalization, so CJK and other scripts index and match consistently. [How it works](https://mygramdb.libraz.net/docs/how-it-works)
+- **Client libraries** — C/C++ ships in this repository; Go, Node.js and Python live alongside it. [go-mygram-client](https://github.com/libraz/go-mygram-client) · [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) · [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client)
+- **Shared binlog libraries** — the binlog wire format is decoded by libmybinlog, which refuses malformed input instead of guessing; mysql-event-stream is a standalone CDC engine for MySQL/MariaDB with Node.js and Python bindings, built on the same decoding. [libmybinlog](https://github.com/libraz/libmybinlog) · [mysql-event-stream](https://github.com/libraz/mysql-event-stream)
 
-## What it includes
+The source server needs `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` and `binlog_checksum=CRC32`, plus `log_replica_updates` (MariaDB: `log_slave_updates`) when the source is itself a replica. MygramDB checks these at startup and refuses to start when one is missing.
 
-- GTID-based MySQL 8.4/9.7/26.x and MariaDB 10.11+/11.x/12.x replication
-- Source server settings: `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL`, `binlog_checksum=CRC32`, and `log_replica_updates` (MariaDB: `log_slave_updates`) ON when the source is itself a replica
-- TCP protocol, HTTP API, and C/C++ client libraries
-- Multi-table indexing, runtime configuration, DUMP save/load, and automatic reconnection to the configured MySQL endpoint
-- ICU normalization for CJK and other multilingual text
+## Installation
 
-See the [documentation](https://mygramdb.libraz.net) for installation,
-configuration, deployment, protocol and HTTP API references, replication
-requirements, and performance data.
+RPM (EL9/EL10) and DEB (Ubuntu 22.04/24.04) packages for x86_64 and arm64 are attached to each [GitHub release](https://github.com/libraz/mygram-db/releases/latest):
 
-MySQL connection settings are startup-only. Changing `mysql.host` or
-`mysql.port` requires a restart; automatic reconnection never switches to a
-different endpoint, and a source-server UUID change is rejected.
+```bash
+sudo rpm -i mygramdb-*.el9.x86_64.rpm      # RHEL / AlmaLinux / Rocky Linux 9
+sudo apt install ./mygramdb_*_amd64.deb    # Ubuntu
+```
+
+The container image is `ghcr.io/libraz/mygram-db` (`linux/amd64` and `linux/arm64`):
+
+```bash
+docker pull ghcr.io/libraz/mygram-db:latest
+```
+
+## Getting started
+
+Copy the example configuration, set the MySQL connection, the tables to index and `network.allow_cidrs`, then start the service and load the existing rows:
+
+```bash
+sudo cp /etc/mygramdb/config.yaml.example /etc/mygramdb/config.yaml
+sudoedit /etc/mygramdb/config.yaml
+sudo systemctl enable --now mygramdb
+mygram-cli -h 127.0.0.1 -p 11016
+```
+
+```text
+127.0.0.1:11016> SYNC articles
+OK SYNC STARTED table=mydb.articles
+127.0.0.1:11016> SEARCH articles hello world
+OK RESULTS 3 101 205 387
+```
+
+Once `SYNC STATUS` reports `COMPLETED`, binlog replication keeps the index current. The [Getting started](https://mygramdb.libraz.net/docs/getting-started) guide walks through the full configuration; for a Docker Compose setup with a bundled MySQL, see [Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment).
 
 ## Credentials from the environment
 
-Credentials can stay out of the configuration file entirely. MygramDB reads
-these variables itself and they take precedence over the corresponding
-configuration keys:
+MygramDB reads these variables itself, and they take precedence over the corresponding configuration keys:
 
 | Variable | Key it overrides |
 | --- | --- |
-| `MYGRAM_MYSQL_HOST` | `mysql.host` |
-| `MYGRAM_MYSQL_PORT` | `mysql.port` |
-| `MYGRAM_MYSQL_USER` | `mysql.user` |
-| `MYGRAM_MYSQL_PASSWORD` | `mysql.password` |
+| `MYGRAM_MYSQL_HOST` / `MYGRAM_MYSQL_PORT` | `mysql.host` / `mysql.port` |
+| `MYGRAM_MYSQL_USER` / `MYGRAM_MYSQL_PASSWORD` | `mysql.user` / `mysql.password` |
 | `MYGRAM_MYSQL_DATABASE` | `mysql.database` |
 | `MYGRAM_API_ADMIN_TOKEN` | `api.admin_token` |
 
-A variable set to the empty string counts as unset and falls through to the
-configuration file.
+A variable set to the empty string counts as unset. `API_ADMIN_TOKEN` in `.env` is a different thing: the Docker entrypoint writes it into the generated `config.yaml`, so use it with the shipped compose files and `MYGRAM_API_ADMIN_TOKEN` when running the binary yourself. `CONFIG VERIFY` checks the file on its own without these overrides, so a configuration that relies on them is reported as incomplete there even though the server starts from it.
 
-`MYGRAM_API_ADMIN_TOKEN` is read by the server. It is not the same thing as the
-`API_ADMIN_TOKEN` in `.env`, which the Docker entrypoint writes into the
-generated `config.yaml`; use `API_ADMIN_TOKEN` with the shipped compose files
-and `MYGRAM_API_ADMIN_TOKEN` when you run the binary yourself.
-
-`CONFIG VERIFY` inspects the supplied file on its own and does not apply these
-overrides, so a configuration that relies on them is reported as incomplete
-there even though the server starts from it.
+The MySQL connection is fixed at startup. Changing `mysql.host` or `mysql.port` takes a restart, automatic reconnection never moves to another endpoint, and a change of source server UUID is rejected.
 
 ## Network safety
 
-The shipped Docker environment is localhost-only by default. For a
-non-loopback TCP bind, set a high-entropy `API_ADMIN_TOKEN`; MygramDB rejects
-the configuration when it is absent. Before a TCP connection can use an
-administrative command (`SET`, `SHOW VARIABLES`, `DUMP`, `SYNC`,
-`REPLICATION`, `OPTIMIZE`, `CACHE`, `CONFIG`, or `DEBUG`), it must send
-`AUTH <token>` on that same connection. The HTTP `POST /optimize`, `GET /config`
-and `GET /replication/status` endpoints use the same token as an
-`Authorization: Bearer <token>` credential. Docker Compose deliberately refuses
-to start until the placeholder token in `.env` is replaced.
+The shipped Docker environment listens on localhost only. A non-loopback TCP bind requires a high-entropy `API_ADMIN_TOKEN`, and the configuration is rejected without one. A TCP connection must send `AUTH <token>` before any administrative command (`SET`, `SHOW VARIABLES`, `DUMP`, `SYNC`, `REPLICATION`, `OPTIMIZE`, `CACHE`, `CONFIG`, `DEBUG`); HTTP `POST /optimize`, `GET /config` and `GET /replication/status` take the same token as `Authorization: Bearer <token>`. Docker Compose refuses to start until the placeholder token in `.env` is replaced.
 
-Keep the TCP port behind a restrictive `NETWORK_ALLOW_CIDRS` list and a private
-or encrypted network. The TCP protocol itself does not encrypt the `AUTH`
-token. Configuration also rejects a universal IPv4 or IPv6 allow list with a
-public bind.
+Keep the TCP port behind a restrictive `NETWORK_ALLOW_CIDRS` list on a private or encrypted network: the protocol does not encrypt the `AUTH` token, and an allow-all IPv4 or IPv6 list combined with a public bind is rejected. Under Docker the address the server sees is the bridge gateway, not the client host, so the shipped compose files allow the bridge range and limit exposure through loopback port mappings. [Network security](https://mygramdb.libraz.net/docs/configuration#network-security)
 
-`NETWORK_ALLOW_CIDRS` is matched against the address the server sees. Under
-Docker that is the bridge gateway rather than the host address, so the shipped
-compose files allow the bridge range and rely on the loopback ports mapping to
-bound host exposure.
-
-## Development
+## Build from source
 
 ```bash
-make build
-make test
+make build        # configure and build into build/
+make test         # fast tier, excluding SLOW and LOAD tests
+make e2e-test     # end-to-end suite against MySQL in Docker
+make install      # install binaries and files
 ```
 
-The [development guide](https://mygramdb.libraz.net/docs/development) covers
-the full test matrix, E2E suites, sanitizer runs, and local fuzzing.
+Build prerequisites and CMake options are listed in the [development guide](https://mygramdb.libraz.net/docs/development).
+
+## Documentation
+
+The documentation lives at [mygramdb.libraz.net](https://mygramdb.libraz.net), in English and Japanese.
+
+- **Learn** — [Getting started](https://mygramdb.libraz.net/docs/getting-started) · [How it works](https://mygramdb.libraz.net/docs/how-it-works) · [Architecture](https://mygramdb.libraz.net/docs/architecture)
+- **Guides** — [Installation](https://mygramdb.libraz.net/docs/installation) · [Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment) · [Operations](https://mygramdb.libraz.net/docs/operations) · [Upgrading to v1.12](https://mygramdb.libraz.net/docs/upgrade-v1.12)
+- **Reference** — [Configuration](https://mygramdb.libraz.net/docs/configuration) · [Protocol](https://mygramdb.libraz.net/docs/protocol) · [HTTP API](https://mygramdb.libraz.net/docs/http-api) · [Client library](https://mygramdb.libraz.net/docs/client-library) · [Release notes](docs/releases/README.md)
 
 ## License
 
-[MIT License](LICENSE)
-
-## Related projects
-
-- [mysql-event-stream](https://github.com/libraz/mysql-event-stream) — MySQL/MariaDB CDC library extracted from MygramDB
-- [go-mygram-client](https://github.com/libraz/go-mygram-client) — Go client library
-- [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) — Node.js client library
-- [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client) — Python client library
+[MIT](LICENSE)

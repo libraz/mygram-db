@@ -8,75 +8,100 @@
 [![Platform](https://img.shields.io/badge/platform-Linux%20%7C%20macOS-lightgrey)](https://github.com/libraz/mygram-db)
 [![Docs](https://img.shields.io/badge/docs-mygramdb.libraz.net-2563eb)](https://mygramdb.libraz.net/ja/)
 [![Docker](https://img.shields.io/badge/docker-ghcr.io-blue?logo=docker)](https://github.com/libraz/mygram-db/pkgs/container/mygram-db)
-[![MySQL](https://img.shields.io/badge/MySQL-8.4--9.7-blue?logo=mysql)](https://dev.mysql.com/)
+[![MySQL](https://img.shields.io/badge/MySQL-8.4%20%7C%209.7%20%7C%2026.x-blue?logo=mysql)](https://dev.mysql.com/)
+[![MariaDB](https://img.shields.io/badge/MariaDB-10.11%20%7C%2011.x%20%7C%2012.x-blue?logo=mariadb)](https://mariadb.org/)
 
-**MygramDB は、MySQL/MariaDB の binlog から同期するインメモリ全文検索エンジンです。** MySQL/MariaDB を正本のままにして、検索トラフィックだけを MygramDB に送れます。
+**MygramDB は、GTID binlog レプリケーションで MySQL/MariaDB と同期し続けるインメモリ全文検索エンジンです。** MySQL/MariaDB を正本のまま書き込みをすべて任せ、検索トラフィックだけを TCP または HTTP で MygramDB に送ります。アプリケーションの書き込み経路は変わりません。
 
-**こんなときに使えます**
+📖 **[ドキュメント](https://mygramdb.libraz.net/ja/)** &nbsp;·&nbsp; **[はじめに](https://mygramdb.libraz.net/ja/docs/getting-started)** &nbsp;·&nbsp; **[Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment)**
 
-- **MySQL のデータを速く検索したい** — n-gram 検索、filter、facet、BM25 ソート、highlight、fuzzy search をメモリ上で実行します。
-- **書き込み経路を変えたくない** — GTID binlog replication が INSERT / UPDATE / DELETE と対応する schema change を取り込みます。
-- **検索専用レプリカを運用したい** — 読み取りは TCP または HTTP、書き込みと SQL は引き続き MySQL/MariaDB が担当します。
+## できること
 
-📖 **[ドキュメント](https://mygramdb.libraz.net/ja/)** &nbsp;·&nbsp; **[はじめに](https://mygramdb.libraz.net/ja/docs/getting-started)** &nbsp;·&nbsp; **[Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment)** &nbsp;·&nbsp; **[クエリ構文](https://mygramdb.libraz.net/ja/docs/query-syntax)** &nbsp;·&nbsp; **[運用](https://mygramdb.libraz.net/ja/docs/operations)**
+- **n-gram 全文検索** — boolean・フレーズ検索、filter、ソート、BM25 ランキング、highlight、fuzzy、FACET、同義語展開をすべてメモリ上で実行します。[クエリ構文](https://mygramdb.libraz.net/ja/docs/query-syntax) · [クエリ](https://mygramdb.libraz.net/ja/docs/queries)
+- **GTID binlog レプリケーション** — MySQL 8.4/9.7/26.x（タグ付き GTID を含む）と MariaDB 10.11+/11.x/12.x から INSERT / UPDATE / DELETE と対応する DDL を取り込みます。[MySQL レプリケーション](https://mygramdb.libraz.net/ja/docs/replication)
+- **スナップショットと再開** — `SYNC` でテーブルから初期 index を構築し、`DUMP SAVE`/`DUMP LOAD` で保存した状態から記録済みの GTID 位置へ復帰します。[スナップショット](https://mygramdb.libraz.net/ja/docs/snapshot)
+- **TCP と HTTP** — 検索と管理コマンドを扱うテキストプロトコルと、検索・ドキュメント取得・ヘルスチェック・メトリクスを扱う HTTP API を提供します。[プロトコル](https://mygramdb.libraz.net/ja/docs/protocol) · [HTTP API](https://mygramdb.libraz.net/ja/docs/http-api)
+- **多言語テキスト** — ICU の NFKC 正規化により、CJK などの文字体系も一貫して index・照合します。[仕組み](https://mygramdb.libraz.net/ja/docs/how-it-works)
+- **クライアントライブラリ** — C/C++ はこのリポジトリに同梱し、Go・Node.js・Python は別リポジトリで提供しています。[go-mygram-client](https://github.com/libraz/go-mygram-client) · [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) · [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client)
+- **binlog 関連ライブラリ** — binlog のワイヤーフォーマットは libmybinlog がデコードし、不正な入力は推測で読まずに拒否します。mysql-event-stream は同じデコード処理を土台にした MySQL/MariaDB 向けの独立した CDC エンジンで、Node.js と Python のバインディングを備えています。[libmybinlog](https://github.com/libraz/libmybinlog) · [mysql-event-stream](https://github.com/libraz/mysql-event-stream)
 
-## 含まれるもの
+ソースサーバーには `log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、`binlog_row_metadata=FULL`、`binlog_checksum=CRC32` が必要です。ソース自身がレプリカの場合は `log_replica_updates`（MariaDB は `log_slave_updates`）も ON にします。MygramDB は起動時にこれらを検査し、満たさない場合は起動しません。
 
-- GTID ベースの MySQL 8.4/9.7/26.x、MariaDB 10.11+/11.x/12.x レプリケーション
-- ソースサーバーの設定: `log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、`binlog_row_metadata=FULL`、`binlog_checksum=CRC32`。ソース自身がレプリカの場合は `log_replica_updates`（MariaDB は `log_slave_updates`）も ON
-- TCP プロトコル、HTTP API、C/C++ クライアントライブラリ
-- 複数テーブルの index、runtime configuration、DUMP save/load、設定済み MySQL 接続先への自動再接続
-- CJK を含む多言語テキストの ICU 正規化
+## インストール
 
-インストール、設定、デプロイ、プロトコルと HTTP API、レプリケーション要件、性能データは [ドキュメント](https://mygramdb.libraz.net/ja/) にあります。
+各 [GitHub リリース](https://github.com/libraz/mygram-db/releases/latest) に、x86_64 と arm64 向けの RPM（EL9/EL10）と DEB（Ubuntu 22.04/24.04）パッケージを添付しています。
 
-MySQL の接続設定は起動時のみ変更できます。`mysql.host` または `mysql.port`
-を変更するには再起動が必要です。自動再接続が別の接続先へ切り替わることはなく、
-接続元サーバーの UUID が変わった場合は拒否します。
+```bash
+sudo rpm -i mygramdb-*.el9.x86_64.rpm      # RHEL / AlmaLinux / Rocky Linux 9
+sudo apt install ./mygramdb_*_amd64.deb    # Ubuntu
+```
+
+コンテナイメージは `ghcr.io/libraz/mygram-db`（`linux/amd64`・`linux/arm64`）です。
+
+```bash
+docker pull ghcr.io/libraz/mygram-db:latest
+```
+
+## はじめに
+
+設定例をコピーして MySQL の接続先、index するテーブル、`network.allow_cidrs` を設定し、サービスを起動して既存の行を読み込みます。
+
+```bash
+sudo cp /etc/mygramdb/config.yaml.example /etc/mygramdb/config.yaml
+sudoedit /etc/mygramdb/config.yaml
+sudo systemctl enable --now mygramdb
+mygram-cli -h 127.0.0.1 -p 11016
+```
+
+```text
+127.0.0.1:11016> SYNC articles
+OK SYNC STARTED table=mydb.articles
+127.0.0.1:11016> SEARCH articles hello world
+OK RESULTS 3 101 205 387
+```
+
+`SYNC STATUS` が `COMPLETED` を返した後は、binlog レプリケーションが index を最新に保ちます。設定の詳細は [はじめに](https://mygramdb.libraz.net/ja/docs/getting-started) を、MySQL 同梱の Docker Compose 構成は [Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment) を参照してください。
 
 ## 環境変数からの資格情報
 
-資格情報は設定ファイルに書かずに済ませられます。MygramDB は次の変数を自身で読み取り、対応する設定キーより優先します。
+MygramDB は次の変数を自身で読み取り、対応する設定キーより優先します。
 
 | 変数 | 上書きするキー |
 | --- | --- |
-| `MYGRAM_MYSQL_HOST` | `mysql.host` |
-| `MYGRAM_MYSQL_PORT` | `mysql.port` |
-| `MYGRAM_MYSQL_USER` | `mysql.user` |
-| `MYGRAM_MYSQL_PASSWORD` | `mysql.password` |
+| `MYGRAM_MYSQL_HOST` / `MYGRAM_MYSQL_PORT` | `mysql.host` / `mysql.port` |
+| `MYGRAM_MYSQL_USER` / `MYGRAM_MYSQL_PASSWORD` | `mysql.user` / `mysql.password` |
 | `MYGRAM_MYSQL_DATABASE` | `mysql.database` |
 | `MYGRAM_API_ADMIN_TOKEN` | `api.admin_token` |
 
-空文字列を設定した変数は未設定として扱い、設定ファイルの値にフォールバックします。
+空文字列を設定した変数は未設定として扱います。`.env` の `API_ADMIN_TOKEN` は別物で、Docker の entrypoint が生成する `config.yaml` に書き込む値です。同梱の compose では `API_ADMIN_TOKEN` を、バイナリを直接動かす場合は `MYGRAM_API_ADMIN_TOKEN` を使ってください。`CONFIG VERIFY` はこれらの上書きを適用せずにファイル単体を検査するため、上書きに依存した構成はサーバーが起動できる場合でも不足として報告されます。
 
-`MYGRAM_API_ADMIN_TOKEN` はサーバー自身が読み取ります。`.env` の `API_ADMIN_TOKEN` とは別物で、そちらは Docker の entrypoint が生成する `config.yaml` に書き込む値です。同梱の compose を使うなら `API_ADMIN_TOKEN`、バイナリを直接動かすなら `MYGRAM_API_ADMIN_TOKEN` を使ってください。
-
-`CONFIG VERIFY` は渡されたファイル自体を検査するためこれらの上書きを適用しません。上書きに依存した構成は、サーバーが起動できる場合でも `CONFIG VERIFY` では不足として報告されます。
+MySQL の接続先は起動時に確定します。`mysql.host` や `mysql.port` の変更には再起動が必要で、自動再接続が別の接続先へ移ることはなく、ソースサーバーの UUID が変わった場合は拒否します。
 
 ## ネットワークの安全性
 
-同梱の Docker 環境は既定で localhost のみに公開します。非ループバックの TCP bind を使う場合は、高エントロピーの `API_ADMIN_TOKEN` が必須です。未設定なら MygramDB は設定を拒否します。TCP 接続では、管理コマンド（`SET`、`SHOW VARIABLES`、`DUMP`、`SYNC`、`REPLICATION`、`OPTIMIZE`、`CACHE`、`CONFIG`、`DEBUG`）の前に、同一接続で `AUTH <token>` を実行してください。HTTP の `POST /optimize`、`GET /config`、`GET /replication/status` は同じトークンを `Authorization: Bearer <token>` として受け取ります。Docker Compose も `.env` のプレースホルダーを置換するまで起動を拒否します。
+同梱の Docker 環境は既定で localhost のみで待ち受けます。非ループバックの TCP bind には高エントロピーの `API_ADMIN_TOKEN` が必須で、未設定なら設定を拒否します。TCP 接続では、管理コマンド（`SET`、`SHOW VARIABLES`、`DUMP`、`SYNC`、`REPLICATION`、`OPTIMIZE`、`CACHE`、`CONFIG`、`DEBUG`）の前に同一接続で `AUTH <token>` を送る必要があります。HTTP の `POST /optimize`、`GET /config`、`GET /replication/status` は同じトークンを `Authorization: Bearer <token>` として受け取ります。Docker Compose は `.env` のプレースホルダーを置き換えるまで起動を拒否します。
 
-TCP ポートは必ず限定した `NETWORK_ALLOW_CIDRS` と、プライベートまたは暗号化されたネットワークの内側に置いてください。TCP プロトコル自体は `AUTH` トークンを暗号化しません。IPv4/IPv6 の全許可リストと public bind の組み合わせは、設定読み込み時にも拒否します。
+TCP ポートは限定した `NETWORK_ALLOW_CIDRS` と、プライベートまたは暗号化されたネットワークの内側に置いてください。プロトコルは `AUTH` トークンを暗号化せず、IPv4/IPv6 の全許可リストと public bind の組み合わせは拒否します。Docker ではサーバーから見えるアドレスがクライアントのホストではなく bridge gateway になるため、同梱の compose は bridge のレンジを許可し、公開範囲は loopback への ports マッピングで絞っています。[ネットワークセキュリティ](https://mygramdb.libraz.net/ja/docs/configuration#ネットワークセキュリティ)
 
-`NETWORK_ALLOW_CIDRS` はサーバーが実際に見るアドレスと照合します。Docker ではそれがホストのアドレスではなく bridge gateway になるため、同梱の compose は bridge のレンジを許可し、ホストへの公開範囲は loopback への ports マッピングで絞っています。
-
-## 開発
+## ソースからビルド
 
 ```bash
-make build
-make test
+make build        # build/ に configure してビルド
+make test         # SLOW と LOAD を除く高速ティア
+make e2e-test     # Docker 上の MySQL に対する E2E スイート
+make install      # バイナリとファイルをインストール
 ```
 
-完全な test matrix、E2E、sanitizer、ローカル fuzz は [開発ガイド](https://mygramdb.libraz.net/ja/docs/development) を参照してください。
+ビルドの前提条件と CMake オプションは [開発ガイド](https://mygramdb.libraz.net/ja/docs/development) にまとめています。
+
+## ドキュメント
+
+ドキュメントは [mygramdb.libraz.net](https://mygramdb.libraz.net/ja/) に日本語と英語で公開しています。
+
+- **学ぶ** — [はじめに](https://mygramdb.libraz.net/ja/docs/getting-started) · [仕組み](https://mygramdb.libraz.net/ja/docs/how-it-works) · [アーキテクチャ](https://mygramdb.libraz.net/ja/docs/architecture)
+- **ガイド** — [インストール](https://mygramdb.libraz.net/ja/docs/installation) · [Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment) · [運用](https://mygramdb.libraz.net/ja/docs/operations) · [v1.12 へのアップグレード](https://mygramdb.libraz.net/ja/docs/upgrade-v1.12)
+- **リファレンス** — [設定](https://mygramdb.libraz.net/ja/docs/configuration) · [プロトコル](https://mygramdb.libraz.net/ja/docs/protocol) · [HTTP API](https://mygramdb.libraz.net/ja/docs/http-api) · [クライアントライブラリ](https://mygramdb.libraz.net/ja/docs/client-library) · [リリースノート](docs/releases/README.md)
 
 ## ライセンス
 
-[MIT License](LICENSE)
-
-## 関連プロジェクト
-
-- [mysql-event-stream](https://github.com/libraz/mysql-event-stream) — MygramDB から切り出した MySQL/MariaDB CDC ライブラリ
-- [go-mygram-client](https://github.com/libraz/go-mygram-client) — Go クライアントライブラリ
-- [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) — Node.js クライアントライブラリ
-- [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client) — Python クライアントライブラリ
+[MIT](LICENSE)
