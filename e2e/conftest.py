@@ -87,22 +87,99 @@ def mysql_version(mysql: MysqlClient) -> tuple[int, int]:
     return _mysql_major_minor(mysql.execute("SELECT VERSION() AS v")[0]["v"])
 
 
-def _kill_stale_process_on_port(port: int) -> None:
-    """Kill any process listening on the given port (stale from a previous run)."""
+STALE_SERVER_TERM_TIMEOUT = 10.0
+STALE_SERVER_KILL_TIMEOUT = 5.0
+
+
+def _tcp_listener_pids(port: int) -> list[int]:
+    """Return the pids holding a TCP LISTEN socket on the given port."""
     try:
         result = subprocess.run(
-            ["lsof", "-ti", f":{port}"],
+            ["lsof", "-nP", "-t", f"-iTCP:{port}", "-sTCP:LISTEN"],
             capture_output=True,
             text=True,
             timeout=5,
         )
-        if result.stdout.strip():
-            for pid_str in result.stdout.strip().split("\n"):
-                pid = int(pid_str)
-                os.kill(pid, signal.SIGKILL)
-            time.sleep(1)
-    except (subprocess.TimeoutExpired, ValueError, OSError):
-        pass
+    except FileNotFoundError:
+        pytest.fail("lsof not found; it is required to check the MygramDB ports before startup")
+    # lsof exits 1 when nothing matches.
+    if result.returncode not in (0, 1):
+        pytest.fail(
+            f"lsof failed for port {port} (exit {result.returncode}): {result.stderr.strip()}"
+        )
+    return sorted({int(line) for line in result.stdout.split()})
+
+
+def _process_executable(pid: int) -> Path | None:
+    """Return the resolved executable path of pid, or None if it has exited."""
+    proc_exe = Path(f"/proc/{pid}/exe")
+    if proc_exe.parent.is_dir():
+        try:
+            # Linux keeps the link valid after a rebuild but appends " (deleted)".
+            return Path(os.readlink(proc_exe).removesuffix(" (deleted)"))
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            # Another user's process; never the suite's own server.
+            return proc_exe
+    # macOS ps prints the full path as executed for comm.
+    result = subprocess.run(
+        ["ps", "-o", "comm=", "-p", str(pid)], capture_output=True, text=True, timeout=5
+    )
+    comm = result.stdout.strip()
+    if not comm:
+        return None
+    # A relative path was resolved against the fixture's cwd when the server was spawned.
+    return (PROJECT_ROOT / comm).resolve()
+
+
+def _process_command(pid: int) -> str:
+    """Return the full command line of pid for diagnostics."""
+    result = subprocess.run(
+        ["ps", "-o", "command=", "-p", str(pid)], capture_output=True, text=True, timeout=5
+    )
+    return result.stdout.strip() or "<exited>"
+
+
+def _wait_for_exit(pid: int, timeout: float) -> bool:
+    """Poll until pid no longer exists; return False on timeout."""
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        time.sleep(0.2)
+    return False
+
+
+def _terminate_stale_mygramdb_on_port(port: int, env_var: str, config_key: str) -> None:
+    """Stop a MygramDB server left listening on port by a previous run.
+
+    Only the suite's own binary may be signalled: anything else listening on the port
+    (another project's container, the Docker engine) belongs to someone else, so the
+    fixture fails instead.
+    """
+    binary = MYGRAMDB_BINARY.resolve()
+    for pid in _tcp_listener_pids(port):
+        exe = _process_executable(pid)
+        if exe is None:
+            continue
+        if exe != binary:
+            pytest.fail(
+                f"Port {port} is held by pid {pid} ({_process_command(pid)}), "
+                f"which is not {binary}. Free the port, or change it by setting {env_var} "
+                f"and {config_key} in {MYGRAMDB_CONFIG} to the same free port."
+            )
+        try:
+            os.kill(pid, signal.SIGTERM)
+            if _wait_for_exit(pid, STALE_SERVER_TERM_TIMEOUT):
+                continue
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            continue
+        if not _wait_for_exit(pid, STALE_SERVER_KILL_TIMEOUT):
+            pytest.fail(f"Stale MygramDB pid {pid} on port {port} survived SIGKILL")
 
 
 @pytest.fixture(scope="session")
@@ -116,9 +193,8 @@ def mygramdb_process() -> Generator[subprocess.Popen, None, None]:
     if not MYGRAMDB_CONFIG.exists():
         pytest.fail(f"MygramDB config not found at {MYGRAMDB_CONFIG}")
 
-    # Kill stale processes from a previous run that may still hold our ports
-    _kill_stale_process_on_port(MYGRAMDB_TCP_PORT)
-    _kill_stale_process_on_port(MYGRAMDB_HTTP_PORT)
+    _terminate_stale_mygramdb_on_port(MYGRAMDB_TCP_PORT, "MYGRAMDB_TCP_PORT", "api.tcp.port")
+    _terminate_stale_mygramdb_on_port(MYGRAMDB_HTTP_PORT, "MYGRAMDB_HTTP_PORT", "api.http.port")
 
     MYGRAMDB_DUMP_DIR.mkdir(parents=True, exist_ok=True)
 
