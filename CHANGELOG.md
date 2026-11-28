@@ -10,6 +10,48 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.13.0] - 2026-11-29
+
+The server opens its listeners before the initial load and loads tables in the
+background, reporting why it is not ready in the meantime. Configuration
+errors exit with status 78. Under the early-stage SemVer policy these behaviour
+changes ship in a minor release; the release notes list the actions required
+before upgrading.
+
+### Added
+
+- **Listen-first startup** — the TCP and HTTP listeners open before the initial load, and each uninitialized table is loaded in the background, one at a time, with its own consistent snapshot. Source failures `2000`, `2002` and `2004` are retried with backoff from 5 to 300 seconds; the fifth such failure after the snapshot query was sent, or a permanent one, ends automatic loading of that table, logs `startup_load_abandoned`, and leaves the process running for an operator `SYNC`.
+- **Readiness reasons** — TCP `INFO` adds `readiness_reason` when not ready, and `/health/ready` and `/health/detail` report the same text: `Initial load is in progress`, `Initial load failed and will be retried`, `Initial load failed and needs operator action`, or `Initial data has not been loaded`.
+- **`mygramdb --check-source`** — validates the configuration, then runs the startup source and table checks against the live source and exits with the status startup would use.
+- **`mygram-cli --wait-ready` follows the initial load** — it waits through `not_ready` `INFO` replies and stops at once with status 1 when the reason is `Initial load failed and needs operator action`. The hints after a refused connection were rewritten for listen-first startup.
+
+### Changed
+
+- **Reads of a table without initial data return `6029`** — `SEARCH`, `COUNT`, `GET`, `FACET` and the HTTP routes answer `Table '<database>.<table>' has no initial data yet` (HTTP 503) instead of reading an empty index. A deployment that never runs `SYNC`, `DUMP LOAD`, a startup dump restore or `auto_initial_snapshot` keeps answering `6029`.
+- **A source failure during the initial load no longer ends the process** — startup used to exit; the server now stays up, not ready, and retries or waits for an operator. Gate traffic on `/health/ready` or `INFO` readiness, not on the open port or the container health check.
+- **Configuration errors exit 78** — argument, configuration, table-initialization and diagnosed source requirement failures, refusal to run as root, and source authentication failure exit 78 (`EX_CONFIG`); other failures exit 1.
+- **Read checks run in one order on TCP and HTTP** — dump load `6028`, table resolution `4007`, synchronizing `6029`, no initial data `6029`. `GET` and `FACET` with a bare name under a multi-database configuration now answer `4007` while the table is synchronizing, and `SEARCH` and `COUNT` answer `6028` during a dump load even for an unknown table.
+- **Required-filter values are validated at configuration load** — on MySQL-enabled builds, a `value` that does not convert to the filter's `type` is rejected with `1004` at load, by `mygramdb -t` and by `CONFIG VERIFY`, instead of failing the initial load later.
+- **Initial load and `SYNC` failures keep the classified source error code** instead of `5009`, with the load stage added to the message.
+- **Source sessions lift the statement time limit** — `max_execution_time` (MySQL) or `max_statement_time` (MariaDB) is set to 0 for the session, so a server-wide limit no longer cuts off the snapshot. An enforced limit is reported as `2001` with a hint to exempt the account.
+- **Filter type mismatches list every mismatched column** of the table with the accepted type, naming the table as `<database>.<table>`, and the unsupported-type and missing-type messages list all nineteen filter types.
+
+### Fixed
+
+- **Packaged systemd units do not restart after a configuration error** — the deb, rpm and `support/systemd/` units carry `RestartPreventExitStatus=78`, and the Docker entrypoint exits with the configuration test's status instead of a fixed 1.
+
+### Documentation
+
+- `spec/config-keys.md` states that `auto_initial_snapshot: true` requires `start_from: snapshot` only with replication enabled, as the server already applied it.
+- The v1.8.1 migration guide states the filter type compatibility check that release introduced.
+
+### Build
+
+- Docker server and dev images on Ubuntu 26.04; the `mygramdb` user keeps UID/GID 1000.
+- lz4 v1.11.1, CRoaring v5.5.5, cpp-httplib v0.67.0.
+
+**Detailed Release Notes**: [docs/releases/v1.13.0.md](docs/releases/v1.13.0.md)
+
 ## [1.12.0] - 2026-11-04
 
 Binlog decoding moves to libmybinlog, which lets a source using tagged GTIDs
@@ -1076,7 +1118,8 @@ Initial release with core search engine functionality and MySQL replication supp
 
 ---
 
-[Unreleased]: https://github.com/libraz/mygram-db/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/libraz/mygram-db/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/libraz/mygram-db/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/libraz/mygram-db/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/libraz/mygram-db/compare/v1.11.0...v1.11.1
 [1.11.0]: https://github.com/libraz/mygram-db/compare/v1.10.2...v1.11.0
