@@ -84,6 +84,28 @@ NETWORK_ALLOW_CIDRS=127.0.0.1/32 \
 sh "$entrypoint" mygramdb
 test "$(cat "$existing_config")" = '# operator-owned sentinel'
 
+fake_binary=$test_dir/config-test-failure
+cat > "$fake_binary" <<'EOF'
+#!/bin/sh
+if [ "$1" = "-t" ]; then
+  exit 78
+fi
+exit 99
+EOF
+chmod +x "$fake_binary"
+
+status=0
+CONFIG_FILE=$existing_config \
+MYGRAMDB_BINARY=$fake_binary \
+DUMP_DIR=$test_dir/dumps \
+REPLICATION_STATE_FILE=$test_dir/replication.state \
+NETWORK_ALLOW_CIDRS=127.0.0.1/32 \
+sh "$entrypoint" mygramdb > "$test_dir/config-test-failure.log" 2>&1 || status=$?
+if [ "$status" -ne 78 ]; then
+  echo "config-test exit status 78: got $status; see $test_dir/config-test-failure.log" >&2
+  exit 1
+fi
+
 grep -q 'DUMP_INTERVAL_SEC' "$4"
 if grep -q 'SNAPSHOT_INTERVAL_SEC' "$4"; then
   echo "legacy SNAPSHOT_INTERVAL_SEC remains in Docker compose" >&2

@@ -88,6 +88,7 @@ User=mygramdb
 Group=mygramdb
 ExecStart=%{_bindir}/mygramdb -c %{_sysconfdir}/mygramdb/config.yaml
 Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=5s
 StandardOutput=journal
 StandardError=journal

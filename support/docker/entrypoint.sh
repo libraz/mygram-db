@@ -352,10 +352,11 @@ case "$1" in
     mygramdb|/usr/local/bin/mygramdb|"")
         # Start mygramdb with generated config
         echo "Validating configuration..."
-        if ! "$MYGRAMDB_BINARY" -t "$CONFIG_FILE"; then
+        "$MYGRAMDB_BINARY" -t "$CONFIG_FILE" || {
+            config_test_status=$?
             echo "ERROR: Configuration validation failed!"
-            exit 1
-        fi
+            exit "$config_test_status"
+        }
         exec "$MYGRAMDB_BINARY" -c "$CONFIG_FILE"
         ;;
     *)

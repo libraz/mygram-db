@@ -274,6 +274,32 @@ fi
 # Test: systemd service file
 if run_test "test -f /usr/lib/systemd/system/mygramdb.service || test -f /lib/systemd/system/mygramdb.service" > /dev/null 2>&1; then
     pass "Systemd service file installed"
+
+    UNIT_PATH_SETUP='unit_file=/usr/lib/systemd/system/mygramdb.service
+        if [ ! -f "$unit_file" ]; then
+            unit_file=/lib/systemd/system/mygramdb.service
+        fi'
+    if run_test "$UNIT_PATH_SETUP
+        grep -Fxq 'RestartPreventExitStatus=78' \"\$unit_file\"" > /dev/null 2>&1; then
+        pass "Systemd service prevents restart on exit status 78"
+    else
+        fail "Systemd service is missing RestartPreventExitStatus=78"
+    fi
+
+    if VERIFY_OUTPUT=$(run_test "$UNIT_PATH_SETUP
+        if command -v systemd-analyze >/dev/null 2>&1; then
+            systemd-analyze verify \"\$unit_file\"
+        else
+            echo 'systemd-analyze unavailable'
+        fi"); then
+        if [ "$VERIFY_OUTPUT" = "systemd-analyze unavailable" ]; then
+            skip "systemd-analyze verify (tool unavailable)"
+        else
+            pass "systemd-analyze verify"
+        fi
+    else
+        fail "systemd-analyze verify failed: $VERIFY_OUTPUT"
+    fi
 else
     fail "Systemd service file not found"
 fi

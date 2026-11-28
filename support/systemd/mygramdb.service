@@ -23,6 +23,7 @@ ExecStart=/usr/local/bin/mygramdb -c ${CONFIG_FILE}
 
 # Restart policy
 Restart=on-failure
+RestartPreventExitStatus=78
 RestartSec=5s
 
 # Resource limits
