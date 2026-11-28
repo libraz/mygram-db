@@ -29,7 +29,7 @@ docker-compose -f support/testing/docker-compose.rpm-test.yml logs -f
 ### Test Basic Functionality
 
 ```bash
-# Trigger initial sync
+# Re-run the table load by hand (the initial load already runs at startup)
 docker-compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
   mygram-cli -p 11016 SYNC articles
 

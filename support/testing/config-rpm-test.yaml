@@ -32,6 +32,7 @@ replication:
   enable: true
   server_id: 12345
   start_from: "snapshot"
+  auto_initial_snapshot: true
   queue_size: 10000
   reconnect_backoff_min_ms: 500
   reconnect_backoff_max_ms: 10000
