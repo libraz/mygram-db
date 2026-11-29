@@ -122,14 +122,14 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_server.cpp` (106 sites total) |
+| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_server.cpp` (104 sites total) |
 | 3001 | `kQueryInvalidToken` | Invalid token | `TCP+`, `HTTP` | `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` (4 sites total) |
 | 3002 | `kQueryUnexpectedToken` | Unexpected token | `unreferenced` | — |
 | 3003 | `kQueryMissingOperand` | Missing operand | `unreferenced` | — |
 | 3004 | `kQueryInvalidOperator` | Invalid operator | `unreferenced` | — |
 | 3005 | `kQueryTooLong` | Query too long | `TCP+`, `HTTP` — the only construction site is in `QueryParser`; both surfaces reach it by configuring that parser with `api.max_query_length` and forwarding its error (`src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`) | `src/query/query_parser.cpp` |
-| 3006 | `kQueryInvalidFilter` | Invalid filter | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` (12 sites total) |
-| 3007 | `kQueryInvalidSort` | Invalid sort | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp`, `src/query/result_sorter.cpp` (13 sites total) |
+| 3006 | `kQueryInvalidFilter` | Invalid filter | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` (15 sites total) |
+| 3007 | `kQueryInvalidSort` | Invalid sort | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_server.cpp`, `src/query/result_sorter.cpp` (14 sites total) |
 | 3008 | `kQueryInvalidLimit` | Invalid limit | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` (12 sites total) |
 | 3009 | `kQueryInvalidOffset` | Invalid offset | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` (7 sites total) |
 | 3010 | `kQueryExpressionParseError` | Expression parse error | `TCP+`, `HTTP` | `src/server/search_pipeline.cpp` |

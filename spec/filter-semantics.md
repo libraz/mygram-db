@@ -18,8 +18,8 @@ configuration file, and nothing else. Neither one constrains the other.
 | Surface | `FILTER` clause on TCP, the `filters` object on HTTP | `tables[].required_filters` in the configuration file |
 | Question answered | Which of the already-indexed documents does this query return? | Which rows are in the index at all? |
 | Evaluated | Per request, in memory | Twice: once as SQL in the initial-load `SELECT`, once in C++ per binlog row event |
-| Value comparison sites | `ApplyFilters`, `ApplyFiltersWithBitmap` (`src/server/search_pipeline.cpp`) | Both sites render one `RequiredFilterPredicate` (`src/mysql/required_filter_predicate.h`): `BuildInitialLoadSelectQuery` calls `SqlPredicate` (`src/loader/initial_loader.cpp`), `BinlogFilterEvaluator::CompareFilterValue` calls `Matches` (`src/mysql/binlog_filter_evaluator.cpp`) |
-| Operator set | `=` `!=` `>` `>=` `<` `<=` (`src/query/query_parser.h`) | `=` `!=` `<` `>` `<=` `>=` `IS NULL` `IS NOT NULL` (`src/config/config-schema.json`) |
+| Value comparison sites | `ApplyFilters`, `ApplyFiltersWithBitmap`, `FilterBitmapCandidates` (`src/server/search_pipeline.cpp`), `FilterIndex` (`src/storage/filter_index.cpp`) | Both sites render one `RequiredFilterPredicate` (`src/mysql/required_filter_predicate.h`): `BuildInitialLoadSelectQuery` calls `SqlPredicate` (`src/loader/initial_loader.cpp`), `BinlogFilterEvaluator::CompareFilterValue` calls `Matches` (`src/mysql/binlog_filter_evaluator.cpp`) |
+| Operator set | `=` `!=` `>` `>=` `<` `<=` `IS NULL` `IS NOT NULL` (`src/query/query_parser.h`) | `=` `!=` `<` `>` `<=` `>=` `IS NULL` `IS NOT NULL` (`src/config/config-schema.json`) |
 | Type declaration | Not declared per filter; the comparison is dispatched on the type the value was stored as | Declared per filter as `type` (`src/config/config-schema.json`) |
 
 A document excluded by `required_filters` is not in the index, so no query filter can
@@ -38,24 +38,23 @@ and in the evaluator (`src/mysql/binlog_filter_evaluator.cpp`).
 
 ### 2.1 The two paths and how one is chosen
 
-Every call site routes through `ApplyFiltersWithBitmap`
-(`src/server/search_pipeline.cpp`). That function selects between two evaluation
-strategies:
+Every call site routes through `ApplyFiltersWithBitmap` or, for a query without search text,
+`FilterBitmapCandidates` (`src/server/search_pipeline.cpp`). Both choose between two
+evaluation strategies that decide every row by the same rule:
 
-| Path | Runs when | Mechanism |
-|---|---|---|
-| **Bitmap** | Every filter in the request uses `=` or `!=` | Serializes the filter value under each type interpretation, ORs the matching per-value Roaring bitmaps, then intersects (`=`) or subtracts (`!=`) that bitmap from the candidate set (`src/server/search_pipeline.cpp`) |
-| **Fallback** | Any filter in the request uses `>`, `>=`, `<` or `<=` | Fetches each stored value and compares it with the filter value, dispatching on the stored value's type (`src/server/search_pipeline.cpp`) |
+| Path | Mechanism |
+|---|---|
+| **Bitmap** | Each condition selects a bitmap from the filter index, which is then intersected with the candidate set (`=`, `>`, `>=`, `<`, `<=`, `IS NOT NULL`) or subtracted from it (`!=`, `IS NULL`). `=`/`!=` OR the per-value bitmaps of every type interpretation of the value; the ordering operators OR the bitmaps of the stored values satisfying the operator, solved per stored type (`FilterIndex::OrRangeBitmapInto`, `src/storage/filter_index.cpp`); the presence operators use the column's presence bitmap (`FilterIndex::OrPresentBitmapInto`) |
+| **Per document** | Fetches each candidate's stored values and compares them with the filter value, dispatching on the stored type (`ApplyFilters`, `src/server/search_pipeline.cpp`). Ordering operators go through `FilterValueMatchesRange` (`src/storage/filter_index.cpp`), the rule the bitmap path's range solver applies |
 
-Selection is made by `AllFiltersHaveBitmapSupport`, which returns false as soon as any
-filter carries an operator other than `EQ` or `NE`
-(`src/server/search_pipeline.cpp`). The choice is per request, not per filter: one
-ordering operator anywhere in the `FILTER` clause moves **every** filter in that request
-onto the fallback path.
+`ApplyFiltersWithBitmap` takes the bitmap path unless the request carries an ordering operator
+and the candidate set holds fewer than `kRangeBitmapMinCandidates` (4096) documents
+(`src/server/search_pipeline.h`); one ordering operator anywhere moves every condition of that
+request onto the per-document path. `FilterBitmapCandidates` always tries the bitmap path
+first. Either function falls back to the per-document path when a bitmap cannot be allocated,
+which changes no row.
 
-Two further conditions fall back — a null filter index
-(`src/server/search_pipeline.cpp`) and a bitmap allocation failure. The first is not
-reachable: `DocumentStore`
+A null filter index also selects the per-document path, but is not reachable: `DocumentStore`
 constructs a `FilterIndex` eagerly (`src/storage/document_store.cpp`) and replaces it
 rather than clearing it (`src/storage/document_store_persistence.cpp`), so `GetFilterIndex()`
 (`src/storage/document_store_retrieval.cpp`) never returns null.
@@ -82,25 +81,26 @@ interpretation.
 **A value no interpretation of the stored type admits matches nothing under `=` and keeps
 every candidate under `!=`, on both paths.** The ordering operators match nothing. This is the
 rule for `FILTER flag = yes`, `FILTER flag != maybe`, `FILTER n != abc` and a negative value
-against an unsigned column, whether or not another condition in the request moved it onto the
-fallback path.
+against an unsigned column, on either path.
 
 ### 2.3 Comparison rule per stored type
 
 The stored value's type is fixed by the column's configured `type` at ingest
 (`src/mysql/rows_parser_filter.cpp`); the query does not declare one. Both paths
-therefore behave as a dispatch on the stored type. Every citation in this table is
+therefore behave as a dispatch on the stored type. The bitmap column describes `=`/`!=`; the
+ordering operators follow `FilterValueMatchesRange` (`src/storage/filter_index.cpp`) on both
+paths, and the presence operators are described in 2.5. Every citation in this table is
 `src/server/search_pipeline.cpp` unless the cell names another file.
 
-| Stored type | Configured `type` that produces it | Operators | Fallback rule | Bitmap rule (`=`/`!=` only) | Agree? |
+| Stored type | Configured `type` that produces it | Operators | Per-document rule | Bitmap rule (`=`/`!=`) | Agree? |
 |---|---|---|---|---|---|
-| `std::string` | `string`, `varchar`, `text` | all six | Byte-exact lexicographic compare of the stored bytes against the raw filter value; no collation, no case folding (`src/server/search_pipeline.cpp`, `src/utils/comparison_utils.h`) | Key is `\x0B` + the raw bytes; equality is byte-exact (`src/storage/filter_index.cpp`, `src/server/search_pipeline.cpp`) | Yes |
+| `std::string` | `string`, `varchar`, `text` | all six | Byte-exact compare of the stored bytes against the raw filter value, ordered by unsigned byte; no collation, no case folding (`src/utils/comparison_utils.h`, `src/storage/filter_index.cpp`) | Key is `\x0B` + the raw bytes; equality is byte-exact (`src/storage/filter_index.cpp`, `src/server/search_pipeline.cpp`) | Yes |
 | `bool` | `boolean` | all six (`<`/`>` order `false` before `true`) | Compares the stored bool against the bool interpretation; with none, the rule in 2.2 | A bool key is emitted only for a value with a bool interpretation (`1`, `true`, `0`, `false`, any case) | Yes |
-| `double` | `double` | all six | `=`/`!=` compare the 64-bit object representation; `<` `>` `<=` `>=` compare numerically; requires the `double` interpretation | Key is `\x0C` + the little-endian object representation; equality is bit-exact (`src/storage/filter_index.cpp`) | Yes — by construction, see 2.4 |
+| `double` | `double` | all six | `=`/`!=` compare the 64-bit object representation; `<` `>` `<=` `>=` compare numerically, and a NaN on either side never matches; requires the `double` interpretation | Key is `\x0C` + the little-endian object representation; equality is bit-exact (`src/storage/filter_index.cpp`) | Yes — by construction, see 2.4 |
 | `TimeValue` | `time` | all six | Compares `seconds` against the `int64_t` interpretation; requires it, so `01:00:00` never matches | A `TimeValue` key is emitted only when the value parses as `int64_t` | Yes |
 | `int8_t`, `int16_t`, `int32_t`, `int64_t` | `tinyint`, `smallint`, `int`/`mediumint`, `bigint`, and also `datetime`, `date`, `timestamp` (stored as an epoch-second `int64_t`) | all six | Widens the stored value to `int64_t` and compares against the `int64_t` interpretation; requires it | Keys for `int64_t` and every narrower signed width the value fits are all ORed in | Yes |
 | `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `tinyint_unsigned`, `smallint_unsigned`, `int_unsigned`/`mediumint_unsigned`, `bigint_unsigned` | all six | Widens the stored value to `uint64_t` and compares against the `uint64_t` interpretation; requires it, so a negative filter value never matches under `=` or an ordering operator | Keys for `uint64_t` and every narrower unsigned width the value fits are all ORed in | Yes |
-| `std::monostate` (SQL NULL) | any | all six | Matches `!=` and nothing else | NULLs are never inserted into the index (`src/storage/filter_index.cpp`), so `=` cannot select them and `!=` cannot subtract them | Yes |
+| `std::monostate` (SQL NULL) | any | all eight | Matches `!=` and `IS NULL`, nothing else | NULLs are never inserted into the index (`src/storage/filter_index.cpp`), so `=` cannot select them and `!=` cannot subtract them | Yes |
 
 Consequences worth stating explicitly, because they follow from the table rather than from
 any per-type special case:
@@ -113,16 +113,13 @@ any per-type special case:
 - **`time` query filters take seconds only**, for the same reason
   (`src/server/search_pipeline.cpp`) — again the opposite of `required_filters`,
   which additionally accepts `HH:MM:SS` (`src/mysql/required_filter_predicate.cpp`).
-- **A filter naming an unindexed column returns no rows for `=` and all rows for `!=`.**
-  On the fallback path the value reads back as absent and is treated as NULL
-  (`src/server/search_pipeline.cpp`); on the bitmap path the column lookup fails
-  and the union bitmap stays empty (`src/storage/filter_index.cpp`).
-- **`kFilterValueEpsilon` decides nothing anywhere.** It is passed at
-  `src/server/search_pipeline.cpp`, but that call is reached only for the four
-  ordering operators, and `CompareDoubleValues` ignores its epsilon argument for those
-  (`src/utils/comparison_utils.h`). `required_filters` does not use it either
-  (section 3.2), so `kFilterValueEpsilon` (`src/utils/constants.h`) is passed but never
-  consulted.
+- **A filter naming an unindexed column returns no rows for `=`, the ordering operators and
+  `IS NOT NULL`, and all rows for `!=` and `IS NULL`.** On the per-document path the value
+  reads back as absent and is treated as NULL (`src/server/search_pipeline.cpp`); on the
+  bitmap path the column lookup fails and the selected bitmap stays empty (`src/storage/filter_index.cpp`).
+- **No query filter comparison uses a tolerance.** `=`/`!=` on a `double` compare object
+  representations (2.4); the ordering operators compare exactly in the stored type's class
+  (`FilterValueMatchesRange`, `src/storage/filter_index.cpp`).
 
 ### 2.4 DOUBLE equality
 
@@ -136,11 +133,11 @@ followed by the little-endian byte image of the `double`
 (`src/storage/filter_index.cpp`), so it can only ever select values whose 64 bits are
 identical to the filter value's 64 bits.
 
-**Fallback path.** `DoubleValuesIdentical` `memcpy`s both operands into `uint64_t` and
+**Per-document path.** `DoubleValuesIdentical` `memcpy`s both operands into `uint64_t` and
 compares the integers (`src/server/search_pipeline.cpp`). It is used for `EQ` and,
 negated, for `NE` (`src/server/search_pipeline.cpp`). The ordering operators do
 not go through it and compare numerically
-(`src/server/search_pipeline.cpp`, `src/utils/comparison_utils.h`).
+(`src/storage/filter_index.cpp`).
 
 The two paths therefore agree, and both differ from IEEE 754 `==` in two places:
 
@@ -159,6 +156,24 @@ matches nothing and `FILTER x != nan` is one that matches every non-NULL row.
 Ordinary decimal values are affected by the exactness rule whenever the decimal is not
 representable: a column storing the result of `0.1 + 0.2` is not matched by the filter value
 `0.3`, on either path.
+
+### 2.5 Presence conditions
+
+`IS NULL` matches a document with no stored value for the column; `IS NOT NULL` matches one
+with a stored value. The bitmap path subtracts or intersects the column's presence bitmap
+(`FilterIndex::OrPresentBitmapInto`, `src/storage/filter_index.cpp`); the per-document path
+tests whether the fetched value is absent or `std::monostate`
+(`src/server/search_pipeline.cpp`). Both decide the same rows.
+
+A document has no stored value when the MySQL value is NULL and when the value could not be
+converted to the configured type at ingest, because that value is omitted from the filter
+map (3.4). The second case differs from MySQL and from `required_filters`, which judge such a
+value `IS NOT NULL` (3.4): a zero `DATE` row admitted by `required_filters` with `IS NOT NULL`
+on that column matches `FILTER col IS NULL`. The `!=` operator already treats those rows as
+NULL (2.3), so the query-time rule is one rule for every operator.
+
+A column that is not a configured filter column has no stored value in any document:
+`IS NULL` matches every candidate and `IS NOT NULL` none.
 
 ---
 
@@ -327,6 +342,12 @@ not a list of intentions.
 `` CAST(`c` AS BINARY) `` wraps the column in a function, which prevents MySQL from using an
 index on that column (`src/mysql/required_filter_predicate.cpp`). The wrap exists to make the
 SQL agree with the evaluator, and it costs the index. See section 5.
+
+### 4.2 A value that fails conversion is NULL to query filters only
+
+A non-NULL value that could not be converted at ingest is judged `IS NOT NULL` by
+`required_filters` and by MySQL, and `IS NULL` by query filters, because no value is stored
+for it. See sections 2.5 and 3.4.
 
 ---
 

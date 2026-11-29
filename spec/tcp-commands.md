@@ -245,8 +245,8 @@ with `(extras ignored)` here. The two disagree by construction; neither is stale
 | Command | Min/max args | Mutates state | Auth-gated | Rate-limited | Handler |
 |---|---|---|---|---|---|
 | `AUTH <secret>` | 1 / 1 | connection auth flag | n/a | yes | dispatcher inline (`src/server/request_dispatcher.cpp`) |
-| `SEARCH <table> <text> [clauses]` | 2 / unbounded | no | no | yes | `src/server/handlers/search_handler.cpp` |
-| `COUNT <table> <text> [clauses]` | 2 / unbounded | no | no | yes | `src/server/handlers/search_handler.cpp` |
+| `SEARCH <table> [text] [clauses]` | 1 / unbounded | no | no | yes | `src/server/handlers/search_handler.cpp` |
+| `COUNT <table> [text] [clauses]` | 1 / unbounded | no | no | yes | `src/server/handlers/search_handler.cpp` |
 | `GET <table> <primary_key>` | 2 / 2 | no | no | yes | `src/server/handlers/document_handler.cpp` |
 | `FACET <table> <column> [text] [clauses]` | 2 / unbounded | no | no | yes | `src/server/handlers/facet_handler.cpp` |
 | `INFO` | 0 / 0 (extras ignored) | yes — refreshes peak-memory statistics | no | yes | `src/server/handlers/admin_handler.cpp` |
@@ -297,7 +297,8 @@ parse, those lines never appear (`src/server/response_formatter.cpp`).
 | `QueryASTParser::kMaxTermCount` | 64 | TERM nodes inside a boolean search expression | `src/query/query_ast.h` |
 
 Query-length validation runs for `SEARCH`, `COUNT` and `FACET` only
-(`src/query/query_parser_commands.cpp`).
+(`src/query/query_parser_commands.cpp`). An omitted search expression contributes 0 to the
+sum, and an `IS NULL` / `IS NOT NULL` condition contributes its column name only.
 
 ---
 
@@ -306,16 +307,16 @@ Query-length validation runs for `SEARCH`, `COUNT` and `FACET` only
 ### 8.1 `SEARCH`
 
 ```
-SEARCH <table> <search_text> [AND <term>]... [NOT <term>]...
+SEARCH <table> [<search_text>] [AND <term>]... [NOT <term>]...
        [FILTER <col> <op> <value>]... [SORT [BY] <col>|ASC|DESC [ASC|DESC]]
        [LIMIT <n>|<offset>,<count>] [OFFSET <n>]
        [HIGHLIGHT [TAG <open> <close>] [SNIPPET_LEN <n>] [MAX_FRAGMENTS <n>]]
        [FUZZY [1|2]]
 ```
 
-- Minimum 3 tokens (`SEARCH` + table + text). Fewer →
-  `ERROR 3000 SEARCH requires at least table and search text`
+- Minimum 2 tokens (`SEARCH` + table). Fewer → `ERROR 3000 SEARCH requires a table name`
   (`src/query/query_parser_commands.cpp`).
+- **Search text is optional.** See "Queries without search text" below.
 - **Clause order is not enforced.** After search text, the parser loops over remaining tokens
   and dispatches on whichever clause keyword appears
   (`src/query/query_parser_commands.cpp`). An unrecognized token in that position →
@@ -348,6 +349,37 @@ A malformed boolean expression →
 `ERROR 3010 Invalid boolean search expression: <detail>` (`src/server/search_pipeline.cpp`).
 Invalid UTF-8 in any search term → `ERROR 3001 Invalid UTF-8 in query text`
 (`src/server/search_pipeline.cpp`).
+
+**Queries without search text.** When no search-text token precedes the first clause keyword
+(the table name ends the line, or a clause follows it directly), the search expression is
+omitted (`src/query/query_parser_commands.cpp`). The same rule applies to `COUNT` (§8.2) and
+`FACET` (§8.4).
+
+- The query covers every indexed row, narrowed by the `FILTER` conditions, with rows matching
+  any `NOT` term removed (`src/server/search_pipeline.cpp`).
+- `AND` terms without search text act as the search terms: `SEARCH t AND x` searches for `x`.
+- A leading `NOT` still opens a boolean expression: `SEARCH t NOT x` has the search text
+  `NOT x`. `SEARCH t FILTER a = 1 NOT x` has no search text. Both return the same rows; only
+  the query-cache behaviour below differs.
+- An empty quoted token is not an omitted expression: `SEARCH t ""` is still
+  `ERROR 3000 SEARCH requires non-empty search text`. `*` is a literal search term.
+- Unquoted whitespace only separates tokens (§2.1), so trailing whitespace after the table
+  name is no search text. A quoted token made of whitespace is search text.
+- Clauses that need search text are rejected after the clause loop and before the term caps,
+  the filter cap, the `LIMIT` bound and the length check, in this order
+  (`QueryParser::ValidateTextlessClauses`, `src/query/query_parser_commands.cpp`):
+  1. `HIGHLIGHT` → `ERROR 3000 HIGHLIGHT requires search text`
+  2. `FUZZY` → `ERROR 3000 FUZZY requires search text`
+  3. `SORT _score` → `ERROR 3007 SORT _score requires search text`. This parse-time check
+     precedes the BM25 and stored-text checks in the handler-level table below.
+- The query cache is neither consulted nor filled; the answer always comes from the current
+  index (`src/server/search_pipeline.cpp`). In debug mode the cache section reads
+  `cache: disabled` followed by `cache_key: <key>`, the same shape as any query with the
+  cache disabled.
+- In the debug stage counts, `candidates` and `after_intersection` are both the number of
+  live documents.
+- Search text contributes nothing to `api.max_query_length`; filter columns and values,
+  `NOT` terms and the sort column count as usual (§7).
 
 **Success response — without HIGHLIGHT** (`src/server/response_formatter.cpp`):
 
@@ -393,7 +425,8 @@ cache: hit|miss|disabled\r\n
 ```
 
 `cache_key` is emitted by both `SEARCH` and `COUNT` whenever a canonical query key exists,
-whatever the `cache:` status (including `disabled`).
+whatever the `cache:` status (including `disabled`). A query without search text always reports
+`cache: disabled`.
 
 The bracketed pipeline-stage counts and extended cache fields are emitted for the
 non-highlight form only; the highlight form emits `highlight: on` and the headline cache line
@@ -418,8 +451,15 @@ cache hit (`src/server/response_formatter.cpp`, `src/server/handlers/search_hand
 
 The common read checks for `SEARCH`, `COUNT`, `GET`, and `FACET` run in this order (`CommandHandler::CheckTableAvailable`, `src/server/handlers/command_handler.cpp`). A dump load returns 6028 first. Table resolution comes next: an unknown table or a bare name under a multi-database configuration returns 4007, even when that table is also synchronizing or has no initial data. A synchronization gate returns 6029 after that. A configured table without initial data returns 6029 last. The initial-data check applies in automatic and manual modes. Both 6029 messages use the catalog-resolved table name. The HTTP routes apply the same order. With replication enabled, an active `SYNC` gates reads of all configured tables. With replication disabled, it gates only the table it rebuilds.
 
+**Primary-key order.** The default order and `SORT <primary key>` (or `SORT ASC|DESC`) are
+served by `ResultSorter::PrimaryKeyOrderPage` (`src/query/result_sorter.cpp`), which sorts
+only the matches whose primary key is out of document-id order and merges them with the
+rest. The page is the one the general sorter would return. When a primary key cannot be
+read (a concurrent delete), the request falls back to the general sorter
+(`SortAndPaginateResults`, `src/server/search_pipeline.cpp`).
+
 **The sort-column check is result-set dependent.** `SortAndPaginateResults`
-(`src/server/search_pipeline.cpp`) routes every non-`_score` `SEARCH` through
+(`src/server/search_pipeline.cpp`) routes every `SEARCH` sorted by another column through
 `ResultSorter::SortAndPaginate` (`src/query/result_sorter.cpp`), which returns an empty page
 before validating the column when the result set is empty. The same misspelled sort column
 therefore answers `OK RESULTS 0` on a query that matches nothing and `ERROR 3007` on a query
@@ -429,11 +469,13 @@ raised at parse time and carry different messages.
 ### 8.2 `COUNT`
 
 ```
-COUNT <table> <search_text> [AND <term>]... [NOT <term>]... [FILTER <col> <op> <value>]...
+COUNT <table> [<search_text>] [AND <term>]... [NOT <term>]... [FILTER <col> <op> <value>]...
 ```
 
-- Minimum 3 tokens; fewer → `ERROR 3000 COUNT requires at least table and search text`
+- Minimum 2 tokens (`COUNT` + table). Fewer → `ERROR 3000 COUNT requires a table name`
   (`src/query/query_parser_commands.cpp`).
+- Search text is optional. Without it COUNT counts the rows described under "Queries without
+  search text" in §8.1, with the same `""` and whitespace rules.
 - Only `AND`, `NOT` and `FILTER` are accepted. Anything else →
   `ERROR 3000 COUNT only supports AND, NOT and FILTER clauses`
   (`src/query/query_parser_commands.cpp`). `SORT` gets a dedicated message
@@ -441,7 +483,8 @@ COUNT <table> <search_text> [AND <term>]... [NOT <term>]... [FILTER <col> <op> <
   `src/query/query_parser_commands.cpp`) and `ORDER` gets
   `ERROR 3000 ORDER BY is not supported. Use SORT instead (note: COUNT does not support sorting).`
 - Search-text extraction, boolean-expression detection and the term/filter caps are identical
-  to `SEARCH`.
+  to `SEARCH`. `COUNT` accepts none of the clauses refused without search text, so a
+  text-less `COUNT` meets only the clause errors above.
 - The loading, table-resolution, synchronization and initial-data checks of §8.1 apply (`src/server/handlers/search_handler.cpp`).
 
 **Success response** (`src/server/response_formatter.cpp`):
@@ -490,7 +533,8 @@ FACET <table> <column> [search_text] [AND <term>]... [NOT <term>]...
 - The column must satisfy `IsSafeColumnName`; otherwise `ERROR 3000 Invalid facet column`
   (`src/query/query_parser_commands.cpp`).
 - **Search text is optional** (`require_search_text = false`,
-  `src/query/query_parser_commands.cpp`).
+  `src/query/query_parser_commands.cpp`). Without it the facet counts the rows described under
+  "Queries without search text" in §8.1.
 - Accepted clauses are `AND`, `NOT`, `FILTER`, `LIMIT`, `OFFSET` only. Anything else →
   `ERROR 3000 FACET: Unknown clause: <token>` (`src/query/query_parser_commands.cpp`).
   `SORT`, `HIGHLIGHT` and `FUZZY` are therefore rejected on FACET.
@@ -568,11 +612,35 @@ symbols are tried in the order above and the first one found anywhere in the tok
 `ERROR 3006 Invalid filter column` by `IsSafeColumnName`
 (`src/query/query_parser.cpp`).
 
+**Presence conditions.** Two more forms take no value:
+
+```
+FILTER <column> IS NULL
+FILTER <column> IS NOT NULL
+```
+
+- `IS`, `NOT` and `NULL` are separate, unquoted tokens, matched case-insensitively. There is
+  no compound form. The token after `NULL` is parsed as the next clause.
+- The three-token gate above still applies first, so `FILTER c IS` at the end of the line is
+  `ERROR 3006 FILTER requires column, operator, and value`.
+- `IS` followed by anything else (`IS FOO`, `IS NOT` at the end of the line, `IS NOT FOO`,
+  `IS "NULL"`) is `ERROR 3006 Invalid filter operator: IS`. `ISNULL` is
+  `ERROR 3006 Invalid filter operator: ISNULL`. A single quoted `"IS NULL"` token in the
+  operator position is `ERROR 3006 Invalid filter operator: IS NULL`.
+- `c=NULL` stays an equality with the string `NULL`.
+- `IS NULL` matches rows with no stored value for the column; `IS NOT NULL` matches the rest.
+  A value that could not be converted at ingest is not stored, so its row is `IS NULL`. This
+  differs from MySQL and from `required_filters`; see `spec/filter-semantics.md` §2.5.
+- On a column that is not a configured filter column, `IS NULL` matches every row and
+  `IS NOT NULL` matches none.
+- Each presence condition counts toward the 64-condition cap (§7).
+
 Every citation in the table below is `src/query/query_parser_clauses.cpp`.
 
 | Condition | Response |
 |---|---|
 | Fewer than three tokens available and no compound form matched | `ERROR 3006 FILTER requires column, operator, and value` |
+| `IS` not followed by `NULL` or `NOT NULL` | `ERROR 3006 Invalid filter operator: IS` |
 | Operator token unrecognized | `ERROR 3006 Invalid filter operator: <token>` |
 | Value begins with `=`, `<`, `>` or `!` | `ERROR 3006 FILTER value must not start with an operator character` |
 | Column fails `IsSafeColumnName` | `ERROR 3006 Invalid filter column` |
@@ -1224,7 +1292,7 @@ ERROR <numeric-code> <message>
 | 3001 | `kQueryInvalidToken` | invalid UTF-8 in search text |
 | 3005 | `kQueryTooLong` | `api.max_query_length` exceeded |
 | 3006 | `kQueryInvalidFilter` | FILTER column/operator/value rejections |
-| 3007 | `kQueryInvalidSort` | SORT rejections; `SORT _score` with BM25 disabled |
+| 3007 | `kQueryInvalidSort` | SORT rejections; `SORT _score` without search text or with BM25 disabled |
 | 3008 | `kQueryInvalidLimit` | LIMIT rejections |
 | 3009 | `kQueryInvalidOffset` | OFFSET rejections |
 | 3010 | `kQueryExpressionParseError` | malformed boolean search expression |

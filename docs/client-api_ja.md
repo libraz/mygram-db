@@ -9,7 +9,8 @@ CクライアントとC++クライアントは同じwire protocolを使用しま
 | ハイライト付きグループ化・boolean式 | `SearchRawWithHighlights` | `mygramclient_search_raw_with_highlights` |
 | web式のlossless変換 | `ConvertSearchExpression` | `mygramclient_convert_search_expression` |
 | 式解析の失敗診断 | typed `Error` | `mygramclient_parse_search_expression_ex` / `mygramclient_convert_search_expression_ex` |
-| 型付きliteral/boolean mode、比較filter、fuzzy、highlight | `Search(..., SearchOptions)` | `mygramclient_search_with_options` |
+| 型付きliteral/boolean/match-all mode、比較filterとIS NULL filter、fuzzy、highlight | `Search(..., SearchOptions)` | `mygramclient_search_with_options` |
+| query modeとfilterを指定する型付きCOUNT | `Count(..., CountOptions)` | `mygramclient_count_with_options` |
 | facetのpaginationとdistinct値総数 | `Facet(..., offset)` / `FacetResponse::total_count` | `mygramclient_facet_paged` / `MygramFacetResult_C::total_count` |
 | TCP host、port、要求timeout、受信buffer | `ClientConfig` | `MygramClientConfig_C` または `MygramClientConfigV2_C` |
 | Unix domain socket | `ClientConfig::unix_socket_path` | `MygramClientConfigV2_C::unix_socket_path` |
@@ -20,6 +21,12 @@ CクライアントとC++クライアントは同じwire protocolを使用しま
 | 応答frameの最大size | `ClientConfig::max_response_bytes` | `MygramClientConfigV2_C::max_response_bytes` |
 
 利用者が入力した通常の文字列には `Search` を使用してください。`AND`、`FILTER`、`LIMIT` などの単独予約語は自動的に引用されます。`alpha AND (xqz OR jkv)` のような意図的な式を型付きfilter、sort、fuzzy、highlightと組み合わせる場合は、`SearchOptions::query_mode` に `QueryMode::kBoolean` を設定します。`SearchRaw` は式だけを渡す簡潔なAPIとして残ります。
+
+`QueryMode::kMatchAll`（Cでは `MYGRAM_QUERY_MATCH_ALL`）は検索式を送りません。対象は索引されたすべての行で、filterで絞り込み、`NOT` 語に一致する行を除きます。`and_terms` は検索語として働きます。`query` は空にしてください（Cでは `NULL` または `""`）。highlight、fuzzy、`_score` によるsortは検索語を必要とするため、これらを指定したmatch-all検索は送信前に `kClientInvalidArgument` で失敗します。literal modeとboolean modeでは、空または空白だけの `query` も同じく送信前に失敗します。`Search`、`Count`、`SearchWithHighlights` でも同じです。行を一覧するにはmatch-all modeを使用してください。
+
+`FilterOp::kIsNull` / `kIsNotNull`（Cでは `MYGRAM_FILTER_IS_NULL` / `MYGRAM_FILTER_IS_NOT_NULL`）は `FILTER <col> IS NULL` / `IS NOT NULL` を送り、`value` は空にします（Cでは `NULL` または `""`）。`IS NULL` はその列に値を格納していない行に一致します。取り込み時に型変換できなかった値の行も含みます。
+
+`CountOptions` はCOUNTの節（`query_mode`、`and_terms`、`not_terms`、型付き `filters`）を持ちます。default constructorはexplicitなので、`Count(table, query, {})` は従来どおりterm vectorを取るoverloadに解決されます。Cでは `MygramCountOptions_C` と `mygramclient_count_with_options` を使用します。構造体をゼロ初期化し、`struct_size` を設定してください。
 
 ## 各surfaceの検索semantics
 
@@ -42,7 +49,7 @@ C options APIでは `MygramSearchOptions_C` をゼロ初期化し、`struct_size
 `MYGRAM_QUERY_LITERAL` はliteral検索を維持し、boolean式には
 `MYGRAM_QUERY_BOOLEAN` を指定します。ゼロ既定の `sort_desc` は他の検索entry pointと同じく
 主キー降順で、負の値を指定すると昇順になります。比較filterは `=`、`!=`、`>`、`>=`、
-`<`、`<=`、fuzzy distanceは1または2を指定できます。
+`<`、`<=`、`IS NULL`、`IS NOT NULL` を、fuzzy distanceは1または2を指定できます。
 
 facet navigationでは、C++ callerは `Facet` の最後の引数に `offset` を渡します。
 C callerは `mygramclient_facet_paged`、AND/NOT/FILTER clauseも必要な場合は

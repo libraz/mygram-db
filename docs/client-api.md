@@ -9,7 +9,8 @@ The C and C++ clients use the same wire protocol. The table below is the public 
 | Grouped/boolean expression with highlights | `SearchRawWithHighlights` | `mygramclient_search_raw_with_highlights` |
 | Lossless web-expression conversion | `ConvertSearchExpression` | `mygramclient_convert_search_expression` |
 | Expression failure diagnostics | typed `Error` | `mygramclient_parse_search_expression_ex` / `mygramclient_convert_search_expression_ex` |
-| Typed literal/boolean mode, comparison filters, fuzzy, highlight | `Search(..., SearchOptions)` | `mygramclient_search_with_options` |
+| Typed literal/boolean/match-all mode, comparison and IS NULL filters, fuzzy, highlight | `Search(..., SearchOptions)` | `mygramclient_search_with_options` |
+| Typed COUNT with query mode and filters | `Count(..., CountOptions)` | `mygramclient_count_with_options` |
 | Paginated facets and total distinct value count | `Facet(..., offset)` / `FacetResponse::total_count` | `mygramclient_facet_paged` / `MygramFacetResult_C::total_count` |
 | TCP host, port, request timeout, receive buffer | `ClientConfig` | `MygramClientConfig_C` or `MygramClientConfigV2_C` |
 | Unix domain socket | `ClientConfig::unix_socket_path` | `MygramClientConfigV2_C::unix_socket_path` |
@@ -20,6 +21,12 @@ The C and C++ clients use the same wire protocol. The table below is the public 
 | Maximum response frame size | `ClientConfig::max_response_bytes` | `MygramClientConfigV2_C::max_response_bytes` |
 
 Use `Search` for literal user text. It quotes standalone reserved words such as `AND`, `FILTER`, and `LIMIT`. Set `SearchOptions::query_mode` to `QueryMode::kBoolean` when an intentional expression such as `alpha AND (xqz OR jkv)` must be combined with typed filters, sorting, fuzzy search, or highlights. `SearchRaw` remains the compact expression-only API.
+
+`QueryMode::kMatchAll` (C: `MYGRAM_QUERY_MATCH_ALL`) sends no search expression. The query covers every indexed row narrowed by the filters, with rows matching a `NOT` term removed, and `and_terms` act as the search terms. It requires an empty `query` (C: `NULL` or `""`). Highlight, fuzzy and a `_score` sort need search text, so match-all searches carrying them fail with `kClientInvalidArgument` before anything is sent. In literal and boolean modes an empty or whitespace-only `query` fails the same way, as it does through `Search`, `Count` and `SearchWithHighlights`; list rows with match-all mode instead.
+
+`FilterOp::kIsNull` / `kIsNotNull` (C: `MYGRAM_FILTER_IS_NULL` / `MYGRAM_FILTER_IS_NOT_NULL`) send `FILTER <col> IS NULL` / `IS NOT NULL` and take an empty `value` (C: `NULL` or `""`). `IS NULL` matches rows storing no value for the column, including values that could not be converted at ingest.
+
+`CountOptions` carries the COUNT clauses: `query_mode`, `and_terms`, `not_terms` and typed `filters`. Its default constructor is explicit, so `Count(table, query, {})` still selects the term-vector overload. The C counterpart is `MygramCountOptions_C` with `mygramclient_count_with_options`; zero-initialize it and set `struct_size`.
 
 ## Search semantics across surfaces
 
@@ -48,7 +55,7 @@ For the C options API, zero-initialize `MygramSearchOptions_C`, set
 for a boolean expression. The zero default `sort_desc` sorts primary keys
 descending like every other search entry point; a negative value sorts
 ascending. Comparison filters support `=`, `!=`, `>`, `>=`,
-`<`, and `<=`; fuzzy distance is 1 or 2.
+`<`, and `<=`, plus `IS NULL` and `IS NOT NULL`; fuzzy distance is 1 or 2.
 
 For facet navigation, C++ callers pass `offset` as the final `Facet` argument.
 C callers use `mygramclient_facet_paged`, or

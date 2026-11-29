@@ -54,7 +54,7 @@ Full-text search. Request body must be a JSON object; `Content-Type` must be `ap
 
 | Field | Type | Required | Default | Validation |
 |---|---|---|---|---|
-| `q` | string | yes | — | Presence; type; no `\r`, `\n`, `\0`; non-empty. Length is checked once, on the assembled expression (see *Query construction*) |
+| `q` | string | no | — | Absent: the query has no search text (see *Query construction*). Present: must be a string with no `\r`, `\n` or `\0`, holding at least one character that is not Unicode whitespace (`utils::IsUnicodeWhitespace`). Length is checked once, on the assembled expression |
 | `mode` | string | no | `"literal"` | Must be `"literal"` or `"boolean"` |
 | `limit` | integer | no | `api.default_limit` | Must be an integer; `1 <= limit <= 1000` (`config::defaults::kMaxLimit`, `src/config/config.h`) |
 | `offset` | integer | no | `0` | Must be an integer; `0 <= offset <= 4294967295` |
@@ -70,7 +70,8 @@ Unknown fields are ignored on this route (there is no allowlist check; contrast 
 **`filters`** accepts two shapes per column (`src/server/http_server.cpp`):
 
 - `{"col": <scalar>}` — operator defaults to `EQ` (`src/server/http_server.cpp`).
-- `{"col": {"op": "<OP>", "value": <scalar>}}` — `op` defaults to `"EQ"` when absent (`src/server/http_server.cpp`); parsed by `QueryParser::ParseFilterOp` (`src/query/query_parser_clauses.cpp`).
+- `{"col": {"op": "<OP>", "value": <scalar>}}` — `op` defaults to `"EQ"` when absent (`src/server/http_server.cpp`); parsed by `QueryParser::ParseFilterOp` (`src/query/query_parser_clauses.cpp`). An operator other than `IS NULL` / `IS NOT NULL` without `value` is `Missing filter value for column: <col>` (3006).
+- `{"col": {"op": "IS NULL"}}` / `{"col": {"op": "IS NOT NULL"}}` — presence conditions, with the TCP meaning (`spec/tcp-commands.md` §9.2). `op` is matched case-insensitively with exactly one ASCII space between words and none around them, so `"IS  NULL"`, `" IS NULL"` and `"ISNULL"` are `Invalid filter operator: <op>` (3006). Any `value` key, including `null`, is `Filter operator IS NULL does not take a value for column: <col>` (3006; `IS NOT NULL` in the message for that operator).
 
 Caps applied to `filters`:
 
@@ -107,8 +108,9 @@ Every citation in this table is `src/server/http_server.cpp`. The defaults are t
 
 - `mode: "literal"` (default): the request is turned into the text command `SEARCH "<resolved_table>" "<escaped q>"` and run through `QueryParser::Parse`. Both the table key and `q` are produced by `QueryParser::QuoteSearchLiteral`, the escaper the parser itself uses to re-emit a quoted token (`src/query/query_parser_commands.cpp`), so no character in either splits into extra tokens (`src/server/http_server.cpp`). A parser error is returned as 400 with the parser's own error code.
 - `mode: "boolean"`: the command is `SEARCH "<resolved_table>" <q>` with `q` unquoted, run through `QueryParser::Parse` like the TCP command. A `q` that carries a clause a body field already owns (`FILTER`, `SORT`, `LIMIT`, `OFFSET`, `HIGHLIGHT`, `FUZZY`) is rejected with 400 `kQuerySyntaxError` (`src/server/http_server.cpp`).
+- `q` absent: the command is `SEARCH "<resolved_table>"` with no search text, whatever `mode` says (`mode` is still validated). The rows covered, the cache bypass and the clauses refused without search text are those of the TCP command (`spec/tcp-commands.md` §8.1, *Queries without search text*).
 
-After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, highlight and fuzzy, then validates the assembled query against `api.max_query_length` via `QueryParser::ValidateQueryLength` (`src/server/http_server.cpp`, `src/query/query_parser.cpp`). This is the only length check on the route, and it counts code points, not bytes (`src/query/query_parser.cpp`).
+After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, highlight and fuzzy, refuses `highlight`, `fuzzy` and `sort.column: "_score"` on a query without search text (`QueryParser::ValidateTextlessClauses`, shared with TCP, in that order), then validates the assembled query against `api.max_query_length` via `QueryParser::ValidateQueryLength` (`src/server/http_server.cpp`, `src/query/query_parser.cpp`). This is the only length check on the route, and it counts code points, not bytes (`src/query/query_parser.cpp`).
 
 ### Success response
 
@@ -140,9 +142,11 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | Status | Condition | `error_code` | Citation |
 |---|---|---|---|
 | 400 | Invalid JSON body, or nesting deeper than 32 levels | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
-| 400 | Missing / non-string `q`, bad `mode` | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
+| 400 | Non-string `q`, bad `mode` | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
 | 400 | `q` contains `\r`/`\n`/`\0` | `kQueryInvalidToken` (3001) | `src/server/http_server.cpp` |
-| 400 | `q` empty | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
+| 400 | `q` present but empty or only whitespace — `Field 'q' must be non-empty` | `kQuerySyntaxError` (3000) | `HttpServer::ValidateHttpQueryText`, `src/server/http_server.cpp` |
+| 400 | `highlight` / `fuzzy` without `q` — `HIGHLIGHT requires search text` / `FUZZY requires search text` | `kQuerySyntaxError` (3000), matching TCP | `QueryParser::ValidateTextlessClauses`, `src/query/query_parser_commands.cpp` |
+| 400 | `sort.column: "_score"` without `q` — `SORT _score requires search text`, checked before BM25 | `kQueryInvalidSort` (3007), matching TCP | `QueryParser::ValidateTextlessClauses`, `src/query/query_parser_commands.cpp` |
 | 400 | Assembled query exceeds `api.max_query_length` characters | `kQueryTooLong` (3005) | `src/query/query_parser.cpp` |
 | 400 | `limit` is not an integer or is below 1 | `kQueryInvalidLimit` (3008) | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
 | 400 | `limit` exceeds 1000 | `kQuerySyntaxError` (3000), matching TCP | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
@@ -176,7 +180,7 @@ Error bodies always have exactly two fields (`src/server/http_server.cpp`):
 
 ## POST /tables/{identity}/count
 
-Same preamble, table resolution, `q`, `mode` and `filters` handling as `/search` (`src/server/http_server.cpp` calls `PrepareHttpSearchQuery` with `apply_pagination=false`).
+Same preamble, table resolution, `q`, `mode` and `filters` handling as `/search` (`src/server/http_server.cpp` calls `PrepareHttpSearchQuery` with `apply_pagination=false`). Without `q` the count covers every indexed row narrowed by `filters`, like TCP `COUNT <table>`.
 
 Additional validation: the fields `limit`, `offset`, `sort`, `highlight` and `fuzzy` are **rejected**, each with `kQuerySyntaxError` and status 400 (`src/server/http_server.cpp`). Because `apply_pagination` is false, no default limit is applied and `sort`/`highlight`/`fuzzy` parsing is skipped (`src/server/http_server.cpp`).
 
@@ -201,7 +205,7 @@ Facet value counts. Preamble identical to `/search` (`src/server/http_server.cpp
 | Field | Type | Required | Default | Validation |
 |---|---|---|---|---|
 | `column` | string | yes | — | Presence; type; `IsSafeColumnName` |
-| `q` | string | no | — | Must be a string; empty allowed; same control-character and length rules as `/search` |
+| `q` | string | no | — | Same rules as `/search`: absent lists facet values over every indexed row; present must be a string without control characters and not empty or only whitespace (400, 3000 `Field 'q' must be non-empty`) |
 | `mode` | string | no | `"literal"` | Must be a string, and exactly `"literal"` or `"boolean"` (`ParseHttpQueryMode`) |
 | `limit` | integer | no | `api.default_limit` | Same rules as `/search` (`src/server/http_server.cpp` passes `apply_pagination=true`) |
 | `offset` | integer | no | `0` | Same rules as `/search` |
@@ -761,6 +765,18 @@ Which operations are administrative does not differ between the surfaces: a rout
 |---|---|---|---|
 | 19 | Highlight tag over 256 bytes | `kQuerySyntaxError`, message names `HIGHLIGHT TAG open/close tag` (`src/query/query_parser_clauses.cpp`) | `kQuerySyntaxError`, message names `Field 'highlight.open_tag'`. At the default `api.max_query_length` of 128 characters a 256-byte tag makes the assembled TCP command 268 characters, so that surface answers `kQueryTooLong` (`src/query/query_parser.cpp`) before the tag cap is reached; only the rejection can be compared |
 | 21 | Control characters in search text | No explicit `\r`/`\n`/`\0` rejection in the parser; framing removes the line terminator | `q` containing `\r`, `\n` or `\0` is 400 `kQueryInvalidToken` |
+| 48 | Search text made only of whitespace | A quoted whitespace token (`SEARCH t " "`) is search text and takes the search-text path; unquoted whitespace only separates tokens (`src/query/query_parser.cpp`) | A `q` made only of Unicode whitespace is 400 `kQuerySyntaxError` in both modes, on `/search`, `/count` and `/facet` |
+
+### Validation order
+
+Both surfaces raise the same codes for the same faults. When a request carries more than one fault, the first one reported can differ:
+
+| # | Aspect | TCP behaviour | HTTP behaviour |
+|---|---|---|---|
+| 49 | Order of clause checks | Clauses are checked in the order they appear in the command, then the clauses refused without search text, then the term caps, the filter count, the `LIMIT` upper bound and the length (`src/query/query_parser_commands.cpp`) | Body fields are checked in a fixed order — `limit`, `offset`, `filters`, `sort`, `highlight`, `fuzzy` — then the clauses refused without search text, then the length (`HttpServer::ApplyHttpQueryOptions`) |
+| 50 | `LIMIT` upper bound and filter count | Checked after the clauses refused without search text | Checked while `limit` and `filters` are parsed, so before them |
+| 51 | Filter count against individual conditions | Each `FILTER` is validated as it is parsed; the count is checked after the clause loop (`src/query/query_parser_clauses.cpp`) | The count is checked before any condition is validated (`ParseFiltersFromJson`) |
+| 52 | `LIMIT 0` message | `LIMIT must be positive` (`src/query/query_parser_clauses.cpp`) | `Invalid limit: must be between 1 and 1000`; both are `kQueryInvalidLimit` (3008) |
 
 ### Error mapping
 
