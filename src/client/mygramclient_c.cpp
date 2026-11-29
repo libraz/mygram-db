@@ -289,6 +289,69 @@ static bool ToFilterConditions(const MygramFilter_C* filters, size_t count, std:
   return true;
 }
 
+static_assert(static_cast<int>(MYGRAM_FILTER_EQ) == static_cast<int>(FilterOp::kEqual));
+static_assert(static_cast<int>(MYGRAM_FILTER_NE) == static_cast<int>(FilterOp::kNotEqual));
+static_assert(static_cast<int>(MYGRAM_FILTER_GT) == static_cast<int>(FilterOp::kGreaterThan));
+static_assert(static_cast<int>(MYGRAM_FILTER_GTE) == static_cast<int>(FilterOp::kGreaterThanOrEqual));
+static_assert(static_cast<int>(MYGRAM_FILTER_LT) == static_cast<int>(FilterOp::kLessThan));
+static_assert(static_cast<int>(MYGRAM_FILTER_LTE) == static_cast<int>(FilterOp::kLessThanOrEqual));
+static_assert(static_cast<int>(MYGRAM_FILTER_IS_NULL) == static_cast<int>(FilterOp::kIsNull));
+static_assert(static_cast<int>(MYGRAM_FILTER_IS_NOT_NULL) == static_cast<int>(FilterOp::kIsNotNull));
+static_assert(static_cast<int>(MYGRAM_QUERY_LITERAL) == static_cast<int>(QueryMode::kLiteral));
+static_assert(static_cast<int>(MYGRAM_QUERY_BOOLEAN) == static_cast<int>(QueryMode::kBoolean));
+static_assert(static_cast<int>(MYGRAM_QUERY_MATCH_ALL) == static_cast<int>(QueryMode::kMatchAll));
+
+/// Resolve the query mode and text; @p mode is null when the caller's struct predates the field.
+/// @return 0 with @p mode_out and @p query_out set, or -1 with the error recorded
+static int ResolveQuery(MygramClient_C* client, const char* query, const MygramQueryMode_C* mode, QueryMode* mode_out,
+                        const char** query_out) {
+  if (mode != nullptr && !ToQueryMode(*mode, mode_out)) {
+    return invalid_argument(client, "Invalid argument: query_mode must be literal, boolean or match-all");
+  }
+  if (query == nullptr && *mode_out != QueryMode::kMatchAll) {
+    return invalid_argument(client, "Invalid argument: query must not be NULL unless query_mode is match-all");
+  }
+  *query_out = query != nullptr ? query : "";
+  return 0;
+}
+
+/// The term and filter arrays of a versioned options struct; fields the struct predates are empty.
+struct OptionArrays {
+  const char* const* and_terms = nullptr;
+  size_t and_count = 0;
+  const char* const* not_terms = nullptr;
+  size_t not_count = 0;
+  const MygramFilter_C* filters = nullptr;
+  size_t filter_count = 0;
+};
+
+/// Read and validate the optional arrays of @p options (MygramSearchOptions_C or MygramCountOptions_C).
+/// @return 0 with @p out set, or -1 with the error recorded
+template <typename Options>
+static int ResolveOptionArrays(MygramClient_C* client, const Options& options, OptionArrays* out) {
+  const auto field_available = [&options](size_t offset, size_t size) {
+    return V2FieldAvailable(options.struct_size, offset, size);
+  };
+  const bool has_and = field_available(offsetof(Options, and_count), sizeof(options.and_count));
+  const bool has_not = field_available(offsetof(Options, not_count), sizeof(options.not_count));
+  const bool has_filters = field_available(offsetof(Options, filter_count), sizeof(options.filter_count));
+  if ((has_and && options.and_count > 0 && options.and_terms == nullptr) ||
+      (has_not && options.not_count > 0 && options.not_terms == nullptr) ||
+      (has_filters && options.filter_count > 0 && options.filters == nullptr)) {
+    return invalid_argument(client, "Invalid argument: option array is NULL while its count is non-zero");
+  }
+  out->and_terms = has_and ? options.and_terms : nullptr;
+  out->and_count = out->and_terms != nullptr ? options.and_count : 0;
+  out->not_terms = has_not ? options.not_terms : nullptr;
+  out->not_count = out->not_terms != nullptr ? options.not_count : 0;
+  out->filters = has_filters ? options.filters : nullptr;
+  out->filter_count = out->filters != nullptr ? options.filter_count : 0;
+  if (CArrayContainsNull(out->and_terms, out->and_count) || CArrayContainsNull(out->not_terms, out->not_count)) {
+    return invalid_argument(client, "Invalid argument: option term arrays must not contain NULL");
+  }
+  return 0;
+}
+
 static void record_c_api_exception(MygramClient_C* client, const char* message) noexcept {
   if (client == nullptr) {
     return;
@@ -677,39 +740,19 @@ int mygramclient_search_with_options(MygramClient_C* client, const char* table, 
     return invalid_argument(client, "Invalid argument: search options struct_size is too small");
   }
 
+  OptionArrays arrays;
+  if (ResolveOptionArrays(client, *options, &arrays) != 0) {
+    return -1;
+  }
   const auto field_available = [options](size_t offset, size_t size) {
     return V2FieldAvailable(options->struct_size, offset, size);
   };
-  const auto and_terms = field_available(offsetof(MygramSearchOptions_C, and_count), sizeof(options->and_count))
-                             ? options->and_terms
-                             : nullptr;
-  const size_t and_count = and_terms != nullptr ? options->and_count : 0;
-  const auto not_terms = field_available(offsetof(MygramSearchOptions_C, not_count), sizeof(options->not_count))
-                             ? options->not_terms
-                             : nullptr;
-  const size_t not_count = not_terms != nullptr ? options->not_count : 0;
-  const auto filters = field_available(offsetof(MygramSearchOptions_C, filter_count), sizeof(options->filter_count))
-                           ? options->filters
-                           : nullptr;
-  const size_t filter_count = filters != nullptr ? options->filter_count : 0;
-
-  if ((field_available(offsetof(MygramSearchOptions_C, and_count), sizeof(options->and_count)) &&
-       options->and_count > 0 && options->and_terms == nullptr) ||
-      (field_available(offsetof(MygramSearchOptions_C, not_count), sizeof(options->not_count)) &&
-       options->not_count > 0 && options->not_terms == nullptr) ||
-      (field_available(offsetof(MygramSearchOptions_C, filter_count), sizeof(options->filter_count)) &&
-       options->filter_count > 0 && options->filters == nullptr)) {
-    return invalid_argument(client, "Invalid argument: option array is NULL while its count is non-zero");
-  }
-  if (CArrayContainsNull(and_terms, and_count) || CArrayContainsNull(not_terms, not_count)) {
-    return invalid_argument(client, "Invalid argument: option term arrays must not contain NULL");
-  }
 
   SearchOptions cpp_options;
   cpp_options.limit = options->limit;
   cpp_options.offset = options->offset;
-  cpp_options.and_terms = CArrayToVector(and_terms, and_count);
-  cpp_options.not_terms = CArrayToVector(not_terms, not_count);
+  cpp_options.and_terms = CArrayToVector(arrays.and_terms, arrays.and_count);
+  cpp_options.not_terms = CArrayToVector(arrays.not_terms, arrays.not_count);
   if (field_available(offsetof(MygramSearchOptions_C, sort_column), sizeof(options->sort_column)) &&
       options->sort_column != nullptr) {
     cpp_options.sort_column = options->sort_column;
@@ -742,18 +785,17 @@ int mygramclient_search_with_options(MygramClient_C* client, const char* table, 
     }
     cpp_options.highlight = std::move(highlight);
   }
-  if (field_available(offsetof(MygramSearchOptions_C, query_mode), sizeof(options->query_mode)) &&
-      !ToQueryMode(options->query_mode, &cpp_options.query_mode)) {
-    return invalid_argument(client, "Invalid argument: query_mode must be literal, boolean or match-all");
+  const char* query_text = nullptr;
+  const bool has_mode = field_available(offsetof(MygramSearchOptions_C, query_mode), sizeof(options->query_mode));
+  if (ResolveQuery(client, query, has_mode ? &options->query_mode : nullptr, &cpp_options.query_mode, &query_text) !=
+      0) {
+    return -1;
   }
-  if (query == nullptr && cpp_options.query_mode != QueryMode::kMatchAll) {
-    return invalid_argument(client, "Invalid argument: query must not be NULL unless query_mode is match-all");
-  }
-  if (!ToFilterConditions(filters, filter_count, &cpp_options.filters)) {
+  if (!ToFilterConditions(arrays.filters, arrays.filter_count, &cpp_options.filters)) {
     return invalid_argument(client, "Invalid argument: malformed typed filter");
   }
 
-  auto response = client->client->Search(table, query != nullptr ? query : "", cpp_options);
+  auto response = client->client->Search(table, query_text, cpp_options);
   if (!response) {
     set_last_error(client, response.error());
     return -1;
@@ -921,40 +963,21 @@ int mygramclient_count_with_options(MygramClient_C* client, const char* table, c
   }
 
   CountOptions cpp_options;
-  if (!ToQueryMode(options->query_mode, &cpp_options.query_mode)) {
-    return invalid_argument(client, "Invalid argument: query_mode must be literal, boolean or match-all");
+  const char* query_text = nullptr;
+  if (ResolveQuery(client, query, &options->query_mode, &cpp_options.query_mode, &query_text) != 0) {
+    return -1;
   }
-  if (query == nullptr && cpp_options.query_mode != QueryMode::kMatchAll) {
-    return invalid_argument(client, "Invalid argument: query must not be NULL unless query_mode is match-all");
+  OptionArrays arrays;
+  if (ResolveOptionArrays(client, *options, &arrays) != 0) {
+    return -1;
   }
-
-  const auto field_available = [options](size_t offset, size_t size) {
-    return V2FieldAvailable(options->struct_size, offset, size);
-  };
-  const bool has_and = field_available(offsetof(MygramCountOptions_C, and_count), sizeof(options->and_count));
-  const bool has_not = field_available(offsetof(MygramCountOptions_C, not_count), sizeof(options->not_count));
-  const bool has_filters = field_available(offsetof(MygramCountOptions_C, filter_count), sizeof(options->filter_count));
-  if ((has_and && options->and_count > 0 && options->and_terms == nullptr) ||
-      (has_not && options->not_count > 0 && options->not_terms == nullptr) ||
-      (has_filters && options->filter_count > 0 && options->filters == nullptr)) {
-    return invalid_argument(client, "Invalid argument: option array is NULL while its count is non-zero");
-  }
-  const auto and_terms = has_and ? options->and_terms : nullptr;
-  const size_t and_count = and_terms != nullptr ? options->and_count : 0;
-  const auto not_terms = has_not ? options->not_terms : nullptr;
-  const size_t not_count = not_terms != nullptr ? options->not_count : 0;
-  const auto filters = has_filters ? options->filters : nullptr;
-  const size_t filter_count = filters != nullptr ? options->filter_count : 0;
-  if (CArrayContainsNull(and_terms, and_count) || CArrayContainsNull(not_terms, not_count)) {
-    return invalid_argument(client, "Invalid argument: option term arrays must not contain NULL");
-  }
-  cpp_options.and_terms = CArrayToVector(and_terms, and_count);
-  cpp_options.not_terms = CArrayToVector(not_terms, not_count);
-  if (!ToFilterConditions(filters, filter_count, &cpp_options.filters)) {
+  cpp_options.and_terms = CArrayToVector(arrays.and_terms, arrays.and_count);
+  cpp_options.not_terms = CArrayToVector(arrays.not_terms, arrays.not_count);
+  if (!ToFilterConditions(arrays.filters, arrays.filter_count, &cpp_options.filters)) {
     return invalid_argument(client, "Invalid argument: malformed typed filter");
   }
 
-  auto count_result = client->client->Count(table, query != nullptr ? query : "", cpp_options);
+  auto count_result = client->client->Count(table, query_text, cpp_options);
   if (!count_result) {
     set_last_error(client, count_result.error());
     return -1;
