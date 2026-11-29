@@ -211,10 +211,13 @@ class ResultSorter {
    * @param ordered_count Matches outside the exception set
    * @param ordered_at Ascending-DocID rank -> DocID within that part
    * @param exception_matches Matches inside the exception set, ascending
+   * @return The page, or nullopt when a matched document has no primary key
    */
-  static mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> MergePrimaryKeyOrderPage(
-      size_t ordered_count, const std::function<DocId(size_t)>& ordered_at, const std::vector<DocId>& exception_matches,
-      const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit);
+  static std::optional<std::vector<DocId>> MergePrimaryKeyOrderPage(size_t ordered_count,
+                                                                    const std::function<DocId(size_t)>& ordered_at,
+                                                                    const std::vector<DocId>& exception_matches,
+                                                                    const storage::DocumentStore& doc_store,
+                                                                    bool descending, uint32_t offset, uint32_t limit);
 
   /**
    * @brief Compare function for sorting

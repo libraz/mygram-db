@@ -667,7 +667,16 @@ mygram::utils::Expected<std::vector<DocId>, mygram::utils::Error> ResultSorter::
   return ApplyOffsetLimit(results, query.offset, query.limit);
 }
 
-mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> ResultSorter::MergePrimaryKeyOrderPage(
+namespace {
+
+mygram::utils::Unexpected<mygram::utils::Error> PageOutOfMemory() {
+  return mygram::utils::MakeUnexpected(
+      mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "Insufficient memory to page search results"));
+}
+
+}  // namespace
+
+std::optional<std::vector<DocId>> ResultSorter::MergePrimaryKeyOrderPage(
     size_t ordered_count, const std::function<DocId(size_t)>& ordered_at, const std::vector<DocId>& exception_matches,
     const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit) {
   using PageResult = std::optional<std::vector<DocId>>;
@@ -755,8 +764,7 @@ mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error>
     return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Failed to split matches by primary-key order"));
   }
   try {
-    std::vector<DocId> exception_matches(static_cast<size_t>(roaring_bitmap_get_cardinality(exceptions.get())));
-    roaring_bitmap_to_uint32_array(exceptions.get(), exception_matches.data());
+    const std::vector<DocId> exception_matches = mygram::utils::RoaringToVector(*exceptions);
     const auto ordered_at = [&ordered](size_t rank) {
       uint32_t doc_id = 0;
       roaring_bitmap_select(ordered.get(), static_cast<uint32_t>(rank), &doc_id);
@@ -765,8 +773,7 @@ mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error>
     return MergePrimaryKeyOrderPage(static_cast<size_t>(roaring_bitmap_get_cardinality(ordered.get())), ordered_at,
                                     exception_matches, doc_store, descending, offset, limit);
   } catch (const std::bad_alloc&) {
-    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
-                                                                  "Insufficient memory to page search results"));
+    return PageOutOfMemory();
   }
 }
 
@@ -791,8 +798,7 @@ mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error>
     return MergePrimaryKeyOrderPage(ordered.size(), ordered_at, exception_matches, doc_store, descending, offset,
                                     limit);
   } catch (const std::bad_alloc&) {
-    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
-                                                                  "Insufficient memory to page search results"));
+    return PageOutOfMemory();
   }
 }
 
