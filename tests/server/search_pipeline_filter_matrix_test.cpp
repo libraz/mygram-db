@@ -8,25 +8,24 @@
  */
 
 #include <gtest/gtest.h>
-#include <roaring/memory.h>
 #include <roaring/roaring.h>
 
-#include <atomic>
 #include <cstdint>
-#include <cstdlib>
 #include <limits>
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "server/search_pipeline.h"
 #include "storage/document_store.h"
+#include "support/roaring_alloc_hook.h"
 #include "utils/roaring_bitmap_ptr.h"
 
 namespace mygramdb::server::search_pipeline {
 namespace {
 
+using mygramdb::testing::FailingRoaringAllocations;
+using mygramdb::testing::RoaringAllocationHook;
 using storage::DocId;
 using storage::FilterValue;
 
@@ -121,12 +120,18 @@ std::vector<StoredType> AllStoredTypes() {
   };
 }
 
-/// Every (class, literal) pair that applies to @p type.
-std::vector<std::pair<const char*, std::string>> OperandLiterals(const OperandClasses& classes) {
-  std::vector<std::pair<const char*, std::string>> literals;
+/// An operand literal and the text appended to its trace.
+struct LabelledLiteral {
+  std::string literal;
+  std::string label;
+};
+
+/// Every literal of @p classes, labelled with its class.
+std::vector<LabelledLiteral> OperandLiterals(const OperandClasses& classes) {
+  std::vector<LabelledLiteral> literals;
   auto append = [&literals](const char* name, const std::vector<std::string>& values) {
     for (const auto& value : values) {
-      literals.emplace_back(name, value);
+      literals.push_back({value, std::string(" (") + name + ")"});
     }
   };
   append("existing", classes.existing);
@@ -180,17 +185,13 @@ Corpus BuildCorpus(const std::vector<FilterValue>& values, NullPresence presence
   return corpus;
 }
 
-std::vector<DocId> ToVector(const roaring_bitmap_t* bitmap) {
-  std::vector<DocId> doc_ids(roaring_bitmap_get_cardinality(bitmap));
-  roaring_bitmap_to_uint32_array(bitmap, doc_ids.data());
-  return doc_ids;
-}
+using mygram::utils::RoaringToVector;
 
 std::vector<DocId> ViaRoaring(const std::vector<DocId>& candidates, const std::vector<query::FilterCondition>& filters,
                               storage::DocumentStore* doc_store) {
   auto filtered = FilterBitmapCandidates(mygram::utils::MakeRoaringFromVector(candidates), filters, doc_store);
   EXPECT_TRUE(filtered.has_value());
-  return filtered.has_value() ? ToVector(filtered->get()) : std::vector<DocId>{};
+  return filtered.has_value() ? RoaringToVector(**filtered) : std::vector<DocId>{};
 }
 
 /// Compares every candidate shape against the per-document path for one filter set.
@@ -208,6 +209,20 @@ void ExpectAllShapesMatchPerDocument(Corpus& corpus, const std::vector<query::Fi
   {
     SCOPED_TRACE("vector candidates < kRangeBitmapMinCandidates");
     EXPECT_EQ(ApplyFiltersWithBitmap(corpus.small, filters, doc_store), ApplyFilters(corpus.small, filters, doc_store));
+  }
+}
+
+/// Checks @p op over every literal, or once without a value when @p op takes none.
+void ExpectOperatorMatchesPerDocument(Corpus& corpus, query::FilterOp op,
+                                      const std::vector<LabelledLiteral>& literals) {
+  if (!query::FilterOpTakesValue(op)) {
+    SCOPED_TRACE(query::FilterOpToString(op));
+    ExpectAllShapesMatchPerDocument(corpus, {{kColumn, op, ""}});
+    return;
+  }
+  for (const auto& [literal, label] : literals) {
+    SCOPED_TRACE(std::string(query::FilterOpToString(op)) + " '" + literal + "'" + label);
+    ExpectAllShapesMatchPerDocument(corpus, {{kColumn, op, literal}});
   }
 }
 
@@ -231,15 +246,7 @@ TEST_P(SearchPipelineFilterMatrixTest, BitmapPathMatchesPerDocumentPath) {
       ASSERT_TRUE(present.empty());
     }
     for (query::FilterOp op : kAllOps) {
-      if (!query::FilterOpTakesValue(op)) {
-        SCOPED_TRACE(query::FilterOpToString(op));
-        ExpectAllShapesMatchPerDocument(corpus, {{kColumn, op, ""}});
-        continue;
-      }
-      for (const auto& [class_name, literal] : literals) {
-        SCOPED_TRACE(std::string(query::FilterOpToString(op)) + " '" + literal + "' (" + class_name + ")");
-        ExpectAllShapesMatchPerDocument(corpus, {{kColumn, op, literal}});
-      }
+      ExpectOperatorMatchesPerDocument(corpus, op, literals);
     }
   }
 }
@@ -257,16 +264,12 @@ TEST(SearchPipelineFilterMatrixMixedTagTest, BitmapPathMatchesPerDocumentPath) {
                                            FilterValue{2.5},
                                            FilterValue{uint8_t{200}}};
   Corpus corpus = BuildCorpus(values, NullPresence::kSome);
+  std::vector<LabelledLiteral> literals;
+  for (const char* literal : {"5", "-7", "2.5", "abc", "nan", "200", "", "-1000"}) {
+    literals.push_back({literal, ""});
+  }
   for (query::FilterOp op : kAllOps) {
-    if (!query::FilterOpTakesValue(op)) {
-      SCOPED_TRACE(query::FilterOpToString(op));
-      ExpectAllShapesMatchPerDocument(corpus, {{kColumn, op, ""}});
-      continue;
-    }
-    for (const std::string literal : {"5", "-7", "2.5", "abc", "nan", "200", "", "-1000"}) {
-      SCOPED_TRACE(std::string(query::FilterOpToString(op)) + " '" + literal + "'");
-      ExpectAllShapesMatchPerDocument(corpus, {{kColumn, op, literal}});
-    }
+    ExpectOperatorMatchesPerDocument(corpus, op, literals);
   }
 }
 
@@ -293,88 +296,15 @@ TEST(SearchPipelineFilterMatrixNegativeZeroTest, EqualityIsBitExactAndOrderingIs
   }
 }
 
-// Roaring allocation hook. CRoaring null-checks the allocation of a bitmap itself but
-// dereferences a failed container allocation, so only bitmap allocations are failed.
-
-std::atomic<int64_t> g_allowed_allocations{-1};
-std::atomic<int64_t> g_remaining_failures{-1};
-std::atomic<int64_t> g_injected_failures{0};
-
-bool AllocationShouldFail(size_t size) {
-  if (size != sizeof(roaring_bitmap_t)) {
-    return false;
-  }
-  int64_t allowed = g_allowed_allocations.load(std::memory_order_relaxed);
-  if (allowed < 0) {
-    return false;
-  }
-  if (allowed > 0) {
-    g_allowed_allocations.fetch_sub(1, std::memory_order_relaxed);
-    return false;
-  }
-  int64_t remaining = g_remaining_failures.load(std::memory_order_relaxed);
-  if (remaining == 0) {
-    return false;
-  }
-  if (remaining > 0) {
-    g_remaining_failures.fetch_sub(1, std::memory_order_relaxed);
-  }
-  g_injected_failures.fetch_add(1, std::memory_order_relaxed);
-  return true;
+// CRoaring null-checks the allocation of a bitmap itself but dereferences a failed
+// container allocation, so only bitmap allocations are failed.
+bool IsBitmapAllocation(size_t size) {
+  return size == sizeof(roaring_bitmap_t);
 }
-
-void* HookedMalloc(size_t size) {
-  return AllocationShouldFail(size) ? nullptr : std::malloc(size);
-}
-void* HookedCalloc(size_t count, size_t size) {
-  return std::calloc(count, size);
-}
-void* HookedRealloc(void* ptr, size_t size) {
-  return std::realloc(ptr, size);
-}
-void HookedFree(void* ptr) {
-  std::free(ptr);
-}
-void* HookedAlignedMalloc(size_t alignment, size_t size) {
-  void* ptr = nullptr;
-  return posix_memalign(&ptr, alignment, size) == 0 ? ptr : nullptr;
-}
-void HookedAlignedFree(void* ptr) {
-  std::free(ptr);
-}
-
-/// Lets @p allowed bitmap allocations through, then fails the next @p failures
-/// (negative: all) until the guard goes out of scope.
-class FailingRoaringAllocations {
- public:
-  explicit FailingRoaringAllocations(int64_t allowed, int64_t failures = -1) {
-    g_injected_failures.store(0, std::memory_order_relaxed);
-    g_remaining_failures.store(failures, std::memory_order_relaxed);
-    g_allowed_allocations.store(allowed, std::memory_order_relaxed);
-  }
-  ~FailingRoaringAllocations() { g_allowed_allocations.store(-1, std::memory_order_relaxed); }
-
-  FailingRoaringAllocations(const FailingRoaringAllocations&) = delete;
-  FailingRoaringAllocations& operator=(const FailingRoaringAllocations&) = delete;
-  FailingRoaringAllocations(FailingRoaringAllocations&&) = delete;
-  FailingRoaringAllocations& operator=(FailingRoaringAllocations&&) = delete;
-
-  static int64_t Injected() { return g_injected_failures.load(std::memory_order_relaxed); }
-  static int64_t Remaining() { return g_allowed_allocations.load(std::memory_order_relaxed); }
-};
 
 class SearchPipelineFilterMatrixFallbackTest : public ::testing::Test {
  protected:
-  static void SetUpTestSuite() {
-    roaring_memory_t hooks{};
-    hooks.malloc = HookedMalloc;
-    hooks.realloc = HookedRealloc;
-    hooks.calloc = HookedCalloc;
-    hooks.free = HookedFree;
-    hooks.aligned_malloc = HookedAlignedMalloc;
-    hooks.aligned_free = HookedAlignedFree;
-    roaring_init_memory_hook(hooks);
-  }
+  static void SetUpTestSuite() { RoaringAllocationHook::Install(IsBitmapAllocation); }
 
   /// Range, presence and equality filters over one int32 column holding -3, 4 and 9.
   /// `> 0` selects two values and leaves one, so the range read copies the single
@@ -394,7 +324,7 @@ class SearchPipelineFilterMatrixFallbackTest : public ::testing::Test {
     constexpr int64_t kUnlimited = std::numeric_limits<int32_t>::max();
     FailingRoaringAllocations counting(kUnlimited);
     call();
-    return kUnlimited - FailingRoaringAllocations::Remaining();
+    return FailingRoaringAllocations::Allowed();
   }
 };
 
@@ -451,7 +381,7 @@ TEST_F(SearchPipelineFilterMatrixFallbackTest, ReportedAllocationFailureFallsBac
       EXPECT_EQ(FailingRoaringAllocations::Injected(), 1);
       succeeded = result.has_value();
       if (succeeded) {
-        filtered = ToVector(result->get());
+        filtered = RoaringToVector(**result);
       }
     }
     ASSERT_TRUE(succeeded);

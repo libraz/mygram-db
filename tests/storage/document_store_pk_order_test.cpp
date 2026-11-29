@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <atomic>
-#include <cstdlib>
 #include <memory>
 #include <new>
 #include <optional>
@@ -20,94 +19,37 @@
 #include <vector>
 
 #include "storage/document_store.h"
+#include "support/roaring_alloc_hook.h"
+#include "utils/roaring_bitmap_ptr.h"
 
 using mygramdb::storage::DocId;
 using mygramdb::storage::DocumentStore;
 
 namespace {
 
-std::atomic<int64_t> g_allowed_allocations{-1};
-
-bool AllocationShouldFail() {
-  const int64_t allowed = g_allowed_allocations.load(std::memory_order_relaxed);
-  if (allowed < 0) {
-    return false;
-  }
-  if (allowed > 0) {
-    g_allowed_allocations.fetch_sub(1, std::memory_order_relaxed);
-    return false;
-  }
-  return true;
-}
-
-void* HookedMalloc(size_t size) {
-  return AllocationShouldFail() ? nullptr : std::malloc(size);
-}
-void* HookedCalloc(size_t count, size_t size) {
-  return AllocationShouldFail() ? nullptr : std::calloc(count, size);
-}
-void* HookedRealloc(void* ptr, size_t size) {
-  return AllocationShouldFail() ? nullptr : std::realloc(ptr, size);
-}
-void HookedFree(void* ptr) {
-  std::free(ptr);
-}
-void* HookedAlignedMalloc(size_t alignment, size_t size) {
-  if (AllocationShouldFail()) {
-    return nullptr;
-  }
-  void* ptr = nullptr;
-  return posix_memalign(&ptr, alignment, size) == 0 ? ptr : nullptr;
-}
-void HookedAlignedFree(void* ptr) {
-  std::free(ptr);
-}
-
-/// Lets @p allowed Roaring allocations through and fails every later one
-/// until the guard goes out of scope.
-class FailingRoaringAllocations {
- public:
-  explicit FailingRoaringAllocations(int64_t allowed) { g_allowed_allocations.store(allowed); }
-  ~FailingRoaringAllocations() { g_allowed_allocations.store(-1); }
-  FailingRoaringAllocations(const FailingRoaringAllocations&) = delete;
-  FailingRoaringAllocations& operator=(const FailingRoaringAllocations&) = delete;
-  FailingRoaringAllocations(FailingRoaringAllocations&&) = delete;
-  FailingRoaringAllocations& operator=(FailingRoaringAllocations&&) = delete;
-};
+using mygramdb::testing::FailingRoaringAllocations;
+using mygramdb::testing::RoaringAllocationHook;
 
 class RoaringHookEnvironment final : public ::testing::Environment {
  public:
-  void SetUp() override {
-    roaring_memory_t hooks{};
-    hooks.malloc = HookedMalloc;
-    hooks.realloc = HookedRealloc;
-    hooks.calloc = HookedCalloc;
-    hooks.free = HookedFree;
-    hooks.aligned_malloc = HookedAlignedMalloc;
-    hooks.aligned_free = HookedAlignedFree;
-    roaring_init_memory_hook(hooks);
-  }
+  void SetUp() override { RoaringAllocationHook::Install(); }
 };
 
 [[maybe_unused]] ::testing::Environment* const kRoaringHookEnvironment =
     ::testing::AddGlobalTestEnvironment(new RoaringHookEnvironment);
 
-std::vector<DocId> ToVector(const roaring_bitmap_t& bitmap) {
-  std::vector<DocId> ids(static_cast<size_t>(roaring_bitmap_get_cardinality(&bitmap)));
-  roaring_bitmap_to_uint32_array(&bitmap, ids.data());
-  return ids;
-}
+using mygram::utils::RoaringToVector;
 
 std::vector<DocId> Live(const DocumentStore& store) {
   auto snapshot = store.SnapshotLiveDocs();
   EXPECT_TRUE(snapshot.has_value());
-  return snapshot ? ToVector(**snapshot) : std::vector<DocId>{};
+  return snapshot ? RoaringToVector(**snapshot) : std::vector<DocId>{};
 }
 
 std::vector<DocId> Exceptions(const DocumentStore& store) {
   auto snapshot = store.SnapshotPrimaryKeyOrderExceptions();
   EXPECT_TRUE(snapshot.has_value());
-  return snapshot ? ToVector(**snapshot) : std::vector<DocId>{};
+  return snapshot ? RoaringToVector(**snapshot) : std::vector<DocId>{};
 }
 
 DocId Add(DocumentStore& store, const std::string& primary_key) {
@@ -266,7 +208,7 @@ TEST(DocumentStorePkOrderTest, LoadRecomputesInDocIdOrder) {
   DocumentStore source;
   Add(source, "10");
   const DocId twenty = Add(source, "20");
-  const DocId fifteen = Add(source, "15");
+  Add(source, "15");
   const DocId text = Add(source, "abc");
   Add(source, "30");
   ASSERT_TRUE(source.RemoveDocument(twenty));
@@ -282,13 +224,11 @@ TEST(DocumentStorePkOrderTest, LoadRecomputesInDocIdOrder) {
   EXPECT_EQ(Exceptions(loaded), (std::vector<DocId>{text}));
   EXPECT_EQ(Live(loaded), Live(source));
   EXPECT_NE(Exceptions(source), Exceptions(loaded));
-  (void)fifteen;
 
-  const DocId thirty_one = Add(loaded, "31");
+  Add(loaded, "31");
   const DocId twenty_five = Add(loaded, "25");
   EXPECT_EQ(Exceptions(loaded), (std::vector<DocId>{text, twenty_five}));
   EXPECT_EQ(Live(loaded).back(), twenty_five);
-  (void)thirty_one;
 }
 
 TEST(DocumentStorePkOrderTest, ReplaceWithLoadedSwapsBothSets) {
@@ -333,8 +273,8 @@ TEST(DocumentStorePkOrderTest, SnapshotForListingIsConsistentUnderConcurrentWrit
 
   auto final_snapshot = store.SnapshotForListing();
   ASSERT_TRUE(final_snapshot.has_value());
-  EXPECT_EQ(ToVector(*final_snapshot->live), store.GetAllDocIds());
-  EXPECT_EQ(ToVector(*final_snapshot->pk_order_exceptions), Exceptions(store));
+  EXPECT_EQ(RoaringToVector(*final_snapshot->live), store.GetAllDocIds());
+  EXPECT_EQ(RoaringToVector(*final_snapshot->pk_order_exceptions), Exceptions(store));
 }
 
 TEST(DocumentStorePkOrderTest, SnapshotCopyFailureIsInternalError) {

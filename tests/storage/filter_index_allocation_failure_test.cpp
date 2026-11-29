@@ -14,24 +14,23 @@
  */
 
 #include <gtest/gtest.h>
-#include <roaring/memory.h>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
-#include <map>
 #include <mutex>
 #include <new>
 #include <optional>
-#include <shared_mutex>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "storage/document_store.h"
 #include "storage/filter_index.h"
+#include "support/filter_index_test_access.h"
+#include "support/roaring_alloc_hook.h"
+#include "utils/roaring_bitmap_ptr.h"
 
 namespace {
 
@@ -137,117 +136,14 @@ void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexc
 
 namespace mygramdb::storage {
 
-struct FilterIndexTestAccess {
-  /// Every live map entry, valued by its reference count, cardinality or bitmap bytes; map capacity is not part of it.
-  static std::map<std::string, size_t> Entries(const FilterIndex& index) {
-    std::shared_lock lock(index.mutex_);
-    std::map<std::string, size_t> entries;
-    for (const auto& [column, bitmaps] : index.column_bitmaps_) {
-      entries.emplace("column:" + column, bitmaps.values.size());
-      for (const auto& [value, bitmap] : bitmaps.values) {
-        entries.emplace("value:" + column + "=" + value, roaring_bitmap_portable_size_in_bytes(bitmap.get()));
-      }
-      entries.emplace("present:" + column, roaring_bitmap_get_cardinality(bitmaps.present.get()));
-      entries.emplace("present-bytes:" + column, roaring_bitmap_portable_size_in_bytes(bitmaps.present.get()));
-    }
-    for (const auto& [column, count] : index.column_ref_counts_) {
-      entries.emplace("refs:" + column, count);
-    }
-    return entries;
-  }
-};
-
 namespace {
 
-/// Roaring allocations still allowed before the failures begin.
-/// A negative value disables injection.
-std::atomic<int64_t> g_allowed_allocations{-1};
-
-/// Allocations still to be failed once the allowance runs out.
-/// A negative value fails every remaining allocation.
-std::atomic<int64_t> g_remaining_failures{-1};
-
-bool AllocationShouldFail() {
-  int64_t allowed = g_allowed_allocations.load(std::memory_order_relaxed);
-  if (allowed < 0) {
-    return false;
-  }
-  if (allowed > 0) {
-    g_allowed_allocations.fetch_sub(1, std::memory_order_relaxed);
-    return false;
-  }
-  int64_t remaining = g_remaining_failures.load(std::memory_order_relaxed);
-  if (remaining == 0) {
-    return false;
-  }
-  if (remaining > 0) {
-    g_remaining_failures.fetch_sub(1, std::memory_order_relaxed);
-  }
-  return true;
-}
-
-void* HookedMalloc(size_t size) {
-  return AllocationShouldFail() ? nullptr : std::malloc(size);
-}
-
-void* HookedCalloc(size_t count, size_t size) {
-  return AllocationShouldFail() ? nullptr : std::calloc(count, size);
-}
-
-void* HookedRealloc(void* ptr, size_t size) {
-  return AllocationShouldFail() ? nullptr : std::realloc(ptr, size);
-}
-
-void HookedFree(void* ptr) {
-  std::free(ptr);
-}
-
-void* HookedAlignedMalloc(size_t alignment, size_t size) {
-  if (AllocationShouldFail()) {
-    return nullptr;
-  }
-  void* ptr = nullptr;
-  if (posix_memalign(&ptr, alignment, size) != 0) {
-    return nullptr;
-  }
-  return ptr;
-}
-
-void HookedAlignedFree(void* ptr) {
-  std::free(ptr);
-}
-
-void InstallRoaringAllocationHook() {
-  roaring_memory_t hooks{};
-  hooks.malloc = HookedMalloc;
-  hooks.realloc = HookedRealloc;
-  hooks.calloc = HookedCalloc;
-  hooks.free = HookedFree;
-  hooks.aligned_malloc = HookedAlignedMalloc;
-  hooks.aligned_free = HookedAlignedFree;
-  roaring_init_memory_hook(hooks);
-}
-
-/// Lets @p allowed roaring allocations through, then fails the next
-/// @p failures of them (a negative count fails all of them) until the guard
-/// goes out of scope.
-class FailingRoaringAllocations {
- public:
-  explicit FailingRoaringAllocations(int64_t allowed, int64_t failures = -1) {
-    g_remaining_failures.store(failures, std::memory_order_relaxed);
-    g_allowed_allocations.store(allowed, std::memory_order_relaxed);
-  }
-  ~FailingRoaringAllocations() { g_allowed_allocations.store(-1, std::memory_order_relaxed); }
-
-  FailingRoaringAllocations(const FailingRoaringAllocations&) = delete;
-  FailingRoaringAllocations& operator=(const FailingRoaringAllocations&) = delete;
-  FailingRoaringAllocations(FailingRoaringAllocations&&) = delete;
-  FailingRoaringAllocations& operator=(FailingRoaringAllocations&&) = delete;
-};
+using mygramdb::testing::FailingRoaringAllocations;
+using mygramdb::testing::RoaringAllocationHook;
 
 class FilterIndexAllocationFailureTest : public ::testing::Test {
  protected:
-  static void SetUpTestSuite() { InstallRoaringAllocationHook(); }
+  static void SetUpTestSuite() { RoaringAllocationHook::Install(); }
 
   /// Doc ids selected by (column, value); empty when the value is not indexed.
   static std::vector<DocId> Selected(const FilterIndex& index, std::string_view column, const FilterValue& value) {
@@ -266,9 +162,7 @@ class FilterIndexAllocationFailureTest : public ::testing::Test {
   static std::vector<DocId> Present(const FilterIndex& index, const std::string& column) {
     auto bitmap = mygram::utils::MakeEmptyRoaring();
     EXPECT_TRUE(index.OrPresentBitmapInto(column, bitmap.get()));
-    std::vector<DocId> doc_ids(roaring_bitmap_get_cardinality(bitmap.get()));
-    roaring_bitmap_to_uint32_array(bitmap.get(), doc_ids.data());
-    return doc_ids;
+    return mygram::utils::RoaringToVector(*bitmap);
   }
 };
 

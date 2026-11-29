@@ -5,57 +5,22 @@
 
 #include <gtest/gtest.h>
 
-#include <cmath>
 #include <cstdint>
 #include <cstring>
 #include <iterator>
 #include <limits>
-#include <mutex>
 #include <optional>
 #include <random>
-#include <shared_mutex>
 #include <string>
 #include <string_view>
-#include <utility>
 #include <vector>
 
 #include "storage/document_store_internal.h"
 #include "storage/filter_index.h"
+#include "support/filter_index_test_access.h"
 #include "utils/roaring_bitmap_ptr.h"
 
 namespace mygramdb::storage {
-
-struct FilterIndexTestAccess {
-  static bool Less(std::string_view lhs, std::string_view rhs) { return FilterIndex::SerializedValueLess{}(lhs, rhs); }
-
-  /// Value keys of @p column in map iteration order.
-  static std::vector<std::string> Keys(const FilterIndex& index, const std::string& column) {
-    std::shared_lock lock(index.mutex_);
-    std::vector<std::string> keys;
-    const auto column_iter = index.column_bitmaps_.find(column);
-    if (column_iter != index.column_bitmaps_.end()) {
-      for (const auto& [key, bitmap] : column_iter->second.values) {
-        keys.push_back(key);
-      }
-    }
-    return keys;
-  }
-
-  /// Index @p doc_id under a key no FilterValue serializes to, keeping presence the union of the values.
-  static void InsertRawKey(FilterIndex& index, const std::string& column, const std::string& key, DocId doc_id) {
-    std::unique_lock lock(index.mutex_);
-    auto& bitmaps = index.column_bitmaps_[column];
-    auto& bitmap = bitmaps.values[key];
-    if (!bitmap) {
-      bitmap = mygram::utils::MakeEmptyRoaring();
-    }
-    roaring_bitmap_add(bitmap.get(), doc_id);
-    if (!bitmaps.present) {
-      bitmaps.present = mygram::utils::MakeEmptyRoaring();
-    }
-    roaring_bitmap_add(bitmaps.present.get(), doc_id);
-  }
-};
 
 namespace {
 
@@ -67,11 +32,22 @@ double DoubleFromBits(uint64_t bits) {
   return value;
 }
 
-std::vector<DocId> ToVector(const roaring_bitmap_t* bitmap) {
-  std::vector<DocId> doc_ids(roaring_bitmap_get_cardinality(bitmap));
-  roaring_bitmap_to_uint32_array(bitmap, doc_ids.data());
-  return doc_ids;
+/// Quiet NaN bit patterns: canonical, with a payload, and with the sign bit set.
+constexpr uint64_t kQuietNaNBits = 0x7ff8000000000000ULL;
+constexpr uint64_t kQuietNaNWithPayloadBits = 0x7ff8000000000001ULL;
+constexpr uint64_t kNegativeQuietNaNBits = 0xfff8000000000000ULL;
+/// One past INT64_MAX.
+constexpr uint64_t kTwoTo63 = uint64_t{1} << 63U;
+/// Fixed so a failing random case reproduces.
+constexpr std::mt19937::result_type kSeed = 20261130;
+
+constexpr RangeOp kAllRangeOps[] = {RangeOp::kGreater, RangeOp::kGreaterOrEqual, RangeOp::kLess, RangeOp::kLessOrEqual};
+
+bool Less(const std::string& lhs, const std::string& rhs) {
+  return FilterIndexTestAccess::Less(lhs, rhs);
 }
+
+using mygram::utils::RoaringToVector;
 
 class FilterIndexOrderedTest : public ::testing::Test {
  protected:
@@ -93,14 +69,14 @@ class FilterIndexOrderedTest : public ::testing::Test {
     auto bitmap = MakeEmptyRoaring();
     const auto result = index_.OrRangeBitmapInto(column, op, operand, bitmap.get());
     EXPECT_TRUE(result.has_value());
-    return ToVector(bitmap.get());
+    return RoaringToVector(*bitmap);
   }
 
   std::vector<DocId> Present(const std::string& column) {
     auto bitmap = MakeEmptyRoaring();
     const auto result = index_.OrPresentBitmapInto(column, bitmap.get());
     EXPECT_TRUE(result.has_value());
-    return ToVector(bitmap.get());
+    return RoaringToVector(*bitmap);
   }
 
   FilterIndex index_;
@@ -159,8 +135,8 @@ std::vector<std::string> ComparatorSample() {
       2.5,
       std::numeric_limits<double>::infinity(),
       std::numeric_limits<double>::quiet_NaN(),
-      DoubleFromBits(0x7ff8000000000001ULL),
-      DoubleFromBits(0xfff8000000000000ULL),
+      DoubleFromBits(kQuietNaNWithPayloadBits),
+      DoubleFromBits(kNegativeQuietNaNBits),
   };
   std::vector<std::string> keys;
   keys.reserve(values.size() + 4);
@@ -176,25 +152,22 @@ std::vector<std::string> ComparatorSample() {
 
 TEST_F(FilterIndexOrderedTest, ComparatorIsAStrictWeakOrder) {
   const auto keys = ComparatorSample();
-  const auto less = [](const std::string& lhs, const std::string& rhs) {
-    return FilterIndexTestAccess::Less(lhs, rhs);
-  };
   const auto equivalent = [&](const std::string& lhs, const std::string& rhs) {
-    return !less(lhs, rhs) && !less(rhs, lhs);
+    return !Less(lhs, rhs) && !Less(rhs, lhs);
   };
   for (const auto& a : keys) {
-    EXPECT_FALSE(less(a, a));
+    EXPECT_FALSE(Less(a, a));
     for (const auto& b : keys) {
-      if (less(a, b)) {
-        EXPECT_FALSE(less(b, a));
+      if (Less(a, b)) {
+        EXPECT_FALSE(Less(b, a));
       }
       // Distinct keys are never equivalent: the map must keep every serialized value apart.
       if (a != b) {
         EXPECT_FALSE(equivalent(a, b));
       }
       for (const auto& c : keys) {
-        if (less(a, b) && less(b, c)) {
-          EXPECT_TRUE(less(a, c));
+        if (Less(a, b) && Less(b, c)) {
+          EXPECT_TRUE(Less(a, c));
         }
       }
     }
@@ -203,39 +176,36 @@ TEST_F(FilterIndexOrderedTest, ComparatorIsAStrictWeakOrder) {
 
 TEST_F(FilterIndexOrderedTest, ComparatorOrdersByTagThenTypedValue) {
   const auto key = [](const FilterValue& value) { return FilterIndex::SerializeFilterValue(value); };
-  const auto less = [](const std::string& lhs, const std::string& rhs) {
-    return FilterIndexTestAccess::Less(lhs, rhs);
-  };
 
   // Tag first, whatever the payload says.
-  EXPECT_TRUE(less(key(int8_t{127}), key(int16_t{-32768})));
-  EXPECT_TRUE(less(key(true), key(int8_t{-128})));
+  EXPECT_TRUE(Less(key(int8_t{127}), key(int16_t{-32768})));
+  EXPECT_TRUE(Less(key(true), key(int8_t{-128})));
 
   // Little-endian payload bytes would invert each of these.
-  EXPECT_TRUE(less(key(int16_t{-1}), key(int16_t{1})));
-  EXPECT_TRUE(less(key(int16_t{1}), key(int16_t{256})));
-  EXPECT_TRUE(less(key(uint32_t{1}), key(uint32_t{256})));
-  EXPECT_TRUE(less(key(int32_t{-70000}), key(int32_t{2})));
-  EXPECT_TRUE(less(key(std::numeric_limits<int64_t>::min()), key(int64_t{-1})));
-  EXPECT_TRUE(less(key(uint64_t{1}), key(std::numeric_limits<uint64_t>::max())));
-  EXPECT_TRUE(less(key(TimeValue{-5}), key(TimeValue{0})));
+  EXPECT_TRUE(Less(key(int16_t{-1}), key(int16_t{1})));
+  EXPECT_TRUE(Less(key(int16_t{1}), key(int16_t{256})));
+  EXPECT_TRUE(Less(key(uint32_t{1}), key(uint32_t{256})));
+  EXPECT_TRUE(Less(key(int32_t{-70000}), key(int32_t{2})));
+  EXPECT_TRUE(Less(key(std::numeric_limits<int64_t>::min()), key(int64_t{-1})));
+  EXPECT_TRUE(Less(key(uint64_t{1}), key(std::numeric_limits<uint64_t>::max())));
+  EXPECT_TRUE(Less(key(TimeValue{-5}), key(TimeValue{0})));
 
   // Doubles: numeric order; +0.0 and -0.0 by raw bits; NaN after every number, by raw bits.
-  EXPECT_TRUE(less(key(-std::numeric_limits<double>::infinity()), key(-1.5)));
-  EXPECT_TRUE(less(key(-1.5), key(-0.0)));
-  EXPECT_TRUE(less(key(0.0), key(-0.0)));
-  EXPECT_TRUE(less(key(-0.0), key(std::numeric_limits<double>::denorm_min())));
-  EXPECT_TRUE(less(key(2.5), key(std::numeric_limits<double>::infinity())));
-  EXPECT_TRUE(less(key(std::numeric_limits<double>::infinity()), key(std::numeric_limits<double>::quiet_NaN())));
-  EXPECT_TRUE(less(key(DoubleFromBits(0x7ff8000000000000ULL)), key(DoubleFromBits(0x7ff8000000000001ULL))));
-  EXPECT_TRUE(less(key(DoubleFromBits(0x7ff8000000000001ULL)), key(DoubleFromBits(0xfff8000000000000ULL))));
+  EXPECT_TRUE(Less(key(-std::numeric_limits<double>::infinity()), key(-1.5)));
+  EXPECT_TRUE(Less(key(-1.5), key(-0.0)));
+  EXPECT_TRUE(Less(key(0.0), key(-0.0)));
+  EXPECT_TRUE(Less(key(-0.0), key(std::numeric_limits<double>::denorm_min())));
+  EXPECT_TRUE(Less(key(2.5), key(std::numeric_limits<double>::infinity())));
+  EXPECT_TRUE(Less(key(std::numeric_limits<double>::infinity()), key(std::numeric_limits<double>::quiet_NaN())));
+  EXPECT_TRUE(Less(key(DoubleFromBits(kQuietNaNBits)), key(DoubleFromBits(kQuietNaNWithPayloadBits))));
+  EXPECT_TRUE(Less(key(DoubleFromBits(kQuietNaNWithPayloadBits)), key(DoubleFromBits(kNegativeQuietNaNBits))));
 
   // Strings: unsigned byte order. Booleans: false before true.
-  EXPECT_TRUE(less(key(std::string("")), key(std::string("A"))));
-  EXPECT_TRUE(less(key(std::string("A")), key(std::string("a"))));
-  EXPECT_TRUE(less(key(std::string("a")), key(std::string("ab"))));
-  EXPECT_TRUE(less(key(std::string("\x7f")), key(std::string("\x80"))));
-  EXPECT_TRUE(less(key(false), key(true)));
+  EXPECT_TRUE(Less(key(std::string("")), key(std::string("A"))));
+  EXPECT_TRUE(Less(key(std::string("A")), key(std::string("a"))));
+  EXPECT_TRUE(Less(key(std::string("a")), key(std::string("ab"))));
+  EXPECT_TRUE(Less(key(std::string("\x7f")), key(std::string("\x80"))));
+  EXPECT_TRUE(Less(key(false), key(true)));
 }
 
 TEST_F(FilterIndexOrderedTest, ValueMapIteratesInTypedOrder) {
@@ -270,7 +240,7 @@ TEST_F(FilterIndexOrderedTest, SignedRangeOnBothSidesOfTheBoundary) {
 
 TEST_F(FilterIndexOrderedTest, UninterpretableOperandMatchesNothing) {
   AddColumn({int64_t{1}, int64_t{2}, int64_t{3}});
-  for (const RangeOp op : {RangeOp::kGreater, RangeOp::kGreaterOrEqual, RangeOp::kLess, RangeOp::kLessOrEqual}) {
+  for (const RangeOp op : kAllRangeOps) {
     EXPECT_EQ(Range("c", op, "abc"), (std::vector<DocId>{}));
     EXPECT_EQ(Range("c", op, "1.5"), (std::vector<DocId>{}));
     EXPECT_EQ(Range("c", op, ""), (std::vector<DocId>{}));
@@ -321,7 +291,7 @@ TEST_F(FilterIndexOrderedTest, DoubleRangesTreatSignedZeroNumericallyAndNeverMat
   EXPECT_EQ(Range("c", RangeOp::kGreater, "-inf"), (std::vector<DocId>{1, 2, 3, 6}));
   EXPECT_EQ(Range("c", RangeOp::kLessOrEqual, "inf"), (std::vector<DocId>{1, 2, 3, 5, 6}));
   EXPECT_EQ(Range("c", RangeOp::kLess, "inf"), (std::vector<DocId>{1, 2, 3, 5}));
-  for (const RangeOp op : {RangeOp::kGreater, RangeOp::kGreaterOrEqual, RangeOp::kLess, RangeOp::kLessOrEqual}) {
+  for (const RangeOp op : kAllRangeOps) {
     EXPECT_EQ(Range("c", op, "nan"), (std::vector<DocId>{}));
   }
 }
@@ -357,7 +327,7 @@ TEST_F(FilterIndexOrderedTest, EachTypeTagOfAColumnIsSolvedOnItsOwn) {
 }
 
 TEST_F(FilterIndexOrderedTest, RangeMatchesABruteForceScan) {
-  std::mt19937 rng(20261130);
+  std::mt19937 rng(kSeed);
   std::uniform_int_distribution<int64_t> value_dist(-50, 50);
   constexpr DocId kDocs = 400;
   std::vector<int64_t> stored(kDocs + 1);
@@ -393,9 +363,10 @@ TEST_F(FilterIndexOrderedTest, RangeMatchesABruteForceScan) {
   }
 }
 
-constexpr RangeOp kAllRangeOps[] = {RangeOp::kGreater, RangeOp::kGreaterOrEqual, RangeOp::kLess, RangeOp::kLessOrEqual};
+/// Stored type RandomIntegerOrTime draws; the order is the draw index of the "mixed" column.
+enum class IntegerKind : uint8_t { kInt8, kUInt8, kInt16, kUInt16, kInt32, kUInt32, kInt64, kUInt64, kTime };
 
-FilterValue RandomIntegerOrTime(std::mt19937& rng, int kind) {
+FilterValue RandomIntegerOrTime(std::mt19937& rng, IntegerKind kind) {
   std::uniform_int_distribution<int64_t> near(-300, 300);
   std::uniform_int_distribution<int> pick_edge(0, 3);
   const bool edge = pick_edge(rng) == 0;
@@ -424,38 +395,33 @@ FilterValue RandomIntegerOrTime(std::mt19937& rng, int kind) {
         return static_cast<T>(hi - 1);
     }
   };
+  const auto pick = [&](auto lo, auto hi) { return edge ? edge_of(lo, hi) : clamp(lo, hi); };
   switch (kind) {
-    case 0:
-      return edge ? edge_of(std::numeric_limits<int8_t>::min(), std::numeric_limits<int8_t>::max())
-                  : clamp(std::numeric_limits<int8_t>::min(), std::numeric_limits<int8_t>::max());
-    case 1:
-      return edge ? edge_of(uint8_t{0}, std::numeric_limits<uint8_t>::max())
-                  : clamp(uint8_t{0}, std::numeric_limits<uint8_t>::max());
-    case 2:
-      return edge ? edge_of(std::numeric_limits<int16_t>::min(), std::numeric_limits<int16_t>::max())
-                  : clamp(std::numeric_limits<int16_t>::min(), std::numeric_limits<int16_t>::max());
-    case 3:
-      return edge ? edge_of(uint16_t{0}, std::numeric_limits<uint16_t>::max())
-                  : clamp(uint16_t{0}, std::numeric_limits<uint16_t>::max());
-    case 4:
-      return edge ? edge_of(std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max())
-                  : clamp(std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max());
-    case 5:
-      return edge ? edge_of(uint32_t{0}, std::numeric_limits<uint32_t>::max())
-                  : clamp(uint32_t{0}, std::numeric_limits<uint32_t>::max());
-    case 6:
-      return edge ? edge_of(std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max()) : small;
-    case 7:
+    case IntegerKind::kInt8:
+      return pick(std::numeric_limits<int8_t>::min(), std::numeric_limits<int8_t>::max());
+    case IntegerKind::kUInt8:
+      return pick(uint8_t{0}, std::numeric_limits<uint8_t>::max());
+    case IntegerKind::kInt16:
+      return pick(std::numeric_limits<int16_t>::min(), std::numeric_limits<int16_t>::max());
+    case IntegerKind::kUInt16:
+      return pick(uint16_t{0}, std::numeric_limits<uint16_t>::max());
+    case IntegerKind::kInt32:
+      return pick(std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::max());
+    case IntegerKind::kUInt32:
+      return pick(uint32_t{0}, std::numeric_limits<uint32_t>::max());
+    case IntegerKind::kInt64:
+      return pick(std::numeric_limits<int64_t>::min(), std::numeric_limits<int64_t>::max());
+    case IntegerKind::kUInt64:
       if (edge) {
-        constexpr uint64_t kHalf = uint64_t{1} << 63U;
-        const uint64_t edges[] = {0, 1, kHalf - 1, kHalf, kHalf + 1, std::numeric_limits<uint64_t>::max()};
+        const uint64_t edges[] = {0, 1, kTwoTo63 - 1, kTwoTo63, kTwoTo63 + 1, std::numeric_limits<uint64_t>::max()};
         std::uniform_int_distribution<size_t> which(0, std::size(edges) - 1);
         return edges[which(rng)];
       }
       return clamp(uint64_t{0}, std::numeric_limits<uint64_t>::max());
-    default:
-      return TimeValue{edge ? edge_of(int64_t{-3020399}, int64_t{3020399}) : small * 37};
+    case IntegerKind::kTime:
+      break;
   }
+  return TimeValue{edge ? edge_of(int64_t{-3020399}, int64_t{3020399}) : small * 37};
 }
 
 FilterValue RandomDouble(std::mt19937& rng, bool allow_nan) {
@@ -469,9 +435,9 @@ FilterValue RandomDouble(std::mt19937& rng, bool allow_nan) {
                              std::numeric_limits<double>::denorm_min(),
                              -std::numeric_limits<double>::infinity(),
                              std::numeric_limits<double>::infinity(),
-                             9223372036854775808.0,
+                             static_cast<double>(kTwoTo63),
                              std::numeric_limits<double>::quiet_NaN(),
-                             DoubleFromBits(0xfff8000000000000ULL)};
+                             DoubleFromBits(kNegativeQuietNaNBits)};
   const size_t usable = allow_nan ? std::size(specials) : std::size(specials) - 2;
   std::uniform_int_distribution<size_t> which(0, usable + 3);
   const size_t index = which(rng);
@@ -510,7 +476,7 @@ TEST_F(FilterIndexOrderedTest, RangeAgreesWithFilterValueMatchesRangeOnEveryStor
          std::uniform_int_distribution<int> kind(0, 11);
          const int chosen = kind(rng);
          if (chosen <= 8) {
-           return MaybeNull(rng, RandomIntegerOrTime(rng, chosen));
+           return MaybeNull(rng, RandomIntegerOrTime(rng, static_cast<IntegerKind>(chosen)));
          }
          if (chosen == 9) {
            return MaybeNull(rng, RandomDouble(rng, true));
@@ -525,25 +491,25 @@ TEST_F(FilterIndexOrderedTest, RangeAgreesWithFilterValueMatchesRangeOnEveryStor
          std::uniform_int_distribution<int> kind(0, 2);
          const int chosen = kind(rng);
          if (chosen == 0) {
-           return MaybeNull(rng, RandomIntegerOrTime(rng, 6));
+           return MaybeNull(rng, RandomIntegerOrTime(rng, IntegerKind::kInt64));
          }
          if (chosen == 1) {
            return MaybeNull(rng, RandomDouble(rng, false));
          }
-         return MaybeNull(rng, RandomIntegerOrTime(rng, 7));
+         return MaybeNull(rng, RandomIntegerOrTime(rng, IntegerKind::kUInt64));
        }},
-      {"int8", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, 0)); }},
-      {"uint16", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, 3)); }},
-      {"int64", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, 6)); }},
-      {"uint64", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, 7)); }},
-      {"time", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, 8)); }},
+      {"int8", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, IntegerKind::kInt8)); }},
+      {"uint16", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, IntegerKind::kUInt16)); }},
+      {"int64", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, IntegerKind::kInt64)); }},
+      {"uint64", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, IntegerKind::kUInt64)); }},
+      {"time", [](std::mt19937& rng) { return MaybeNull(rng, RandomIntegerOrTime(rng, IntegerKind::kTime)); }},
       {"double_without_nan", [](std::mt19937& rng) { return MaybeNull(rng, RandomDouble(rng, false)); }},
       {"double", [](std::mt19937& rng) { return MaybeNull(rng, RandomDouble(rng, true)); }},
       {"string", [](std::mt19937& rng) { return MaybeNull(rng, RandomString(rng)); }},
       {"bool", [](std::mt19937& rng) { return MaybeNull(rng, FilterValue{std::bernoulli_distribution(0.5)(rng)}); }},
   };
 
-  std::mt19937 rng(20261130);
+  std::mt19937 rng(kSeed);
   constexpr DocId kDocs = 300;
   std::vector<std::vector<std::optional<FilterValue>>> stored(columns.size(),
                                                               std::vector<std::optional<FilterValue>>(kDocs + 1));
@@ -644,8 +610,7 @@ TEST_F(FilterIndexOrderedTest, EmptyAndPrefixStringsOnEachSideOfTheOperand) {
 }
 
 TEST_F(FilterIndexOrderedTest, UnsignedOperandAboveTheSignedRange) {
-  constexpr uint64_t kHalf = uint64_t{1} << 63U;
-  AddColumn({uint64_t{0}, kHalf - 1, kHalf, kHalf + 1, std::numeric_limits<uint64_t>::max(),
+  AddColumn({uint64_t{0}, kTwoTo63 - 1, kTwoTo63, kTwoTo63 + 1, std::numeric_limits<uint64_t>::max(),
              std::numeric_limits<int64_t>::max()});
   // The int64 key (doc 6) has no signed reading of the operand, so it never matches.
   EXPECT_EQ(Range("c", RangeOp::kGreater, "9223372036854775808"), (std::vector<DocId>{4, 5}));
@@ -662,7 +627,7 @@ TEST_F(FilterIndexOrderedTest, BoolOrdersFalseBeforeTrue) {
 
 TEST_F(FilterIndexOrderedTest, MixedTagsWithNaNKeys) {
   AddColumn({int64_t{3}, 1.0, std::numeric_limits<double>::quiet_NaN(), 5.0, std::string("m"),
-             DoubleFromBits(0xfff8000000000000ULL)});
+             DoubleFromBits(kNegativeQuietNaNBits)});
   EXPECT_EQ(Range("c", RangeOp::kGreater, "2"), (std::vector<DocId>{1, 4, 5}));
   EXPECT_EQ(Range("c", RangeOp::kGreaterOrEqual, "3"), (std::vector<DocId>{1, 4, 5}));
   EXPECT_EQ(Range("c", RangeOp::kLess, "2"), (std::vector<DocId>{2}));
@@ -695,9 +660,9 @@ TEST_F(FilterIndexOrderedTest, RangeOrsIntoTheDestinationAndLeavesItsBitsAlone) 
   auto bitmap = MakeEmptyRoaring();
   roaring_bitmap_add(bitmap.get(), 100);
   ASSERT_TRUE(index_.OrRangeBitmapInto("c", RangeOp::kGreater, "1", bitmap.get()));
-  EXPECT_EQ(ToVector(bitmap.get()), (std::vector<DocId>{2, 3, 100}));
+  EXPECT_EQ(RoaringToVector(*bitmap), (std::vector<DocId>{2, 3, 100}));
   ASSERT_TRUE(index_.OrPresentBitmapInto("c", bitmap.get()));
-  EXPECT_EQ(ToVector(bitmap.get()), (std::vector<DocId>{1, 2, 3, 100}));
+  EXPECT_EQ(RoaringToVector(*bitmap), (std::vector<DocId>{1, 2, 3, 100}));
 }
 
 TEST_F(FilterIndexOrderedTest, UnknownColumnContributesNothing) {

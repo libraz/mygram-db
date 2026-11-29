@@ -32,11 +32,7 @@ namespace {
 
 constexpr int kNgramSize = 2;
 
-std::vector<storage::DocId> ToVector(const roaring_bitmap_t& bitmap) {
-  std::vector<storage::DocId> doc_ids(static_cast<size_t>(roaring_bitmap_get_cardinality(&bitmap)));
-  roaring_bitmap_to_uint32_array(&bitmap, doc_ids.data());
-  return doc_ids;
-}
+using mygram::utils::RoaringToVector;
 
 class SearchPipelineTextlessTest : public ::testing::Test {
  protected:
@@ -109,7 +105,7 @@ class SearchPipelineTextlessTest : public ::testing::Test {
     }
     EXPECT_TRUE(output.results.empty());
     EXPECT_EQ(output.total_matched, roaring_bitmap_get_cardinality(output.match_set.get()));
-    return ToVector(*output.match_set);
+    return RoaringToVector(*output.match_set);
   }
 
   /// The page the generic sorter gives for the same matches.
@@ -141,7 +137,8 @@ TEST_F(SearchPipelineTextlessTest, NoClausesSelectsEveryLiveRow) {
   ASSERT_TRUE(doc_store_->RemoveDocument(report_));
   auto output = Run(MakeQuery());
   ASSERT_NE(output.match_set, nullptr);
-  EXPECT_EQ(ToVector(*output.match_set), (std::vector<storage::DocId>{alpha_, spam_, lettered_, digest_, late_}));
+  EXPECT_EQ(RoaringToVector(*output.match_set),
+            (std::vector<storage::DocId>{alpha_, spam_, lettered_, digest_, late_}));
   EXPECT_EQ(output.total_matched, 5U);
   EXPECT_TRUE(output.results.empty());
   EXPECT_TRUE(output.all_search_terms.empty());
@@ -218,26 +215,24 @@ TEST_F(SearchPipelineTextlessTest, CanonicalKeyIsReportedDeterministicallyAndSep
 }
 
 TEST_F(SearchPipelineTextlessTest, PrimaryKeyOrderPagesMatchTheGenericSorter) {
-  for (const bool explicit_sort : {false, true}) {
-    for (const auto order : {query::SortOrder::DESC, query::SortOrder::ASC}) {
-      if (!explicit_sort && order == query::SortOrder::ASC) {
-        continue;
-      }
-      for (const uint32_t offset : {0U, 1U, 4U, 7U}) {
-        for (const uint32_t limit : {1U, 3U, 100U}) {
-          SCOPED_TRACE(std::to_string(explicit_sort) + " " + std::to_string(static_cast<int>(order)) + " " +
-                       std::to_string(offset) + "," + std::to_string(limit));
-          auto query = MakeQuery();
-          if (explicit_sort) {
-            query.order_by = query::OrderByClause{"ID", order};
-          }
-          query.offset = offset;
-          query.limit = limit;
-          auto output = Run(query);
-          ASSERT_NE(output.match_set, nullptr);
-          const auto matches = ToVector(*output.match_set);
-          EXPECT_EQ(Page(query, output), GenericPage(query, matches));
+  // (explicit SORT, order); without SORT the order is always DESC.
+  const std::pair<bool, query::SortOrder> sorts[] = {
+      {false, query::SortOrder::DESC}, {true, query::SortOrder::DESC}, {true, query::SortOrder::ASC}};
+  for (const auto& [explicit_sort, order] : sorts) {
+    for (const uint32_t offset : {0U, 1U, 4U, 7U}) {
+      for (const uint32_t limit : {1U, 3U, 100U}) {
+        SCOPED_TRACE(std::to_string(explicit_sort) + " " + std::to_string(static_cast<int>(order)) + " " +
+                     std::to_string(offset) + "," + std::to_string(limit));
+        auto query = MakeQuery();
+        if (explicit_sort) {
+          query.order_by = query::OrderByClause{"ID", order};
         }
+        query.offset = offset;
+        query.limit = limit;
+        auto output = Run(query);
+        ASSERT_NE(output.match_set, nullptr);
+        const auto matches = RoaringToVector(*output.match_set);
+        EXPECT_EQ(Page(query, output), GenericPage(query, matches));
       }
     }
   }
@@ -250,7 +245,7 @@ TEST_F(SearchPipelineTextlessTest, ColumnSortMaterializesTheMatchSet) {
   query.limit = 3;
   auto output = Run(query);
   ASSERT_NE(output.match_set, nullptr);
-  const auto matches = ToVector(*output.match_set);
+  const auto matches = RoaringToVector(*output.match_set);
   EXPECT_EQ(Page(query, output), (std::vector<storage::DocId>{spam_, digest_, lettered_}));
   // The column sort reorders the materialized rows in place.
   EXPECT_TRUE(std::is_permutation(output.results.begin(), output.results.end(), matches.begin(), matches.end()));
@@ -322,7 +317,7 @@ class SearchPipelineTextlessFacetTest : public SearchPipelineTextlessTest {
     return output ? std::move(*output) : FacetPipelineOutput{};
   }
 
-  /// FACET as computed before it shared the text-less path.
+  /// FACET computed on a DocID vector through the per-step vector filters.
   std::pair<size_t, std::vector<std::pair<std::string, uint64_t>>> VectorFacet(const query::Query& query) {
     auto rows = doc_store_->GetAllDocIds();
     rows = ApplyNotFilter(rows, query.not_terms, index_.get(), doc_store_.get(), kNgramSize, 0, false);
@@ -341,7 +336,7 @@ class SearchPipelineTextlessFacetTest : public SearchPipelineTextlessTest {
   }
 };
 
-TEST_F(SearchPipelineTextlessFacetTest, NotTermsAndFiltersGiveTheSameFacetAsBefore) {
+TEST_F(SearchPipelineTextlessFacetTest, NotTermsAndFiltersGiveTheSameFacetAsTheVectorPath) {
   std::vector<query::Query> queries;
   auto with_not = FacetQuery();
   with_not.not_terms = {"spam"};

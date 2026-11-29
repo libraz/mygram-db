@@ -97,10 +97,16 @@ TEST_F(SearchPipelineNullFilterTest, NotEqualStillMatchesNullRows) {
 
 namespace {
 
-/// Enough rows for the bitmap path: value, explicit NULL and omitted cycle per row.
-std::vector<storage::DocId> AddBitmapScaleRows(storage::DocumentStore& doc_store, std::vector<storage::DocId>& nulls,
-                                               std::vector<storage::DocId>& non_nulls) {
+/// Rows added by AddBitmapScaleRows, split by whether "cid" stores a value.
+struct BitmapScaleRows {
   std::vector<storage::DocId> all;
+  std::vector<storage::DocId> nulls;
+  std::vector<storage::DocId> non_nulls;
+};
+
+/// Enough rows for the bitmap path: value, explicit NULL and omitted cycle per row.
+BitmapScaleRows AddBitmapScaleRows(storage::DocumentStore& doc_store) {
+  BitmapScaleRows rows;
   for (size_t row = 0; row < kRangeBitmapMinCandidates + 300; ++row) {
     storage::FilterMap filters;
     if (row % 3 == 0) {
@@ -110,10 +116,10 @@ std::vector<storage::DocId> AddBitmapScaleRows(storage::DocumentStore& doc_store
     }
     auto doc_id = doc_store.AddDocument("bulk" + std::to_string(row), filters, "text");
     EXPECT_TRUE(doc_id.has_value());
-    all.push_back(*doc_id);
-    (row % 3 == 0 ? non_nulls : nulls).push_back(*doc_id);
+    rows.all.push_back(*doc_id);
+    (row % 3 == 0 ? rows.non_nulls : rows.nulls).push_back(*doc_id);
   }
-  return all;
+  return rows;
 }
 
 std::vector<storage::DocId> FilterRoaring(const std::vector<storage::DocId>& candidates,
@@ -124,18 +130,14 @@ std::vector<storage::DocId> FilterRoaring(const std::vector<storage::DocId>& can
   if (!filtered.has_value()) {
     return {};
   }
-  std::vector<storage::DocId> doc_ids(roaring_bitmap_get_cardinality(filtered->get()));
-  roaring_bitmap_to_uint32_array(filtered->get(), doc_ids.data());
-  return doc_ids;
+  return mygram::utils::RoaringToVector(**filtered);
 }
 
 }  // namespace
 
-TEST_F(SearchPipelineNullFilterTest, BitmapPathsSplitRowsByStoredValue) {
+TEST(SearchPipelineNullFilterBitmapScaleTest, BitmapPathsSplitRowsByStoredValue) {
   storage::DocumentStore doc_store;
-  std::vector<storage::DocId> nulls;
-  std::vector<storage::DocId> non_nulls;
-  const auto all = AddBitmapScaleRows(doc_store, nulls, non_nulls);
+  const auto [all, nulls, non_nulls] = AddBitmapScaleRows(doc_store);
   const std::vector<query::FilterCondition> is_null = {{"cid", query::FilterOp::IS_NULL, ""}};
   const std::vector<query::FilterCondition> is_not_null = {{"cid", query::FilterOp::IS_NOT_NULL, ""}};
 
@@ -145,11 +147,9 @@ TEST_F(SearchPipelineNullFilterTest, BitmapPathsSplitRowsByStoredValue) {
   EXPECT_EQ(FilterRoaring(all, is_not_null, &doc_store), non_nulls);
 }
 
-TEST_F(SearchPipelineNullFilterTest, BitmapPathsTreatUnconfiguredColumnAsNull) {
+TEST(SearchPipelineNullFilterBitmapScaleTest, BitmapPathsTreatUnconfiguredColumnAsNull) {
   storage::DocumentStore doc_store;
-  std::vector<storage::DocId> nulls;
-  std::vector<storage::DocId> non_nulls;
-  const auto all = AddBitmapScaleRows(doc_store, nulls, non_nulls);
+  const auto all = AddBitmapScaleRows(doc_store).all;
   const std::vector<query::FilterCondition> is_null = {{"no_such_column", query::FilterOp::IS_NULL, ""}};
   const std::vector<query::FilterCondition> is_not_null = {{"no_such_column", query::FilterOp::IS_NOT_NULL, ""}};
 
@@ -159,11 +159,9 @@ TEST_F(SearchPipelineNullFilterTest, BitmapPathsTreatUnconfiguredColumnAsNull) {
   EXPECT_TRUE(FilterRoaring(all, is_not_null, &doc_store).empty());
 }
 
-TEST_F(SearchPipelineNullFilterTest, BitmapPathsCombineNullTestsWithRanges) {
+TEST(SearchPipelineNullFilterBitmapScaleTest, BitmapPathsCombineNullTestsWithRanges) {
   storage::DocumentStore doc_store;
-  std::vector<storage::DocId> nulls;
-  std::vector<storage::DocId> non_nulls;
-  const auto all = AddBitmapScaleRows(doc_store, nulls, non_nulls);
+  const auto all = AddBitmapScaleRows(doc_store).all;
   const std::vector<query::FilterCondition> filters = {{"cid", query::FilterOp::IS_NOT_NULL, ""},
                                                        {"cid", query::FilterOp::GTE, "3000"}};
   const auto reference = ApplyFilters(all, filters, &doc_store);
