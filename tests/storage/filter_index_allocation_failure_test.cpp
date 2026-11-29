@@ -655,27 +655,43 @@ TEST_F(FilterIndexAllocationFailureTest, StoreUpdateFailureRetainsFiltersPrimary
  * is in neither the store nor the index.
  */
 TEST_F(FilterIndexAllocationFailureTest, BatchAddStopsAtTheDocumentItCannotIndex) {
-  DocumentStore store;
+  // pk-2 needs a bitmap for a new value, so some allowance admits pk-1 and runs
+  // out on pk-2. Raising the allowance from zero finds it without assuming how
+  // many allocations pk-1 itself takes.
   std::vector<DocumentStore::DocumentItem> documents;
-  // A NULL value needs no bitmap, so pk-1 goes in and pk-2 is the one that
-  // runs out of memory.
   documents.push_back({"pk-1", {{"category", FilterValue{std::monostate{}}}}, "one", "one"});
   documents.push_back({"pk-2", {{"category", FilterValue{std::string("news")}}}, "two", "two"});
 
-  Expected<std::vector<DocId>, Error> added =
-      MakeUnexpected(MakeError(mygram::utils::ErrorCode::kUnknown, "unset", ""));
-  {
-    FailingRoaringAllocations fail_new_values(0);
-    added = store.AddDocumentBatch(documents);
+  constexpr int64_t kMaxAllowance = 64;
+  bool stopped_after_first = false;
+  bool batch_succeeded = false;
+  for (int64_t allowance = 0; allowance <= kMaxAllowance && !batch_succeeded; ++allowance) {
+    DocumentStore store;
+    Expected<std::vector<DocId>, Error> added =
+        MakeUnexpected(MakeError(mygram::utils::ErrorCode::kUnknown, "unset", ""));
+    {
+      FailingRoaringAllocations fail_after(allowance);
+      added = store.AddDocumentBatch(documents);
+    }
+    if (added.has_value()) {
+      batch_succeeded = true;
+      continue;
+    }
+
+    EXPECT_FALSE(store.GetDocId("pk-2").has_value()) << "allowance " << allowance;
+    EXPECT_TRUE(store.FilterByValue("category", FilterValue{std::string("news")}).empty()) << "allowance " << allowance;
+    const auto pk1 = store.GetDocId("pk-1");
+    if (pk1.has_value()) {
+      stopped_after_first = true;
+      EXPECT_EQ(store.FilterByValue("category", FilterValue{std::monostate{}}), (std::vector<DocId>{*pk1}))
+          << "allowance " << allowance;
+    } else {
+      EXPECT_EQ(store.Size(), 0U) << "the batch skipped pk-1 and kept a later document, allowance " << allowance;
+    }
   }
 
-  ASSERT_FALSE(added.has_value());
-  EXPECT_FALSE(store.GetDocId("pk-2").has_value());
-  EXPECT_TRUE(store.FilterByValue("category", FilterValue{std::string("news")}).empty());
-
-  const auto pk1 = store.GetDocId("pk-1");
-  ASSERT_TRUE(pk1.has_value()) << "a document the batch reported no problem with is gone";
-  EXPECT_EQ(store.FilterByValue("category", FilterValue{std::monostate{}}), (std::vector<DocId>{*pk1}));
+  EXPECT_TRUE(batch_succeeded) << "the batch never succeeded within " << kMaxAllowance << " allocations";
+  EXPECT_TRUE(stopped_after_first) << "no allowance admitted pk-1 and then ran out on pk-2";
 }
 
 }  // namespace

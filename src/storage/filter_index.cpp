@@ -20,16 +20,12 @@
 #include "utils/endian_utils.h"
 #include "utils/fd_guard.h"
 #include "utils/numeric_parse.h"
+#include "utils/roaring_staged_edit.h"
 #include "utils/string_utils.h"
 
 namespace mygramdb::storage {
 
 namespace {
-
-using ::roaring_array_t;
-using roaring::internal::array_container_t;
-using roaring::internal::bitset_container_t;
-using roaring::internal::container_t;
 
 enum class BitmapEditKind : uint8_t { kAdd, kRemove };
 
@@ -37,18 +33,10 @@ struct BitmapEdit {
   std::string column;
   std::string key;
   BitmapEditKind kind = BitmapEditKind::kAdd;
-  int32_t container_index = -1;
   bool new_bitmap = false;
   bool placeholder_inserted = false;
   bool bitmap_column_inserted = false;
-  mygram::utils::RoaringBitmapPtr staged_bitmap;
-  std::unique_ptr<array_container_t, decltype(&roaring::internal::array_container_free)> staged_array{
-      nullptr, roaring::internal::array_container_free};
-  std::unique_ptr<bitset_container_t, decltype(&roaring::internal::bitset_container_free)> staged_bitset{
-      nullptr, roaring::internal::bitset_container_free};
-  bool insert_container = false;
-  bool erase_container = false;
-  bool shrink_bitset = false;
+  mygram::utils::RoaringStagedEdit staged;
 };
 
 struct ColumnDelta {
@@ -60,94 +48,6 @@ struct ColumnDelta {
 mygram::utils::Expected<void, mygram::utils::Error> StorageWriteFailure(const char* message) {
   return mygram::utils::MakeUnexpected(
       mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageWriteError, message, ""));
-}
-
-int32_t FindContainerIndex(const roaring_array_t& array, uint16_t key) {
-  return roaring::internal::ra_get_index(&array, key);
-}
-
-bool ValidateBitmapStructure(const roaring_bitmap_t* bitmap) {
-  if (bitmap == nullptr) {
-    return false;
-  }
-  const roaring_array_t& array = bitmap->high_low_container;
-  if (array.flags != 0 || array.size < 0 || array.size > 65536 || array.allocation_size < array.size ||
-      array.allocation_size > 65536) {
-    return false;
-  }
-  if (array.allocation_size > 0 &&
-      (array.containers == nullptr || array.keys == nullptr || array.typecodes == nullptr)) {
-    return false;
-  }
-  return true;
-}
-
-bool ValidateContainerAt(const roaring_array_t& array, int32_t index) {
-  if (index < 0 || index >= array.size || array.containers[index] == nullptr) {
-    return false;
-  }
-  switch (array.typecodes[index]) {
-    case ARRAY_CONTAINER_TYPE: {
-      const auto* container = static_cast<const array_container_t*>(array.containers[index]);
-      if (container->cardinality <= 0 || container->cardinality > roaring::internal::DEFAULT_MAX_SIZE ||
-          container->capacity < container->cardinality || container->capacity > roaring::internal::DEFAULT_MAX_SIZE ||
-          (container->capacity > 0 && container->array == nullptr)) {
-        return false;
-      }
-      return true;
-    }
-    case BITSET_CONTAINER_TYPE: {
-      const auto* container = static_cast<const bitset_container_t*>(array.containers[index]);
-      return container->cardinality > 0 && container->cardinality <= (1 << 16) && container->words != nullptr;
-    }
-    default:
-      return false;
-  }
-}
-
-bool BitmapContains(const roaring_bitmap_t* bitmap, uint32_t value) {
-  const roaring_array_t& array = bitmap->high_low_container;
-  const int32_t index = FindContainerIndex(array, static_cast<uint16_t>(value >> 16));
-  if (index < 0) {
-    return false;
-  }
-  const uint16_t low = static_cast<uint16_t>(value);
-  if (array.typecodes[index] == ARRAY_CONTAINER_TYPE) {
-    return roaring::internal::array_container_contains(static_cast<const array_container_t*>(array.containers[index]),
-                                                       low);
-  }
-  return roaring::internal::bitset_container_get(static_cast<const bitset_container_t*>(array.containers[index]), low);
-}
-
-int32_t ArrayGrowthCapacity(int32_t cardinality) {
-  int32_t capacity = std::max<int32_t>(4, cardinality + cardinality / 2);
-  return std::min<int32_t>(capacity, roaring::internal::DEFAULT_MAX_SIZE);
-}
-
-void CopyArrayWithAddedValue(const array_container_t& source, uint16_t value, array_container_t* destination) {
-  const int32_t insertion =
-      static_cast<int32_t>(std::lower_bound(source.array, source.array + source.cardinality, value) - source.array);
-  std::copy(source.array, source.array + insertion, destination->array);
-  destination->array[insertion] = value;
-  std::copy(source.array + insertion, source.array + source.cardinality, destination->array + insertion + 1);
-  destination->cardinality = source.cardinality + 1;
-}
-
-void CopyBitsetToArrayWithoutValue(const bitset_container_t& source, uint16_t value, array_container_t* destination) {
-  int32_t position = 0;
-  for (uint32_t low = 0; low < (1U << 16); ++low) {
-    if (low != value && roaring::internal::bitset_container_get(&source, static_cast<uint16_t>(low))) {
-      destination->array[position++] = static_cast<uint16_t>(low);
-    }
-  }
-  destination->cardinality = position;
-}
-
-void CopyArrayToBitsetWithAddedValue(const array_container_t& source, uint16_t value, bitset_container_t* destination) {
-  for (int32_t index = 0; index < source.cardinality; ++index) {
-    roaring::internal::bitset_container_add(destination, source.array[index]);
-  }
-  roaring::internal::bitset_container_add(destination, value);
 }
 
 }  // namespace
@@ -233,44 +133,36 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
       }
     }
 
-    // Validate every old membership and prepare all new memberships without changing bitmap contents.
+    // Validate and stage every bitmap change; no bitmap content changes before commit.
     for (auto& edit : edits) {
+      roaring_bitmap_t* existing_bitmap = nullptr;
       const auto column_iter = eq_bitmaps_.find(edit.column);
-      const mygram::utils::RoaringBitmapPtr* existing_bitmap = nullptr;
       if (column_iter != eq_bitmaps_.end()) {
         const auto value_iter = column_iter->second.find(edit.key);
         if (value_iter != column_iter->second.end()) {
-          existing_bitmap = &value_iter->second;
+          if (!value_iter->second) {
+            return StorageWriteFailure("Filter index bitmap structure is inconsistent");
+          }
+          existing_bitmap = value_iter->second.get();
         }
-      }
-      const bool has_bitmap = existing_bitmap != nullptr;
-      if (has_bitmap && (!*existing_bitmap || !ValidateBitmapStructure(existing_bitmap->get()))) {
-        return StorageWriteFailure("Filter index bitmap structure is inconsistent");
       }
       if (edit.kind == BitmapEditKind::kRemove) {
-        if (!has_bitmap) {
+        if (existing_bitmap == nullptr) {
           return StorageWriteFailure("Filter index removal membership is inconsistent");
         }
+        auto staged = edit.staged.PrepareRemove(existing_bitmap, raw_doc_id);
+        if (!staged) {
+          return mygram::utils::MakeUnexpected(staged.error());
+        }
+        continue;
       }
-      if (has_bitmap) {
-        const int32_t index =
-            FindContainerIndex(existing_bitmap->get()->high_low_container, static_cast<uint16_t>(raw_doc_id >> 16));
-        edit.container_index = index;
-        if (index >= 0 && !ValidateContainerAt(existing_bitmap->get()->high_low_container, index)) {
-          return StorageWriteFailure("Filter index bitmap container is inconsistent");
-        }
-        const bool contains = index >= 0 && BitmapContains(existing_bitmap->get(), raw_doc_id);
-        if (edit.kind == BitmapEditKind::kRemove && !contains) {
-          return StorageWriteFailure("Filter index removal membership is inconsistent");
-        }
-        if (edit.kind == BitmapEditKind::kAdd && contains) {
-          return StorageWriteFailure("Filter index addition membership is inconsistent");
-        }
-      } else if (edit.kind == BitmapEditKind::kRemove) {
-        return StorageWriteFailure("Filter index removal membership is inconsistent");
-      } else {
-        edit.new_bitmap = true;
+      edit.new_bitmap = existing_bitmap == nullptr;
+      if (edit.new_bitmap) {
         ++new_bitmap_entries;
+      }
+      auto staged = edit.staged.PrepareAdd(existing_bitmap, raw_doc_id);
+      if (!staged) {
+        return mygram::utils::MakeUnexpected(staged.error());
       }
     }
 
@@ -347,126 +239,15 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
       }
     }
 
-    // Stage the Roaring allocations and per-container edits. The only existing bitmap storage
-    // change during preparation is a capacity reserve for a future high-key insertion.
-    for (auto& edit : edits) {
-      if (edit.kind != BitmapEditKind::kAdd) {
-        continue;
-      }
-      const uint16_t high = static_cast<uint16_t>(raw_doc_id >> 16);
-      const uint16_t low = static_cast<uint16_t>(raw_doc_id);
-      if (edit.new_bitmap) {
-        edit.staged_bitmap.reset(roaring_bitmap_create_with_capacity(1));
-        if (!edit.staged_bitmap) {
-          return StorageWriteFailure("Failed to allocate filter bitmap");
-        }
-        edit.staged_array.reset(roaring::internal::array_container_create_given_capacity(1));
-        if (!edit.staged_array) {
-          return StorageWriteFailure("Failed to allocate filter bitmap container");
-        }
-        edit.staged_array->array[0] = low;
-        edit.staged_array->cardinality = 1;
-        roaring::internal::ra_insert_new_key_value_at(&edit.staged_bitmap->high_low_container, 0, high,
-                                                      static_cast<container_t*>(edit.staged_array.get()),
-                                                      ARRAY_CONTAINER_TYPE);
-        edit.staged_array.release();
-        continue;
-      }
-
-      auto column_iter = eq_bitmaps_.find(edit.column);
-      auto value_iter = column_iter->second.find(edit.key);
-      roaring_bitmap_t* bitmap = value_iter->second.get();
-      roaring_array_t& array = bitmap->high_low_container;
-      const int32_t index = FindContainerIndex(array, high);
-      edit.container_index = index;
-      if (index < 0) {
-        edit.staged_array.reset(roaring::internal::array_container_create_given_capacity(1));
-        if (!edit.staged_array) {
-          return StorageWriteFailure("Failed to allocate filter bitmap container");
-        }
-        edit.staged_array->array[0] = low;
-        edit.staged_array->cardinality = 1;
-        if (!roaring::internal::extend_array(&array, 1)) {
-          return StorageWriteFailure("Failed to grow filter bitmap container index");
-        }
-        edit.insert_container = true;
-        continue;
-      }
-
-      if (array.typecodes[index] == ARRAY_CONTAINER_TYPE) {
-        const auto* source = static_cast<const array_container_t*>(array.containers[index]);
-        if (source->cardinality < roaring::internal::DEFAULT_MAX_SIZE) {
-          if (source->cardinality >= source->capacity) {
-            edit.staged_array.reset(
-                roaring::internal::array_container_create_given_capacity(ArrayGrowthCapacity(source->cardinality)));
-            if (!edit.staged_array) {
-              return StorageWriteFailure("Failed to grow filter bitmap array container");
-            }
-            CopyArrayWithAddedValue(*source, low, edit.staged_array.get());
-          }
-        } else {
-          edit.staged_bitset.reset(roaring::internal::bitset_container_create());
-          if (!edit.staged_bitset) {
-            return StorageWriteFailure("Failed to promote filter bitmap to bitset container");
-          }
-          CopyArrayToBitsetWithAddedValue(*source, low, edit.staged_bitset.get());
-        }
-      }
-    }
-
-    // Bitset-to-array conversion is optional. If it cannot be allocated, commit the removal in-place.
-    for (auto& edit : edits) {
-      if (edit.kind != BitmapEditKind::kRemove) {
-        continue;
-      }
-      const uint16_t high = static_cast<uint16_t>(raw_doc_id >> 16);
-      const uint16_t low = static_cast<uint16_t>(raw_doc_id);
-      auto column_iter = eq_bitmaps_.find(edit.column);
-      auto value_iter = column_iter->second.find(edit.key);
-      roaring_array_t& array = value_iter->second->high_low_container;
-      const int32_t index = FindContainerIndex(array, high);
-      edit.container_index = index;
-      const int32_t cardinality = array.typecodes[index] == ARRAY_CONTAINER_TYPE
-                                      ? static_cast<array_container_t*>(array.containers[index])->cardinality
-                                      : static_cast<bitset_container_t*>(array.containers[index])->cardinality;
-      edit.erase_container = cardinality == 1;
-      if (array.typecodes[index] == BITSET_CONTAINER_TYPE && cardinality == roaring::internal::DEFAULT_MAX_SIZE + 1) {
-        edit.staged_array.reset(
-            roaring::internal::array_container_create_given_capacity(roaring::internal::DEFAULT_MAX_SIZE));
-        if (edit.staged_array) {
-          CopyBitsetToArrayWithoutValue(*static_cast<const bitset_container_t*>(array.containers[index]), low,
-                                        edit.staged_array.get());
-          edit.shrink_bitset = true;
-        }
-      }
-    }
-
-    // All required allocations and structural checks succeeded. Commit is allocation-free.
+    // Every allocation and structural check succeeded. Commit is allocation-free.
     for (auto& edit : edits) {
       if (edit.kind != BitmapEditKind::kRemove) {
         continue;
       }
       auto column_iter = eq_bitmaps_.find(edit.column);
       auto value_iter = column_iter->second.find(edit.key);
-      roaring_bitmap_t* bitmap = value_iter->second.get();
-      roaring_array_t& array = bitmap->high_low_container;
-      const uint16_t low = static_cast<uint16_t>(raw_doc_id);
-      if (edit.erase_container) {
-        roaring::internal::ra_remove_at_index_and_free(&array, edit.container_index);
-      } else if (edit.shrink_bitset) {
-        roaring::internal::container_t* old_container = array.containers[edit.container_index];
-        const uint8_t old_type = array.typecodes[edit.container_index];
-        array.containers[edit.container_index] = static_cast<container_t*>(edit.staged_array.release());
-        array.typecodes[edit.container_index] = ARRAY_CONTAINER_TYPE;
-        roaring::internal::container_free(old_container, old_type);
-      } else if (array.typecodes[edit.container_index] == ARRAY_CONTAINER_TYPE) {
-        roaring::internal::array_container_remove(
-            static_cast<array_container_t*>(array.containers[edit.container_index]), low);
-      } else {
-        roaring::internal::bitset_container_remove(
-            static_cast<bitset_container_t*>(array.containers[edit.container_index]), low);
-      }
-      if (roaring_bitmap_is_empty(bitmap)) {
+      edit.staged.Commit();
+      if (roaring_bitmap_is_empty(value_iter->second.get())) {
         column_iter->second.erase(value_iter);
         if (column_iter->second.empty()) {
           eq_bitmaps_.erase(column_iter);
@@ -480,34 +261,10 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
       if (edit.new_bitmap) {
         auto column_iter = eq_bitmaps_.find(edit.column);
         auto value_iter = column_iter->second.find(edit.key);
-        value_iter->second = std::move(edit.staged_bitmap);
+        value_iter->second = edit.staged.TakeCreatedBitmap();
         continue;
       }
-      auto column_iter = eq_bitmaps_.find(edit.column);
-      auto value_iter = column_iter->second.find(edit.key);
-      roaring_array_t& array = value_iter->second->high_low_container;
-      const uint16_t high = static_cast<uint16_t>(raw_doc_id >> 16);
-      const uint16_t low = static_cast<uint16_t>(raw_doc_id);
-      if (edit.insert_container) {
-        const int32_t insertion = -edit.container_index - 1;
-        roaring::internal::ra_insert_new_key_value_at(
-            &array, insertion, high, static_cast<container_t*>(edit.staged_array.release()), ARRAY_CONTAINER_TYPE);
-      } else if (edit.staged_array) {
-        container_t* old_container = array.containers[edit.container_index];
-        array.containers[edit.container_index] = static_cast<container_t*>(edit.staged_array.release());
-        roaring::internal::container_free(old_container, ARRAY_CONTAINER_TYPE);
-      } else if (edit.staged_bitset) {
-        container_t* old_container = array.containers[edit.container_index];
-        array.containers[edit.container_index] = static_cast<container_t*>(edit.staged_bitset.release());
-        array.typecodes[edit.container_index] = BITSET_CONTAINER_TYPE;
-        roaring::internal::container_free(old_container, ARRAY_CONTAINER_TYPE);
-      } else if (array.typecodes[edit.container_index] == ARRAY_CONTAINER_TYPE) {
-        roaring::internal::array_container_add(static_cast<array_container_t*>(array.containers[edit.container_index]),
-                                               low);
-      } else {
-        roaring::internal::bitset_container_add(
-            static_cast<bitset_container_t*>(array.containers[edit.container_index]), low);
-      }
+      edit.staged.Commit();
     }
 
     for (const auto& column : columns) {
@@ -599,6 +356,16 @@ void FilterIndex::RemoveDocument(DocId doc_id, const FilterMap& filters) {
     std::terminate();
   };
   const uint32_t raw_doc_id = static_cast<uint32_t>(doc_id);
+  const auto find_bitmap = [this](const std::string& column, const FilterValue& value) -> roaring_bitmap_t* {
+    auto column_iter = eq_bitmaps_.find(column);
+    if (column_iter == eq_bitmaps_.end()) {
+      return nullptr;
+    }
+    SerializedValueStorage storage{};
+    const SerializedValueProbe probe = MakeSerializedValueProbe(value, storage);
+    auto value_iter = column_iter->second.find(probe);
+    return value_iter == column_iter->second.end() ? nullptr : value_iter->second.get();
+  };
 
   // Validate every membership and reference count before changing any bitmap.
   for (const auto& [column, value] : filters) {
@@ -609,28 +376,12 @@ void FilterIndex::RemoveDocument(DocId doc_id, const FilterMap& filters) {
     if (std::holds_alternative<std::monostate>(value)) {
       continue;
     }
-
-    auto column_iter = eq_bitmaps_.find(column);
-    if (column_iter == eq_bitmaps_.end()) {
-      invariant_failure();
-    }
-    SerializedValueStorage storage{};
-    const SerializedValueProbe probe = MakeSerializedValueProbe(value, storage);
-    const auto value_iter = column_iter->second.find(probe);
-    if (value_iter == column_iter->second.end() || !value_iter->second ||
-        !ValidateBitmapStructure(value_iter->second.get())) {
-      invariant_failure();
-    }
-    const int32_t index =
-        FindContainerIndex(value_iter->second->high_low_container, static_cast<uint16_t>(raw_doc_id >> 16));
-    if (index < 0 || !ValidateContainerAt(value_iter->second->high_low_container, index) ||
-        !BitmapContains(value_iter->second.get(), raw_doc_id)) {
+    if (!mygram::utils::RoaringStagedEdit::CheckRemove(find_bitmap(column, value), raw_doc_id)) {
       invariant_failure();
     }
   }
 
-  // Commit uses only in-place bitmap operations and map erases. A shrink allocation
-  // is optional: if it fails, remove the id from the existing bitset container.
+  // Removal staging cannot fail on allocation, so each column is staged and committed in turn.
   for (const auto& [column, value] : filters) {
     if (!std::holds_alternative<std::monostate>(value)) {
       auto column_iter = eq_bitmaps_.find(column);
@@ -638,36 +389,11 @@ void FilterIndex::RemoveDocument(DocId doc_id, const FilterMap& filters) {
       const SerializedValueProbe probe = MakeSerializedValueProbe(value, storage);
       auto value_iter = column_iter->second.find(probe);
       roaring_bitmap_t* bitmap = value_iter->second.get();
-      roaring_array_t& array = bitmap->high_low_container;
-      const uint16_t high = static_cast<uint16_t>(raw_doc_id >> 16);
-      const uint16_t low = static_cast<uint16_t>(raw_doc_id);
-      const int32_t index = FindContainerIndex(array, high);
-      const bool is_array = array.typecodes[index] == ARRAY_CONTAINER_TYPE;
-      const int32_t cardinality = is_array ? static_cast<array_container_t*>(array.containers[index])->cardinality
-                                           : static_cast<bitset_container_t*>(array.containers[index])->cardinality;
-
-      if (cardinality == 1) {
-        roaring::internal::ra_remove_at_index_and_free(&array, index);
-      } else if (!is_array && cardinality == roaring::internal::DEFAULT_MAX_SIZE + 1) {
-        std::unique_ptr<array_container_t, decltype(&roaring::internal::array_container_free)> staged_array(
-            roaring::internal::array_container_create_given_capacity(roaring::internal::DEFAULT_MAX_SIZE),
-            roaring::internal::array_container_free);
-        if (staged_array) {
-          CopyBitsetToArrayWithoutValue(*static_cast<const bitset_container_t*>(array.containers[index]), low,
-                                        staged_array.get());
-          container_t* old_container = array.containers[index];
-          array.containers[index] = static_cast<container_t*>(staged_array.release());
-          array.typecodes[index] = ARRAY_CONTAINER_TYPE;
-          roaring::internal::container_free(old_container, BITSET_CONTAINER_TYPE);
-        } else {
-          roaring::internal::bitset_container_remove(static_cast<bitset_container_t*>(array.containers[index]), low);
-        }
-      } else if (is_array) {
-        roaring::internal::array_container_remove(static_cast<array_container_t*>(array.containers[index]), low);
-      } else {
-        roaring::internal::bitset_container_remove(static_cast<bitset_container_t*>(array.containers[index]), low);
+      mygram::utils::RoaringStagedEdit edit;
+      if (!edit.PrepareRemove(bitmap, raw_doc_id)) {
+        invariant_failure();
       }
-
+      edit.Commit();
       if (roaring_bitmap_is_empty(bitmap)) {
         column_iter->second.erase(value_iter);
         if (column_iter->second.empty()) {

@@ -9,6 +9,7 @@ add_library(mygramdb_utils STATIC
   safe_path.cpp
   sql_utils.cpp
   periodic_worker.cpp
+  roaring_staged_edit.cpp
   log_manager.cpp
 )
 
