@@ -256,6 +256,39 @@ static bool V2FieldAvailable(uint32_t struct_size, size_t offset, size_t field_s
   return static_cast<size_t>(struct_size) >= offset + field_size;
 }
 
+/// Map a C query mode; false for a value outside the enum.
+static bool ToQueryMode(MygramQueryMode_C mode, QueryMode* out) {
+  switch (mode) {
+    case MYGRAM_QUERY_LITERAL:
+      *out = QueryMode::kLiteral;
+      return true;
+    case MYGRAM_QUERY_BOOLEAN:
+      *out = QueryMode::kBoolean;
+      return true;
+    case MYGRAM_QUERY_MATCH_ALL:
+      *out = QueryMode::kMatchAll;
+      return true;
+  }
+  return false;
+}
+
+/// Convert typed C filters; false for a NULL key, an unknown operator, or a NULL value on a value-taking operator.
+static bool ToFilterConditions(const MygramFilter_C* filters, size_t count, std::vector<FilterCondition>* out) {
+  out->reserve(count);
+  for (size_t i = 0; i < count; ++i) {
+    const auto& filter = filters[i];
+    if (filter.key == nullptr || filter.op < MYGRAM_FILTER_EQ || filter.op > MYGRAM_FILTER_IS_NOT_NULL) {
+      return false;
+    }
+    const bool takes_value = filter.op != MYGRAM_FILTER_IS_NULL && filter.op != MYGRAM_FILTER_IS_NOT_NULL;
+    if (takes_value && filter.value == nullptr) {
+      return false;
+    }
+    out->push_back({filter.key, static_cast<FilterOp>(filter.op), filter.value != nullptr ? filter.value : ""});
+  }
+  return true;
+}
+
 static void record_c_api_exception(MygramClient_C* client, const char* message) noexcept {
   if (client == nullptr) {
     return;
@@ -316,6 +349,7 @@ namespace {
 #define mygramclient_search_advanced mygramclient_search_advanced_impl
 #define mygramclient_count mygramclient_count_impl
 #define mygramclient_count_advanced mygramclient_count_advanced_impl
+#define mygramclient_count_with_options mygramclient_count_with_options_impl
 #define mygramclient_facet mygramclient_facet_impl
 #define mygramclient_facet_paged mygramclient_facet_paged_impl
 #define mygramclient_facet_advanced mygramclient_facet_advanced_impl
@@ -374,6 +408,8 @@ int mygramclient_count_advanced_impl(MygramClient_C* client, const char* table, 
                                      const char** and_terms, size_t and_count, const char** not_terms, size_t not_count,
                                      const char** filter_keys, const char** filter_values, size_t filter_count,
                                      uint64_t* count);
+int mygramclient_count_with_options_impl(MygramClient_C* client, const char* table, const char* query,
+                                         const MygramCountOptions_C* options, uint64_t* out_count);
 int mygramclient_facet_paged_impl(MygramClient_C* client, const char* table, const char* column, const char* query,
                                   uint32_t limit, uint32_t offset, MygramFacetResult_C** result);
 int mygramclient_facet_advanced_impl(MygramClient_C* client, const char* table, const char* column, const char* query,
@@ -633,9 +669,8 @@ int mygramclient_search_with_options(MygramClient_C* client, const char* table, 
   if (result != nullptr) {
     *result = nullptr;
   }
-  if (client == nullptr || client->client == nullptr || table == nullptr || query == nullptr || options == nullptr ||
-      result == nullptr) {
-    return invalid_argument(client, "Invalid argument: client, table, query, options, and result must not be NULL");
+  if (client == nullptr || client->client == nullptr || table == nullptr || options == nullptr || result == nullptr) {
+    return invalid_argument(client, "Invalid argument: client, table, options, and result must not be NULL");
   }
   constexpr size_t kMinimumSize = offsetof(MygramSearchOptions_C, offset) + sizeof(uint32_t);
   if (options->struct_size < kMinimumSize) {
@@ -707,23 +742,18 @@ int mygramclient_search_with_options(MygramClient_C* client, const char* table, 
     }
     cpp_options.highlight = std::move(highlight);
   }
-  if (field_available(offsetof(MygramSearchOptions_C, query_mode), sizeof(options->query_mode))) {
-    if (options->query_mode != MYGRAM_QUERY_LITERAL && options->query_mode != MYGRAM_QUERY_BOOLEAN) {
-      return invalid_argument(client, "Invalid argument: query_mode must be literal or boolean");
-    }
-    cpp_options.query_mode = options->query_mode == MYGRAM_QUERY_BOOLEAN ? QueryMode::kBoolean : QueryMode::kLiteral;
+  if (field_available(offsetof(MygramSearchOptions_C, query_mode), sizeof(options->query_mode)) &&
+      !ToQueryMode(options->query_mode, &cpp_options.query_mode)) {
+    return invalid_argument(client, "Invalid argument: query_mode must be literal, boolean or match-all");
   }
-  cpp_options.filters.reserve(filter_count);
-  for (size_t i = 0; i < filter_count; ++i) {
-    const auto& filter = filters[i];
-    if (filter.key == nullptr || filter.value == nullptr || filter.op < MYGRAM_FILTER_EQ ||
-        filter.op > MYGRAM_FILTER_LTE) {
-      return invalid_argument(client, "Invalid argument: malformed typed filter");
-    }
-    cpp_options.filters.push_back({filter.key, static_cast<FilterOp>(filter.op), filter.value});
+  if (query == nullptr && cpp_options.query_mode != QueryMode::kMatchAll) {
+    return invalid_argument(client, "Invalid argument: query must not be NULL unless query_mode is match-all");
+  }
+  if (!ToFilterConditions(filters, filter_count, &cpp_options.filters)) {
+    return invalid_argument(client, "Invalid argument: malformed typed filter");
   }
 
-  auto response = client->client->Search(table, query, cpp_options);
+  auto response = client->client->Search(table, query != nullptr ? query : "", cpp_options);
   if (!response) {
     set_last_error(client, response.error());
     return -1;
@@ -860,21 +890,76 @@ int mygramclient_count_advanced(MygramClient_C* client, const char* table, const
     return invalid_argument(client, "Invalid argument: term and filter arrays must not contain NULL");
   }
 
-  // Convert C arrays to C++ vectors
-  auto and_terms_vec = CArrayToVector(and_terms, and_count);
-  auto not_terms_vec = CArrayToVector(not_terms, not_count);
-  auto filters_vec = CFilterArraysToVector(filter_keys, filter_values, filter_count);
+  std::vector<MygramFilter_C> typed_filters(filter_count);
+  for (size_t i = 0; i < filter_count; ++i) {
+    typed_filters[i] = {filter_keys[i], MYGRAM_FILTER_EQ, filter_values[i]};
+  }
+  MygramCountOptions_C options = {};
+  options.struct_size = sizeof(options);
+  options.query_mode = MYGRAM_QUERY_LITERAL;
+  options.and_terms = and_terms;
+  options.and_count = and_count;
+  options.not_terms = not_terms;
+  options.not_count = not_count;
+  options.filters = typed_filters.data();
+  options.filter_count = filter_count;
+  return mygramclient_count_with_options(client, table, query, &options, count);
+}
 
-  auto count_result = client->client->Count(table, query, and_terms_vec, not_terms_vec, filters_vec);
+int mygramclient_count_with_options(MygramClient_C* client, const char* table, const char* query,
+                                    const MygramCountOptions_C* options, uint64_t* out_count) {
+  if (out_count != nullptr) {
+    *out_count = 0;
+  }
+  if (client == nullptr || client->client == nullptr || table == nullptr || options == nullptr ||
+      out_count == nullptr) {
+    return invalid_argument(client, "Invalid argument: client, table, options, and out_count must not be NULL");
+  }
+  constexpr size_t kMinimumSize = offsetof(MygramCountOptions_C, query_mode) + sizeof(MygramQueryMode_C);
+  if (options->struct_size < kMinimumSize) {
+    return invalid_argument(client, "Invalid argument: count options struct_size is too small");
+  }
 
+  CountOptions cpp_options;
+  if (!ToQueryMode(options->query_mode, &cpp_options.query_mode)) {
+    return invalid_argument(client, "Invalid argument: query_mode must be literal, boolean or match-all");
+  }
+  if (query == nullptr && cpp_options.query_mode != QueryMode::kMatchAll) {
+    return invalid_argument(client, "Invalid argument: query must not be NULL unless query_mode is match-all");
+  }
+
+  const auto field_available = [options](size_t offset, size_t size) {
+    return V2FieldAvailable(options->struct_size, offset, size);
+  };
+  const bool has_and = field_available(offsetof(MygramCountOptions_C, and_count), sizeof(options->and_count));
+  const bool has_not = field_available(offsetof(MygramCountOptions_C, not_count), sizeof(options->not_count));
+  const bool has_filters = field_available(offsetof(MygramCountOptions_C, filter_count), sizeof(options->filter_count));
+  if ((has_and && options->and_count > 0 && options->and_terms == nullptr) ||
+      (has_not && options->not_count > 0 && options->not_terms == nullptr) ||
+      (has_filters && options->filter_count > 0 && options->filters == nullptr)) {
+    return invalid_argument(client, "Invalid argument: option array is NULL while its count is non-zero");
+  }
+  const auto and_terms = has_and ? options->and_terms : nullptr;
+  const size_t and_count = and_terms != nullptr ? options->and_count : 0;
+  const auto not_terms = has_not ? options->not_terms : nullptr;
+  const size_t not_count = not_terms != nullptr ? options->not_count : 0;
+  const auto filters = has_filters ? options->filters : nullptr;
+  const size_t filter_count = filters != nullptr ? options->filter_count : 0;
+  if (CArrayContainsNull(and_terms, and_count) || CArrayContainsNull(not_terms, not_count)) {
+    return invalid_argument(client, "Invalid argument: option term arrays must not contain NULL");
+  }
+  cpp_options.and_terms = CArrayToVector(and_terms, and_count);
+  cpp_options.not_terms = CArrayToVector(not_terms, not_count);
+  if (!ToFilterConditions(filters, filter_count, &cpp_options.filters)) {
+    return invalid_argument(client, "Invalid argument: malformed typed filter");
+  }
+
+  auto count_result = client->client->Count(table, query != nullptr ? query : "", cpp_options);
   if (!count_result) {
     set_last_error(client, count_result.error());
     return -1;
   }
-
-  auto& resp = *count_result;
-  *count = resp.count;
-
+  *out_count = count_result->count;
   clear_last_error(client);
   return 0;
 }
@@ -1551,6 +1636,7 @@ void mygramclient_free_parsed_expression(MygramParsedExpression_C* parsed) {
 #undef mygramclient_search_advanced
 #undef mygramclient_count
 #undef mygramclient_count_advanced
+#undef mygramclient_count_with_options
 #undef mygramclient_facet
 #undef mygramclient_facet_paged
 #undef mygramclient_facet_advanced
@@ -1690,6 +1776,15 @@ int mygramclient_count_advanced(MygramClient_C* client, const char* table, const
     return mygramclient_count_advanced_impl(client, table, query, and_terms, and_count, not_terms, not_count,
                                             filter_keys, filter_values, filter_count, count);
   });
+}
+
+int mygramclient_count_with_options(MygramClient_C* client, const char* table, const char* query,
+                                    const MygramCountOptions_C* options, uint64_t* out_count) {
+  if (out_count != nullptr) {
+    *out_count = 0;
+  }
+  return c_api_guard(client, -1,
+                     [&]() { return mygramclient_count_with_options_impl(client, table, query, options, out_count); });
 }
 
 DEFINE_C_INT_POINTER_OUT_WRAPPER(mygramclient_facet, client, result, (client, table, column, query, limit, result),

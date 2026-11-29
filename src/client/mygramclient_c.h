@@ -113,11 +113,14 @@ typedef enum {
   MYGRAM_FILTER_GTE = 3,
   MYGRAM_FILTER_LT = 4,
   MYGRAM_FILTER_LTE = 5,
+  MYGRAM_FILTER_IS_NULL = 6,      // No stored value in the column; value must be NULL or ""
+  MYGRAM_FILTER_IS_NOT_NULL = 7,  // A stored value in the column; value must be NULL or ""
 } MygramFilterOp_C;
 
 typedef enum {
   MYGRAM_QUERY_LITERAL = 0,
   MYGRAM_QUERY_BOOLEAN = 1,
+  MYGRAM_QUERY_MATCH_ALL = 2,  // No search expression; query must be NULL or ""
 } MygramQueryMode_C;
 
 typedef struct {
@@ -125,6 +128,20 @@ typedef struct {
   MygramFilterOp_C op;
   const char* value;
 } MygramFilter_C;
+
+typedef struct {
+  // Size known by the caller. The prefix through query_mode is mandatory; fields
+  // beyond struct_size are ignored and treated as empty so future appended
+  // fields remain ABI-compatible with older callers.
+  uint32_t struct_size;
+  MygramQueryMode_C query_mode;
+  const char* const* and_terms;
+  size_t and_count;
+  const char* const* not_terms;
+  size_t not_count;
+  const MygramFilter_C* filters;
+  size_t filter_count;
+} MygramCountOptions_C;
 
 typedef struct {
   // Size known by the caller. The prefix through offset is mandatory; fields
@@ -252,7 +269,11 @@ int mygramclient_search_raw_with_highlights(MygramClient_C* client, const char* 
                                             uint32_t limit, uint32_t offset,
                                             MygramSearchResultWithHighlights_C** result);
 
-/** Search through the complete typed FILTER/FUZZY/HIGHLIGHT surface. */
+/**
+ * Search through the complete typed FILTER/FUZZY/HIGHLIGHT surface. query may be NULL
+ * in MYGRAM_QUERY_MATCH_ALL mode; literal and boolean modes reject an empty or
+ * whitespace-only query before sending.
+ */
 int mygramclient_search_with_options(MygramClient_C* client, const char* table, const char* query,
                                      const MygramSearchOptions_C* options, MygramSearchResultWithHighlights_C** result);
 
@@ -339,6 +360,21 @@ int mygramclient_count(MygramClient_C* client, const char* table, const char* qu
 int mygramclient_count_advanced(MygramClient_C* client, const char* table, const char* query, const char** and_terms,
                                 size_t and_count, const char** not_terms, size_t not_count, const char** filter_keys,
                                 const char** filter_values, size_t filter_count, uint64_t* count);
+
+/**
+ * @brief Count matching documents with typed FILTER operators and an explicit query mode
+ *
+ * Literal and boolean modes reject an empty or whitespace-only query before sending.
+ *
+ * @param client Client handle
+ * @param table Table name
+ * @param query Search query text; NULL or "" in MYGRAM_QUERY_MATCH_ALL mode
+ * @param options Count clauses (struct_size must be set)
+ * @param out_count Output count
+ * @return 0 on success, -1 on error
+ */
+int mygramclient_count_with_options(MygramClient_C* client, const char* table, const char* query,
+                                    const MygramCountOptions_C* options, uint64_t* out_count);
 
 /**
  * @brief Count matching documents by facet column value

@@ -22,6 +22,7 @@
 #define SO_NOSIGPIPE 0x1022
 #endif
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -106,8 +107,50 @@ std::string_view FilterOpToWire(FilterOp op) {
       return "<";
     case FilterOp::kLessThanOrEqual:
       return "<=";
+    case FilterOp::kIsNull:
+      return "IS NULL";
+    case FilterOp::kIsNotNull:
+      return "IS NOT NULL";
   }
   return "=";
+}
+
+bool FilterOpTakesValue(FilterOp op) {
+  return op != FilterOp::kIsNull && op != FilterOp::kIsNotNull;
+}
+
+/// The search expression after the table name; nothing in match-all mode.
+void AppendSearchExpression(std::ostringstream& cmd, const std::string& query, QueryMode mode) {
+  if (mode == QueryMode::kMatchAll) {
+    return;
+  }
+  // Boolean mode sends the expression unquoted so the server parses its operators.
+  cmd << ' ' << (mode == QueryMode::kBoolean ? query : detail::QuoteWireToken(query));
+}
+
+void AppendTermsAndFilters(std::ostringstream& cmd, const std::vector<std::string>& and_terms,
+                           const std::vector<std::string>& not_terms, const std::vector<FilterCondition>& filters) {
+  for (const auto& term : and_terms) {
+    cmd << " AND " << detail::QuoteWireToken(term);
+  }
+  for (const auto& term : not_terms) {
+    cmd << " NOT " << detail::QuoteWireToken(term);
+  }
+  for (const auto& filter : filters) {
+    cmd << " FILTER " << filter.key << ' ' << FilterOpToWire(filter.op);
+    if (FilterOpTakesValue(filter.op)) {
+      cmd << ' ' << detail::QuoteWireToken(filter.value);
+    }
+  }
+}
+
+std::vector<FilterCondition> ToEqualityFilters(const std::vector<std::pair<std::string, std::string>>& filters) {
+  std::vector<FilterCondition> typed;
+  typed.reserve(filters.size());
+  for (const auto& [key, value] : filters) {
+    typed.push_back({key, FilterOp::kEqual, value});
+  }
+  return typed;
 }
 
 /**
@@ -477,6 +520,58 @@ std::optional<std::string> ValidateSearchInputs(const std::string& table, const 
     }
     if (auto err = ValidateNoControlCharacters(value, "filter value")) {
       return err;
+    }
+  }
+  return std::nullopt;
+}
+
+/// Whether @p text is empty or holds only ASCII whitespace.
+bool IsBlank(std::string_view text) {
+  return std::all_of(text.begin(), text.end(), [](char character) {
+    return character == ' ' || character == '\t' || character == '\n' || character == '\r' || character == '\f' ||
+           character == '\v';
+  });
+}
+
+/**
+ * @brief Validation shared by typed SEARCH and COUNT, all of it before anything is sent
+ *
+ * Literal and boolean modes need non-blank query text; match-all needs none. IS NULL and
+ * IS NOT NULL filters carry no value.
+ */
+std::optional<std::string> ValidateTypedQuery(const std::string& table, const std::string& query, QueryMode mode,
+                                              const std::vector<std::string>& and_terms,
+                                              const std::vector<std::string>& not_terms,
+                                              const std::vector<FilterCondition>& filters) {
+  std::vector<std::pair<std::string, std::string>> validation_filters;
+  validation_filters.reserve(filters.size());
+  for (const auto& filter : filters) {
+    validation_filters.emplace_back(filter.key, filter.value);
+  }
+  if (auto err = ValidateSearchInputs(table, query, and_terms, not_terms, validation_filters)) {
+    return err;
+  }
+  switch (mode) {
+    case QueryMode::kLiteral:
+    case QueryMode::kBoolean:
+      if (IsBlank(query)) {
+        return std::string("Search query must not be empty; use match-all mode to list every row");
+      }
+      break;
+    case QueryMode::kMatchAll:
+      if (!query.empty()) {
+        return std::string("Search query must be empty in match-all mode");
+      }
+      break;
+    default:
+      return std::string("Invalid query mode");
+  }
+  for (const auto& filter : filters) {
+    if (filter.op > FilterOp::kIsNotNull) {
+      return std::string("Invalid filter operator");
+    }
+    if (!FilterOpTakesValue(filter.op) && !filter.value.empty()) {
+      return std::string("IS NULL and IS NOT NULL filters take no value");
     }
   }
   return std::nullopt;
@@ -1042,10 +1137,7 @@ class MygramClient::Impl {
     options.not_terms = not_terms;
     options.sort_column = sort_column;
     options.sort_desc = sort_desc;
-    options.filters.reserve(filters.size());
-    for (const auto& [key, value] : filters) {
-      options.filters.push_back({key, FilterOp::kEqual, value});
-    }
+    options.filters = ToEqualityFilters(filters);
     if (highlight) {
       options.highlight.emplace();
     }
@@ -1054,16 +1146,14 @@ class MygramClient::Impl {
 
   Expected<SearchResponse, Error> Search(const std::string& table, const std::string& query,
                                          const SearchOptions& options) const {
-    std::vector<std::pair<std::string, std::string>> validation_filters;
-    validation_filters.reserve(options.filters.size());
-    for (const auto& filter : options.filters) {
-      validation_filters.emplace_back(filter.key, filter.value);
-    }
-    if (auto err = ValidateSearchInputs(table, query, options.and_terms, options.not_terms, validation_filters)) {
+    if (auto err = ValidateTypedQuery(table, query, options.query_mode, options.and_terms, options.not_terms,
+                                      options.filters)) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
-    if (options.query_mode != QueryMode::kLiteral && options.query_mode != QueryMode::kBoolean) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Invalid query mode"));
+    if (options.query_mode == QueryMode::kMatchAll &&
+        (options.highlight.has_value() || options.fuzzy_distance.has_value() || options.sort_column == "_score")) {
+      return MakeUnexpected(
+          MakeError(ErrorCode::kClientInvalidArgument, "HIGHLIGHT, FUZZY and SORT _score require search text"));
     }
     if (!options.sort_column.empty()) {
       // sort_column is an identifier sent unquoted on the wire.
@@ -1090,25 +1180,9 @@ class MygramClient::Impl {
 
     // Build command
     auto cmd = MakeProtocolCommandStream();
-    cmd << "SEARCH " << table << " ";
-    if (options.query_mode == QueryMode::kBoolean) {
-      cmd << query;
-    } else {
-      cmd << detail::QuoteWireToken(query);
-    }
-
-    for (const auto& term : options.and_terms) {
-      cmd << " AND " << detail::QuoteWireToken(term);
-    }
-
-    for (const auto& term : options.not_terms) {
-      cmd << " NOT " << detail::QuoteWireToken(term);
-    }
-
-    for (const auto& filter : options.filters) {
-      cmd << " FILTER " << filter.key << " " << FilterOpToWire(filter.op) << " "
-          << detail::QuoteWireToken(filter.value);
-    }
+    cmd << "SEARCH " << table;
+    AppendSearchExpression(cmd, query, options.query_mode);
+    AppendTermsAndFilters(cmd, options.and_terms, options.not_terms, options.filters);
 
     // SORT clause (replaces ORDER BY)
     if (!options.sort_column.empty()) {
@@ -1171,25 +1245,24 @@ class MygramClient::Impl {
                                        const std::vector<std::string>& and_terms,
                                        const std::vector<std::string>& not_terms,
                                        const std::vector<std::pair<std::string, std::string>>& filters) const {
-    if (auto err = ValidateSearchInputs(table, query, and_terms, not_terms, filters)) {
+    CountOptions options;
+    options.and_terms = and_terms;
+    options.not_terms = not_terms;
+    options.filters = ToEqualityFilters(filters);
+    return Count(table, query, options);
+  }
+
+  Expected<CountResponse, Error> Count(const std::string& table, const std::string& query,
+                                       const CountOptions& options) const {
+    if (auto err = ValidateTypedQuery(table, query, options.query_mode, options.and_terms, options.not_terms,
+                                      options.filters)) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
 
-    // Build command
     auto cmd = MakeProtocolCommandStream();
-    cmd << "COUNT " << table << " " << detail::QuoteWireToken(query);
-
-    for (const auto& term : and_terms) {
-      cmd << " AND " << detail::QuoteWireToken(term);
-    }
-
-    for (const auto& term : not_terms) {
-      cmd << " NOT " << detail::QuoteWireToken(term);
-    }
-
-    for (const auto& [key, value] : filters) {
-      cmd << " FILTER " << key << " = " << detail::QuoteWireToken(value);
-    }
+    cmd << "COUNT " << table;
+    AppendSearchExpression(cmd, query, options.query_mode);
+    AppendTermsAndFilters(cmd, options.and_terms, options.not_terms, options.filters);
 
     // Parse response: "OK COUNT <n>" optionally followed by
     // "\r\n\r\n# DEBUG\r\n<key: value>...".
@@ -1777,6 +1850,12 @@ mygram::utils::Expected<CountResponse, mygram::utils::Error> MygramClient::Count
     const std::string& table, const std::string& query, const std::vector<std::string>& and_terms,
     const std::vector<std::string>& not_terms, const std::vector<std::pair<std::string, std::string>>& filters) const {
   return impl_->Count(table, query, and_terms, not_terms, filters);
+}
+
+mygram::utils::Expected<CountResponse, mygram::utils::Error> MygramClient::Count(const std::string& table,
+                                                                                 const std::string& query,
+                                                                                 const CountOptions& options) const {
+  return impl_->Count(table, query, options);
 }
 
 mygram::utils::Expected<FacetResponse, mygram::utils::Error> MygramClient::Facet(

@@ -1020,11 +1020,11 @@ class MygramClient {
     std::cout << "Commands are sent to the server verbatim; quote search text yourself where needed.\n"
               << '\n'
               << "Available commands:\n"
-              << "  SEARCH <db.table> <text> [(AND|OR|NOT) <term>...] [FILTER <col=val>...]\n"
+              << "  SEARCH <db.table> [<text>] [(AND|OR|NOT) <term>...] [FILTER <col=val>...]\n"
               << "         [SORT [BY] <col>|ASC|DESC] [LIMIT <n>] [OFFSET <n>]\n"
               << "         [HIGHLIGHT [TAG <open> <close>] [SNIPPET_LEN <n>] [MAX_FRAGMENTS <n>]]\n"
               << "         [FUZZY [1|2]]\n"
-              << "  COUNT <db.table> <text> [(AND|OR|NOT) <term>...] [FILTER <col=val>...]\n"
+              << "  COUNT <db.table> [<text>] [(AND|OR|NOT) <term>...] [FILTER <col=val>...]\n"
               << "  GET <db.table> <primary_key>\n"
               << "  INFO              - Show server statistics\n"
               << "  CONFIG            - Show current configuration\n"

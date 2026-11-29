@@ -64,6 +64,101 @@ class ScopedGlobalLocale {
   std::locale previous_;
 };
 
+/**
+ * @brief Loopback server that answers each command line with the next scripted reply
+ *
+ * Records every command it received, CRLF stripped. Commands() waits until the
+ * script ran out or the client went away, so a test sends exactly as many
+ * commands as it scripted replies (or disconnects first).
+ */
+class WireRecorder {
+ public:
+  explicit WireRecorder(std::vector<std::string> replies) : replies_(std::move(replies)) {
+    listener_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    if (listener_ < 0) {
+      return;
+    }
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    address.sin_port = 0;
+    socklen_t length = sizeof(address);
+    if (::bind(listener_, reinterpret_cast<const sockaddr*>(&address), sizeof(address)) != 0 ||
+        ::listen(listener_, 1) != 0 || ::getsockname(listener_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+      return;
+    }
+    port_ = ntohs(address.sin_port);
+    thread_ = std::thread([this] { Serve(); });
+  }
+
+  ~WireRecorder() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    if (listener_ >= 0) {
+      ::close(listener_);
+    }
+  }
+
+  WireRecorder(const WireRecorder&) = delete;
+  WireRecorder& operator=(const WireRecorder&) = delete;
+  WireRecorder(WireRecorder&&) = delete;
+  WireRecorder& operator=(WireRecorder&&) = delete;
+
+  [[nodiscard]] uint16_t port() const { return port_; }
+
+  std::vector<std::string> Commands() {
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+    return commands_;
+  }
+
+ private:
+  void Serve() {
+    const int connection = ::accept(listener_, nullptr, nullptr);
+    if (connection < 0) {
+      return;
+    }
+    std::string pending;
+    for (const auto& reply : replies_) {
+      std::array<char, 256> buffer{};
+      while (pending.find("\r\n") == std::string::npos) {
+        const ssize_t received = ::recv(connection, buffer.data(), buffer.size(), 0);
+        if (received <= 0) {
+          ::close(connection);
+          return;
+        }
+        pending.append(buffer.data(), static_cast<size_t>(received));
+      }
+      const size_t end = pending.find("\r\n");
+      commands_.push_back(pending.substr(0, end));
+      pending.erase(0, end + 2);
+      if (::send(connection, reply.data(), reply.size(), 0) != static_cast<ssize_t>(reply.size())) {
+        break;
+      }
+    }
+    ::close(connection);
+  }
+
+  std::vector<std::string> replies_;
+  std::vector<std::string> commands_;
+  int listener_ = -1;
+  uint16_t port_ = 0;
+  std::thread thread_;
+};
+
+constexpr std::string_view kEmptyResults = "OK RESULTS 0\r\n\r\n";
+constexpr std::string_view kCountSeven = "OK COUNT 7\r\n";
+
+ClientConfig RecorderConfig(const WireRecorder& recorder) {
+  ClientConfig config;
+  config.host = "127.0.0.1";
+  config.port = recorder.port();
+  config.timeout_ms = 2000;
+  return config;
+}
+
 }  // namespace
 
 TEST(MygramClientErrorProtocolTest, ParsesCodedAndLegacyErrorsTable) {
@@ -4007,12 +4102,27 @@ TEST_F(MygramClientTest, SearchEmptyQueryReturnsError) {
   auto result = client_->Search("testdb.test", "", 100);
   ASSERT_FALSE(result) << "Expected an error for empty query";
 
-  // The error originates from the server and retains its query-syntax code
-  // across the TCP protocol boundary.
+  // Rejected before send: an empty query lists rows only in match-all mode.
   using mygram::utils::ErrorCode;
-  EXPECT_EQ(result.error().code(), ErrorCode::kQuerySyntaxError)
+  EXPECT_EQ(result.error().code(), ErrorCode::kClientInvalidArgument)
       << "Unexpected error code: " << static_cast<int>(result.error().code())
       << ", message: " << result.error().message();
+}
+
+/**
+ * @brief A server-side syntax error keeps its code and message across the TCP boundary.
+ */
+TEST_F(MygramClientTest, ServerSyntaxErrorKeepsItsCodeAcrossTcp) {
+  AddTestDocuments();
+  ASSERT_TRUE(client_->Connect());
+
+  // Boolean text goes out unquoted, so the server's parser sees the open group.
+  SearchOptions options;
+  options.query_mode = QueryMode::kBoolean;
+  auto result = client_->Search("testdb.test", "(alpha", options);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kQuerySyntaxError);
+  EXPECT_EQ(result.error().message(), "Unclosed parenthesis");
 }
 
 /**
@@ -4559,4 +4669,302 @@ TEST(MygramClientDumpSaveTest, WaitIgnoresStatusRecordsOfOtherOperations) {
   ASSERT_TRUE(saved) << saved.error().message();
   EXPECT_EQ(*saved, "/tmp/mine.dmp");
   EXPECT_EQ(served.load(), responses.size());
+}
+
+TEST_F(MygramClientTest, MatchAllSearchAndCountOmitTheSearchExpression) {
+  WireRecorder recorder(
+      {std::string(kEmptyResults), std::string(kEmptyResults), std::string(kCountSeven), std::string(kCountSeven)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions bare;
+  bare.query_mode = QueryMode::kMatchAll;
+  EXPECT_TRUE(client.Search("t", "", bare));
+
+  SearchOptions listing;
+  listing.query_mode = QueryMode::kMatchAll;
+  listing.filters.push_back({"status", FilterOp::kEqual, "active"});
+  listing.sort_desc = false;
+  listing.limit = 20;
+  listing.offset = 40;
+  EXPECT_TRUE(client.Search("t", "", listing));
+
+  CountOptions count_all;
+  count_all.query_mode = QueryMode::kMatchAll;
+  auto counted = client.Count("t", "", count_all);
+  ASSERT_TRUE(counted) << counted.error().message();
+  EXPECT_EQ(counted->count, 7U);
+
+  CountOptions count_excluding;
+  count_excluding.query_mode = QueryMode::kMatchAll;
+  count_excluding.not_terms = {"spam"};
+  count_excluding.filters.push_back({"score", FilterOp::kLessThan, "3"});
+  EXPECT_TRUE(client.Count("t", "", count_excluding));
+
+  client.Disconnect();
+  EXPECT_EQ(recorder.Commands(),
+            (std::vector<std::string>{"SEARCH t", "SEARCH t FILTER status = active SORT ASC LIMIT 40,20", "COUNT t",
+                                      "COUNT t NOT spam FILTER score < 3"}));
+}
+
+TEST_F(MygramClientTest, MatchAllCarriesTermsWithoutASearchExpression) {
+  WireRecorder recorder({std::string(kEmptyResults), std::string(kCountSeven), std::string(kEmptyResults),
+                         std::string(kCountSeven), std::string(kEmptyResults)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions search_and;
+  search_and.query_mode = QueryMode::kMatchAll;
+  search_and.and_terms = {"a", "b"};
+  EXPECT_TRUE(client.Search("t", "", search_and));
+  CountOptions count_and;
+  count_and.query_mode = QueryMode::kMatchAll;
+  count_and.and_terms = {"a", "b"};
+  EXPECT_TRUE(client.Count("t", "", count_and));
+
+  SearchOptions search_and_not;
+  search_and_not.query_mode = QueryMode::kMatchAll;
+  search_and_not.and_terms = {"a"};
+  search_and_not.not_terms = {"x"};
+  EXPECT_TRUE(client.Search("t", "", search_and_not));
+  CountOptions count_and_not;
+  count_and_not.query_mode = QueryMode::kMatchAll;
+  count_and_not.and_terms = {"a"};
+  count_and_not.not_terms = {"x"};
+  EXPECT_TRUE(client.Count("t", "", count_and_not));
+
+  SearchOptions search_not;
+  search_not.query_mode = QueryMode::kMatchAll;
+  search_not.not_terms = {"x"};
+  EXPECT_TRUE(client.Search("t", "", search_not));
+
+  client.Disconnect();
+  EXPECT_EQ(recorder.Commands(),
+            (std::vector<std::string>{"SEARCH t AND a AND b", "COUNT t AND a AND b", "SEARCH t AND a NOT x",
+                                      "COUNT t AND a NOT x", "SEARCH t NOT x"}));
+}
+
+TEST_F(MygramClientTest, MatchAllRejectsClausesThatNeedSearchTextBeforeSend) {
+  WireRecorder recorder({std::string(kEmptyResults)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  const auto rejected = [&client](const std::string& query, const SearchOptions& options) {
+    auto result = client.Search("t", query, options);
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kClientInvalidArgument);
+  };
+  SearchOptions with_text;
+  with_text.query_mode = QueryMode::kMatchAll;
+  rejected("hello", with_text);
+  SearchOptions highlight = with_text;
+  highlight.highlight.emplace();
+  rejected("", highlight);
+  SearchOptions fuzzy = with_text;
+  fuzzy.fuzzy_distance = 1;
+  rejected("", fuzzy);
+  SearchOptions by_score = with_text;
+  by_score.sort_column = "_score";
+  rejected("", by_score);
+
+  CountOptions count_with_text;
+  count_with_text.query_mode = QueryMode::kMatchAll;
+  auto counted = client.Count("t", "hello", count_with_text);
+  ASSERT_FALSE(counted);
+  EXPECT_EQ(counted.error().code(), mygram::utils::ErrorCode::kClientInvalidArgument);
+
+  SearchOptions by_column = with_text;
+  by_column.sort_column = "created_at";
+  EXPECT_TRUE(client.Search("t", "", by_column));
+  client.Disconnect();
+  EXPECT_EQ(recorder.Commands(), (std::vector<std::string>{"SEARCH t SORT created_at DESC"}));
+}
+
+TEST_F(MygramClientTest, IsNullFilterWireCarriesNoValueToken) {
+  WireRecorder recorder({std::string(kEmptyResults), std::string(kCountSeven)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions search;
+  search.filters.push_back({"deleted_at", FilterOp::kIsNull, ""});
+  search.filters.push_back({"cid", FilterOp::kIsNotNull, ""});
+  EXPECT_TRUE(client.Search("t", "hello", search));
+
+  SearchOptions with_value;
+  with_value.filters.push_back({"deleted_at", FilterOp::kIsNull, "x"});
+  auto rejected = client.Search("t", "hello", with_value);
+  ASSERT_FALSE(rejected);
+  EXPECT_EQ(rejected.error().code(), mygram::utils::ErrorCode::kClientInvalidArgument);
+
+  CountOptions count;
+  count.query_mode = QueryMode::kMatchAll;
+  count.filters.push_back({"cid", FilterOp::kIsNull, ""});
+  EXPECT_TRUE(client.Count("t", "", count));
+
+  client.Disconnect();
+  EXPECT_EQ(recorder.Commands(),
+            (std::vector<std::string>{"SEARCH t hello FILTER deleted_at IS NULL FILTER cid IS NOT NULL",
+                                      "COUNT t FILTER cid IS NULL"}));
+}
+
+TEST_F(MygramClientTest, CountWithOptionsSendsTypedFiltersInEachMode) {
+  WireRecorder recorder(
+      {std::string(kCountSeven), std::string(kCountSeven), std::string(kCountSeven), std::string(kCountSeven)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  CountOptions literal;
+  literal.and_terms = {"world"};
+  literal.filters.push_back({"score", FilterOp::kGreaterThanOrEqual, "5"});
+  literal.filters.push_back({"status", FilterOp::kNotEqual, "draft"});
+  auto counted = client.Count("t", "hello", literal);
+  ASSERT_TRUE(counted) << counted.error().message();
+  EXPECT_EQ(counted->count, 7U);
+
+  CountOptions boolean;
+  boolean.query_mode = QueryMode::kBoolean;
+  EXPECT_TRUE(client.Count("t", "(hello OR news)", boolean));
+
+  // `{}` still selects the term-vector overload.
+  EXPECT_TRUE(client.Count("t", "hello", {}));
+  EXPECT_TRUE(client.Count("t", "hello", {}, {}, {{"status", "active"}}));
+
+  client.Disconnect();
+  EXPECT_EQ(
+      recorder.Commands(),
+      (std::vector<std::string>{"COUNT t hello AND world FILTER score >= 5 FILTER status != draft",
+                                "COUNT t (hello OR news)", "COUNT t hello", "COUNT t hello FILTER status = active"}));
+}
+
+TEST_F(MygramClientTest, EmptyQueryRejectedBeforeSendInLiteralAndBooleanModes) {
+  WireRecorder recorder({"OK FACET 0 0\r\n\r\n\r\n", std::string(kCountSeven)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  const auto expect_rejected = [](const auto& result) {
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kClientInvalidArgument);
+  };
+  SearchOptions literal;
+  SearchOptions boolean;
+  boolean.query_mode = QueryMode::kBoolean;
+  CountOptions count_boolean;
+  count_boolean.query_mode = QueryMode::kBoolean;
+  expect_rejected(client.Search("t", "", literal));
+  expect_rejected(client.Search("t", "   ", literal));
+  expect_rejected(client.Search("t", "", boolean));
+  expect_rejected(client.Search("t", "  ", boolean));
+  expect_rejected(client.Search("t", ""));
+  expect_rejected(client.SearchWithHighlights("t", " "));
+  expect_rejected(client.Count("t", ""));
+  expect_rejected(client.Count("t", "   ", count_boolean));
+
+  // FACET keeps reading an empty query as "no search expression".
+  EXPECT_TRUE(client.Facet("t", "status"));
+  EXPECT_TRUE(client.Count("t", "hello"));
+  client.Disconnect();
+  EXPECT_EQ(recorder.Commands(), (std::vector<std::string>{"FACET t status", "COUNT t hello"}));
+}
+
+TEST_F(MygramClientCApiTest, CountWithOptionsSendsMatchAllAndIsNullWithoutTokens) {
+  WireRecorder recorder({std::string(kCountSeven), std::string(kCountSeven), std::string(kCountSeven),
+                         std::string(kCountSeven), std::string(kEmptyResults)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClientConfig_C config = {};
+  config.host = "127.0.0.1";
+  config.port = recorder.port();
+  config.timeout_ms = 2000;
+  MygramClient_C* client = mygramclient_create(&config);
+  ASSERT_NE(client, nullptr);
+  ASSERT_EQ(mygramclient_connect(client), 0);
+
+  const MygramFilter_C null_filters[] = {{"cid", MYGRAM_FILTER_IS_NULL, nullptr}, {"score", MYGRAM_FILTER_GTE, "5"}};
+  MygramCountOptions_C options = {};
+  options.struct_size = sizeof(options);
+  options.query_mode = MYGRAM_QUERY_MATCH_ALL;
+  options.filters = null_filters;
+  options.filter_count = 2;
+  uint64_t count = 0;
+  ASSERT_EQ(mygramclient_count_with_options(client, "t", nullptr, &options, &count), 0)
+      << mygramclient_get_last_error(client);
+  EXPECT_EQ(count, 7U);
+
+  // A caller built against the first two fields only.
+  struct PrefixCountOptions {
+    uint32_t struct_size;
+    MygramQueryMode_C query_mode;
+  } prefix = {sizeof(PrefixCountOptions), MYGRAM_QUERY_MATCH_ALL};
+  ASSERT_EQ(
+      mygramclient_count_with_options(client, "t", "", reinterpret_cast<const MygramCountOptions_C*>(&prefix), &count),
+      0)
+      << mygramclient_get_last_error(client);
+
+  const char* and_terms[] = {"a", "b"};
+  MygramCountOptions_C terms_only = {};
+  terms_only.struct_size = sizeof(terms_only);
+  terms_only.query_mode = MYGRAM_QUERY_MATCH_ALL;
+  terms_only.and_terms = and_terms;
+  terms_only.and_count = 2;
+  ASSERT_EQ(mygramclient_count_with_options(client, "t", nullptr, &terms_only, &count), 0)
+      << mygramclient_get_last_error(client);
+
+  // The legacy entry point delegates to the typed one.
+  const char* filter_keys[] = {"status"};
+  const char* filter_values[] = {"active"};
+  ASSERT_EQ(
+      mygramclient_count_advanced(client, "t", "hello", nullptr, 0, nullptr, 0, filter_keys, filter_values, 1, &count),
+      0)
+      << mygramclient_get_last_error(client);
+
+  // Rejected before send.
+  MygramCountOptions_C literal = {};
+  literal.struct_size = sizeof(literal);
+  literal.query_mode = MYGRAM_QUERY_LITERAL;
+  EXPECT_EQ(mygramclient_count_with_options(client, "t", nullptr, &literal, &count), -1);
+  EXPECT_EQ(mygramclient_count_with_options(client, "t", " ", &literal, &count), -1);
+  EXPECT_EQ(mygramclient_get_last_error_code(client),
+            static_cast<int>(mygram::utils::ErrorCode::kClientInvalidArgument));
+  MygramCountOptions_C too_small = options;
+  too_small.struct_size = sizeof(uint32_t);
+  EXPECT_EQ(mygramclient_count_with_options(client, "t", nullptr, &too_small, &count), -1);
+  MygramCountOptions_C bad_mode = options;
+  bad_mode.query_mode = static_cast<MygramQueryMode_C>(99);
+  EXPECT_EQ(mygramclient_count_with_options(client, "t", nullptr, &bad_mode, &count), -1);
+  const MygramFilter_C valued_null[] = {{"cid", MYGRAM_FILTER_IS_NULL, "x"}};
+  MygramCountOptions_C with_value = options;
+  with_value.filters = valued_null;
+  with_value.filter_count = 1;
+  EXPECT_EQ(mygramclient_count_with_options(client, "t", nullptr, &with_value, &count), -1);
+  const MygramFilter_C missing_value[] = {{"cid", MYGRAM_FILTER_EQ, nullptr}};
+  MygramCountOptions_C eq_without_value = options;
+  eq_without_value.filters = missing_value;
+  eq_without_value.filter_count = 1;
+  EXPECT_EQ(mygramclient_count_with_options(client, "t", nullptr, &eq_without_value, &count), -1);
+  EXPECT_EQ(count, 0U);
+
+  // search_with_options takes the same mode and operators.
+  const MygramFilter_C present[] = {{"cid", MYGRAM_FILTER_IS_NOT_NULL, ""}};
+  MygramSearchOptions_C search = {};
+  search.struct_size = sizeof(search);
+  search.limit = 5;
+  search.filters = present;
+  search.filter_count = 1;
+  search.query_mode = MYGRAM_QUERY_MATCH_ALL;
+  MygramSearchResultWithHighlights_C* result = nullptr;
+  ASSERT_EQ(mygramclient_search_with_options(client, "t", nullptr, &search, &result), 0)
+      << mygramclient_get_last_error(client);
+  mygramclient_free_search_result_with_highlights(result);
+
+  mygramclient_disconnect(client);
+  mygramclient_destroy(client);
+  EXPECT_EQ(
+      recorder.Commands(),
+      (std::vector<std::string>{"COUNT t FILTER cid IS NULL FILTER score >= 5", "COUNT t", "COUNT t AND a AND b",
+                                "COUNT t hello FILTER status = active", "SEARCH t FILTER cid IS NOT NULL LIMIT 5"}));
 }

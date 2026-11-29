@@ -86,12 +86,14 @@ enum class FilterOp : uint8_t {
   kGreaterThanOrEqual,
   kLessThan,
   kLessThanOrEqual,
+  kIsNull,     ///< Documents storing no value in the column; sent without a value token
+  kIsNotNull,  ///< Documents storing a value in the column; sent without a value token
 };
 
 struct FilterCondition {
   std::string key;
   FilterOp op = FilterOp::kEqual;
-  std::string value;
+  std::string value;  ///< Must be empty for kIsNull and kIsNotNull
 };
 
 struct HighlightOptions {
@@ -101,9 +103,12 @@ struct HighlightOptions {
   uint32_t max_fragments = 0;   // 0 = server default
 };
 
+/// How the query text is sent. kLiteral and kBoolean reject an empty or whitespace-only
+/// query before sending; kMatchAll requires an empty query and sends no search expression.
 enum class QueryMode : uint8_t {
   kLiteral = 0,
   kBoolean,
+  kMatchAll,  ///< No search expression: every indexed row, narrowed by the other clauses
 };
 
 struct SearchOptions {
@@ -117,6 +122,21 @@ struct SearchOptions {
   bool sort_desc = true;
   std::optional<uint32_t> fuzzy_distance;
   std::optional<HighlightOptions> highlight;
+};
+
+/**
+ * @brief Typed COUNT clauses
+ *
+ * The default constructor is explicit so that `{}` keeps selecting the
+ * term-vector Count overload.
+ */
+struct CountOptions {
+  explicit CountOptions() = default;
+
+  QueryMode query_mode = QueryMode::kLiteral;
+  std::vector<std::string> and_terms;
+  std::vector<std::string> not_terms;
+  std::vector<FilterCondition> filters;
 };
 
 /**
@@ -373,6 +393,12 @@ class MygramClient {
       const std::string& table, const std::string& query, const std::vector<std::string>& and_terms = {},
       const std::vector<std::string>& not_terms = {},
       const std::vector<std::pair<std::string, std::string>>& filters = {}) const;
+
+  /**
+   * @brief Count with typed FILTER operators and an explicit query mode
+   */
+  mygram::utils::Expected<CountResponse, mygram::utils::Error> Count(const std::string& table, const std::string& query,
+                                                                     const CountOptions& options) const;
 
   /**
    * @brief Count matching documents by facet column value

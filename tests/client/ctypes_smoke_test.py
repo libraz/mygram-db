@@ -93,6 +93,7 @@ def bind_public_api(lib: ctypes.CDLL) -> None:
         size,
         pointer,
     )
+    bind(lib, "mygramclient_count_with_options", integer, pointer, pointer, pointer, pointer, pointer)
     bind(lib, "mygramclient_facet", integer, pointer, pointer, pointer, pointer, uint32, pointer)
     bind(lib, "mygramclient_facet_paged", integer, pointer, pointer, pointer, pointer, uint32, uint32, pointer)
     bind(
@@ -223,6 +224,7 @@ def verify_null_guards(lib: ctypes.CDLL) -> None:
         ),
         "mygramclient_count": (None, None, None, None),
         "mygramclient_count_advanced": (None, None, None, None, 0, None, 0, None, None, 0, None),
+        "mygramclient_count_with_options": (None, None, None, None, None),
         "mygramclient_facet": (None, None, None, None, 0, None),
         "mygramclient_facet_paged": (None, None, None, None, 0, 0, None),
         "mygramclient_facet_advanced": (None, None, None, None, 0, None, 0, None, 0, None, None, 0, None),
