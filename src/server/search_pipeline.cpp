@@ -1109,8 +1109,7 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortA
   }
 
   if (output.match_set != nullptr) {
-    output.results.resize(static_cast<size_t>(roaring_bitmap_get_cardinality(output.match_set.get())));
-    roaring_bitmap_to_uint32_array(output.match_set.get(), output.results.data());
+    output.results = mygram::utils::RoaringToVector(*output.match_set);
   }
   if (!query.order_by.has_value() || !query.order_by->IsScoreSort()) {
     return query::ResultSorter::SortAndPaginate(output.results, *params.doc_store, query, primary_key_column);
@@ -1416,6 +1415,7 @@ namespace {
 using mygram::utils::MakeEmptyRoaring;
 using mygram::utils::MakeRoaringFromVector;
 using mygram::utils::RoaringBitmapPtr;
+using mygram::utils::RoaringToVector;
 
 using mygram::utils::Error;
 using mygram::utils::ErrorCode;
@@ -1728,12 +1728,7 @@ std::vector<storage::DocId> ApplyFiltersWithBitmap(const std::vector<storage::Do
     return ApplyFilters(results, resolved_filters, doc_store);
   }
 
-  // Convert bitmap back to sorted vector
-  uint64_t cardinality = roaring_bitmap_get_cardinality(result_bm.get());
-  std::vector<storage::DocId> filtered_results(cardinality);
-  roaring_bitmap_to_uint32_array(result_bm.get(), filtered_results.data());
-
-  return filtered_results;
+  return RoaringToVector(*result_bm);
 }
 
 Expected<RoaringBitmapPtr, Error> FilterBitmapCandidates(RoaringBitmapPtr candidates,
@@ -1746,18 +1741,20 @@ Expected<RoaringBitmapPtr, Error> FilterBitmapCandidates(RoaringBitmapPtr candid
     return candidates;
   }
 
+  const auto allocation_failure = [] {
+    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Insufficient memory to evaluate filters"));
+  };
   // What is left is a superset of the answer and ApplyFilters re-applies every filter, so the rows match.
   try {
-    std::vector<storage::DocId> remaining(roaring_bitmap_get_cardinality(candidates.get()));
-    roaring_bitmap_to_uint32_array(candidates.get(), remaining.data());
-    RoaringBitmapPtr filtered = MakeRoaringFromVector(ApplyFilters(remaining, resolved_filters, doc_store));
+    RoaringBitmapPtr filtered =
+        MakeRoaringFromVector(ApplyFilters(RoaringToVector(*candidates), resolved_filters, doc_store));
     if (filtered != nullptr) {
       return filtered;
     }
   } catch (const std::bad_alloc&) {
-    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Insufficient memory to evaluate filters"));
+    return allocation_failure();
   }
-  return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Insufficient memory to evaluate filters"));
+  return allocation_failure();
 }
 
 std::vector<storage::DocId> PostFilterByText(const std::vector<storage::DocId>& candidates,
