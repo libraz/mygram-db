@@ -8,6 +8,7 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cassert>
 #include <charconv>
 #include <cmath>
 #include <memory>
@@ -145,7 +146,14 @@ FilterMap DocumentStore::MaterializeFiltersLocked(const DocumentFilterValues& va
   return filters;
 }
 
-DocumentStore::DocumentStore() : filter_index_(std::make_shared<FilterIndex>()) {}
+DocumentStore::DocumentStore()
+    : live_docs_(mygram::utils::MakeEmptyRoaring()),
+      pk_order_exceptions_(mygram::utils::MakeEmptyRoaring()),
+      filter_index_(std::make_shared<FilterIndex>()) {
+  if (live_docs_ == nullptr || pk_order_exceptions_ == nullptr) {
+    throw std::bad_alloc();
+  }
+}
 
 DocumentStore::~DocumentStore() = default;
 
@@ -177,6 +185,12 @@ Expected<DocId, Error> DocumentStore::AddDocument(std::string_view primary_key, 
 
   // Assign current DocID
   DocId doc_id = next_doc_id_;
+
+  // Allocate the listing-set edits before anything changes; they commit last.
+  ListingAddition listing_addition;
+  if (auto prepared = PrepareListingAdditionLocked(doc_id, primary_key, listing_addition); !prepared) {
+    return MakeUnexpected(std::move(prepared).error());
+  }
 
   // Increment for next allocation, handling wraparound explicitly
   if (next_doc_id_ == UINT32_MAX) {
@@ -232,7 +246,8 @@ Expected<DocId, Error> DocumentStore::AddDocument(std::string_view primary_key, 
     original_texts_[doc_id] = std::string(original_text);
   }
 
-  RecordPrimaryKeyForDocIdOrder(primary_key);
+  CommitListingAdditionLocked(listing_addition);
+  WarnOnPrimaryKeyOrderExceptionsLocked();
 
   mygram::utils::StructuredLog()
       .Event("document_added")
@@ -314,6 +329,11 @@ Expected<std::vector<DocId>, Error> DocumentStore::AddDocumentBatch(const std::v
     // Assign current DocID
     DocId doc_id = next_doc_id_;
 
+    ListingAddition listing_addition;
+    if (auto prepared = PrepareListingAdditionLocked(doc_id, doc.primary_key, listing_addition); !prepared) {
+      return MakeUnexpected(std::move(prepared).error());
+    }
+
     // Increment for next allocation, handling wraparound explicitly
     if (next_doc_id_ == UINT32_MAX) {
       // Last valid ID used, set to 0 to trigger error on next call
@@ -368,9 +388,10 @@ Expected<std::vector<DocId>, Error> DocumentStore::AddDocumentBatch(const std::v
       original_texts_[doc_id] = doc.original_text;
     }
 
-    RecordPrimaryKeyForDocIdOrder(doc.primary_key);
+    CommitListingAdditionLocked(listing_addition);
     doc_ids.push_back(doc_id);
   }
+  WarnOnPrimaryKeyOrderExceptionsLocked();
 
   mygram::utils::StructuredLog()
       .Event("documents_batch_added")
@@ -503,6 +524,17 @@ bool DocumentStore::RemoveDocument(DocId doc_id) {
   // Copy the primary key before erasing (avoid use-after-free)
   std::string primary_key = pk_it->second;
 
+  // Removal never fails on allocation; a live document is always in live_docs_.
+  mygram::utils::RoaringStagedEdit live_removal;
+  mygram::utils::RoaringStagedEdit exception_removal;
+  [[maybe_unused]] const bool live_staged = live_removal.PrepareRemove(live_docs_.get(), doc_id).has_value();
+  assert(live_staged);
+  if (roaring_bitmap_contains(pk_order_exceptions_.get(), doc_id)) {
+    [[maybe_unused]] const bool exception_staged =
+        exception_removal.PrepareRemove(pk_order_exceptions_.get(), doc_id).has_value();
+    assert(exception_staged);
+  }
+
   // Remove from filter index before erasing filter data
   auto filter_it = doc_filters_.find(doc_id);
   if (filter_it != doc_filters_.end()) {
@@ -519,7 +551,8 @@ bool DocumentStore::RemoveDocument(DocId doc_id) {
   // Remove normalized text
   doc_texts_.erase(doc_id);
   original_texts_.erase(doc_id);
-  primary_key_doc_id_order_valid_ = false;
+  live_removal.Commit();
+  exception_removal.Commit();
 
   mygram::utils::StructuredLog()
       .Event("document_removed")
@@ -585,9 +618,13 @@ void DocumentStore::Clear() {
   decltype(original_texts_)().swap(original_texts_);
   filter_index_ = std::make_shared<FilterIndex>();
 
+  // Clearing a Roaring bitmap only frees, so Clear() stays allocation-free.
+  roaring_bitmap_clear(live_docs_.get());
+  roaring_bitmap_clear(pk_order_exceptions_.get());
+  max_ordered_pk_.reset();
+  pk_order_exception_warning_logged_ = false;
+
   next_doc_id_ = 1;
-  primary_key_doc_id_order_valid_ = true;
-  last_numeric_primary_key_.reset();
   mygram::utils::StructuredLog().Event("document_store_cleared").Info();
 }
 
@@ -611,40 +648,58 @@ void DocumentStore::ReplaceWithLoaded(DocumentStore& loaded) {
   original_texts_.swap(loaded.original_texts_);
   filter_index_.swap(loaded.filter_index_);
   std::swap(next_doc_id_, loaded.next_doc_id_);
-  std::swap(primary_key_doc_id_order_valid_, loaded.primary_key_doc_id_order_valid_);
-  last_numeric_primary_key_.swap(loaded.last_numeric_primary_key_);
+  live_docs_.swap(loaded.live_docs_);
+  pk_order_exceptions_.swap(loaded.pk_order_exceptions_);
+  max_ordered_pk_.swap(loaded.max_ordered_pk_);
+  std::swap(pk_order_exception_warning_logged_, loaded.pk_order_exception_warning_logged_);
 }
 
 bool DocumentStore::IsPrimaryKeyDocIdOrderValid() const {
   std::shared_lock lock(mutex_);
-  return primary_key_doc_id_order_valid_;
+  return roaring_bitmap_is_empty(pk_order_exceptions_.get());
 }
 
-void DocumentStore::RecordPrimaryKeyForDocIdOrder(std::string_view primary_key) {
-  if (!primary_key_doc_id_order_valid_) {
-    return;
+Expected<void, Error> DocumentStore::PrepareListingAdditionLocked(DocId doc_id, std::string_view primary_key,
+                                                                  ListingAddition& addition) {
+  const auto numeric_primary_key = ParseUnsignedPrimaryKey(primary_key);
+  const bool in_order =
+      numeric_primary_key.has_value() && (!max_ordered_pk_.has_value() || *numeric_primary_key > *max_ordered_pk_);
+  if (auto staged = addition.live.PrepareAdd(live_docs_.get(), doc_id); !staged) {
+    return staged;
   }
-
-  auto numeric_primary_key = ParseUnsignedPrimaryKey(primary_key);
-  if (!numeric_primary_key.has_value()) {
-    primary_key_doc_id_order_valid_ = false;
-    last_numeric_primary_key_.reset();
-    return;
+  if (in_order) {
+    addition.ordered_key = numeric_primary_key;
+    return {};
   }
-
-  if (last_numeric_primary_key_.has_value() && *numeric_primary_key <= *last_numeric_primary_key_) {
-    primary_key_doc_id_order_valid_ = false;
-    last_numeric_primary_key_.reset();
-    return;
-  }
-
-  last_numeric_primary_key_ = *numeric_primary_key;
+  return addition.exception.PrepareAdd(pk_order_exceptions_.get(), doc_id);
 }
 
-void DocumentStore::RecomputePrimaryKeyDocIdOrderLocked() {
-  primary_key_doc_id_order_valid_ = true;
-  last_numeric_primary_key_.reset();
+void DocumentStore::CommitListingAdditionLocked(ListingAddition& addition) noexcept {
+  addition.live.Commit();
+  addition.exception.Commit();
+  if (addition.ordered_key.has_value()) {
+    max_ordered_pk_ = addition.ordered_key;
+  }
+}
 
+void DocumentStore::WarnOnPrimaryKeyOrderExceptionsLocked() {
+  if (pk_order_exception_warning_logged_) {
+    return;
+  }
+  const uint64_t exception_count = roaring_bitmap_get_cardinality(pk_order_exceptions_.get());
+  if (exception_count <= kPrimaryKeyOrderExceptionWarningThreshold) {
+    return;
+  }
+  pk_order_exception_warning_logged_ = true;
+  mygram::utils::StructuredLog()
+      .Event("primary_key_order_exceptions_high")
+      .Field("exceptions", exception_count)
+      .Field("threshold", static_cast<uint64_t>(kPrimaryKeyOrderExceptionWarningThreshold))
+      .Field("hint", "primary-key ordered paging slows with this count; SYNC reassigns DocIDs in primary-key order")
+      .Warn();
+}
+
+Expected<void, Error> DocumentStore::RecomputeListingSetsLocked() {
   std::vector<DocId> doc_ids;
   doc_ids.reserve(doc_id_to_pk_.size());
   for (const auto& [doc_id, unused_pk] : doc_id_to_pk_) {
@@ -653,15 +708,14 @@ void DocumentStore::RecomputePrimaryKeyDocIdOrderLocked() {
   std::sort(doc_ids.begin(), doc_ids.end());
 
   for (DocId doc_id : doc_ids) {
-    auto it = doc_id_to_pk_.find(doc_id);
-    if (it == doc_id_to_pk_.end()) {
-      continue;
+    ListingAddition addition;
+    if (auto prepared = PrepareListingAdditionLocked(doc_id, doc_id_to_pk_.find(doc_id)->second, addition); !prepared) {
+      return prepared;
     }
-    RecordPrimaryKeyForDocIdOrder(it->second);
-    if (!primary_key_doc_id_order_valid_) {
-      return;
-    }
+    CommitListingAdditionLocked(addition);
   }
+  WarnOnPrimaryKeyOrderExceptionsLocked();
+  return {};
 }
 
 void DocumentStore::Compact() {
@@ -763,6 +817,9 @@ size_t DocumentStore::MemoryUsage() const {
   for (const auto& [doc_id, text] : original_texts_) {
     total += text.capacity();
   }
+
+  total += 2 * sizeof(roaring_bitmap_t) + roaring_bitmap_portable_size_in_bytes(live_docs_.get()) +
+           roaring_bitmap_portable_size_in_bytes(pk_order_exceptions_.get());
 
   // Filter index memory
   total += filter_index_->MemoryUsage();

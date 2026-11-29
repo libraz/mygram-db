@@ -658,7 +658,7 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
   }
 
   // Finish every allocation against a temporary store before touching the
-  // live store. Interning columns and recomputing DocID order can allocate, so
+  // live store. Interning columns and rebuilding the listing sets can allocate, so
   // keeping those operations staged makes a failed load atomic as well.
   DocumentStore loaded_store;
   {
@@ -677,7 +677,9 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
     loaded_store.original_texts_ = std::move(new_original_texts);
     loaded_store.filter_index_ = std::move(new_filter_index);
     loaded_store.next_doc_id_ = next_id;
-    loaded_store.RecomputePrimaryKeyDocIdOrderLocked();
+    if (auto recomputed = loaded_store.RecomputeListingSetsLocked(); !recomputed) {
+      return MakeUnexpected(std::move(recomputed).error());
+    }
   }
 
   // ReplaceWithLoaded only swaps staged state while holding both store locks;

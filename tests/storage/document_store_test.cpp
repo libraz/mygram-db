@@ -2090,7 +2090,7 @@ TEST(DocumentStoreTest, PrimaryKeyDocIdOrderInvalidatedByOutOfOrderNumericKey) {
   EXPECT_FALSE(store.IsPrimaryKeyDocIdOrderValid());
 }
 
-TEST(DocumentStoreTest, PrimaryKeyDocIdOrderInvalidatedByRemoveAndResetByClear) {
+TEST(DocumentStoreTest, PrimaryKeyDocIdOrderKeptByRemoveAndResetByClear) {
   DocumentStore store;
 
   auto doc_id = store.AddDocument("1");
@@ -2098,6 +2098,16 @@ TEST(DocumentStoreTest, PrimaryKeyDocIdOrderInvalidatedByRemoveAndResetByClear) 
   ASSERT_TRUE(store.AddDocument("2").has_value());
 
   EXPECT_TRUE(store.RemoveDocument(*doc_id));
+  EXPECT_TRUE(store.IsPrimaryKeyDocIdOrderValid());
+
+  auto out_of_order = store.AddDocument("1");
+  ASSERT_TRUE(out_of_order.has_value());
+  EXPECT_FALSE(store.IsPrimaryKeyDocIdOrderValid());
+  EXPECT_TRUE(store.RemoveDocument(*out_of_order));
+  EXPECT_TRUE(store.IsPrimaryKeyDocIdOrderValid());
+
+  ASSERT_TRUE(store.AddDocument("3").has_value());
+  ASSERT_TRUE(store.AddDocument("x").has_value());
   EXPECT_FALSE(store.IsPrimaryKeyDocIdOrderValid());
 
   store.Clear();

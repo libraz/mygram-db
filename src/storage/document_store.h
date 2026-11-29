@@ -23,6 +23,8 @@
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/hash_utils.h"
+#include "utils/roaring_bitmap_ptr.h"
+#include "utils/roaring_staged_edit.h"
 
 namespace mygramdb::storage {
 
@@ -372,13 +374,43 @@ class DocumentStore {
   [[nodiscard]] bool IsStoreTextsEnabled() const { return store_texts_.load(std::memory_order_relaxed); }
 
   /**
-   * @brief Whether primary-key order is known to match DocID allocation order.
+   * @brief Whether every live document's primary key follows DocID order.
    *
-   * SEARCH Top-N can use Index DocID order as primary-key order only while this
-   * remains true. Non-numeric keys, out-of-order inserts, deletes, and loads
-   * that violate the invariant clear the flag.
+   * True while the primary-key order exception set is empty. Live documents
+   * outside that set have all-digit uint64 primary keys strictly increasing in
+   * DocID order; removing a document never breaks this, so deletes do not
+   * clear it.
    */
   [[nodiscard]] bool IsPrimaryKeyDocIdOrderValid() const;
+
+  /// Copies of the live set and the primary-key order exception set taken
+  /// under one lock acquisition.
+  struct ListingSnapshot {
+    mygram::utils::RoaringBitmapPtr live;
+    mygram::utils::RoaringBitmapPtr pk_order_exceptions;
+  };
+
+  /// Exception count above which a one-time warning is logged.
+  static constexpr size_t kPrimaryKeyOrderExceptionWarningThreshold = 65536;
+
+  /// Copy of the set of live DocIDs. Allocation failure yields kInternalError.
+  [[nodiscard]] Expected<mygram::utils::RoaringBitmapPtr, Error> SnapshotLiveDocs() const;
+
+  /// Copies of the live set and the exception set, consistent with each other.
+  [[nodiscard]] Expected<ListingSnapshot, Error> SnapshotForListing() const;
+
+  /**
+   * @brief Copy of the primary-key order exception set.
+   *
+   * A live document is an exception when, at insertion (or recomputation in
+   * DocID order on load), its primary key was not an all-digit uint64 strictly
+   * greater than every earlier in-order key. Take this after the match set
+   * whose order it describes, never before.
+   */
+  [[nodiscard]] Expected<mygram::utils::RoaringBitmapPtr, Error> SnapshotPrimaryKeyOrderExceptions() const;
+
+  /// Number of live documents in the primary-key order exception set.
+  [[nodiscard]] size_t PrimaryKeyOrderExceptionCount() const;
 
   /**
    * @brief Set normalized text for a document (for n-gram verification)
@@ -590,8 +622,13 @@ class DocumentStore {
   // memory_order_release/acquire.
   std::atomic<bool> store_texts_{true};
 
-  bool primary_key_doc_id_order_valid_ = true;
-  std::optional<uint64_t> last_numeric_primary_key_;
+  // Derived from doc_id_to_pk_ and never persisted: live DocIDs, the primary-key
+  // order exceptions among them, the largest in-order numeric primary key, and
+  // whether the exception-count warning has been logged.
+  mygram::utils::RoaringBitmapPtr live_docs_;
+  mygram::utils::RoaringBitmapPtr pk_order_exceptions_;
+  std::optional<uint64_t> max_ordered_pk_;
+  bool pk_order_exception_warning_logged_ = false;
 
   // Bitmap-based filter index for fast EQ/NE filter evaluation
   // Uses shared_ptr so readers can hold a lifetime-safe snapshot while Clear()
@@ -616,8 +653,30 @@ class DocumentStore {
   Expected<void, Error> DeserializeDocuments(std::istream& in, std::string* replication_gtid,
                                              const std::string& context);
 
-  void RecordPrimaryKeyForDocIdOrder(std::string_view primary_key);
-  void RecomputePrimaryKeyDocIdOrderLocked();
+  /// Staged insertion of one DocID into live_docs_ and, when it is out of
+  /// primary-key order, into pk_order_exceptions_.
+  struct ListingAddition {
+    mygram::utils::RoaringStagedEdit live;
+    mygram::utils::RoaringStagedEdit exception;
+    std::optional<uint64_t> ordered_key;  ///< Set when the document is in order
+  };
+
+  /// Allocate everything adding @p doc_id needs; the store is not changed.
+  /// @note Caller must hold mutex_ exclusively
+  [[nodiscard]] Expected<void, Error> PrepareListingAdditionLocked(DocId doc_id, std::string_view primary_key,
+                                                                   ListingAddition& addition);
+
+  /// Apply a prepared addition without allocating.
+  /// @note Caller must hold mutex_ exclusively
+  void CommitListingAdditionLocked(ListingAddition& addition) noexcept;
+
+  /// Log once when the exception count first exceeds the warning threshold.
+  /// @note Caller must hold mutex_ exclusively
+  void WarnOnPrimaryKeyOrderExceptionsLocked();
+
+  /// Rebuild live_docs_ and pk_order_exceptions_ from doc_id_to_pk_ in DocID order.
+  /// @pre Both sets are empty and max_ordered_pk_ is unset
+  [[nodiscard]] Expected<void, Error> RecomputeListingSetsLocked();
 };
 
 }  // namespace mygramdb::storage

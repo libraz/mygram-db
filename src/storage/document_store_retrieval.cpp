@@ -234,21 +234,50 @@ bool DocumentStore::HasFilterColumn(std::string_view filter_name) const {
 }
 
 std::vector<DocId> DocumentStore::GetAllDocIds() const {
-  std::vector<DocId> results;
-  {
-    std::shared_lock lock(mutex_);
-    results.reserve(doc_id_to_pk_.size());
-
-    for (const auto& [doc_id, unused_pk] : doc_id_to_pk_) {
-      (void)unused_pk;  // Mark as intentionally unused
-      results.push_back(doc_id);
-    }
-  }  // Release lock before sorting
-
-  // Sort results for consistency with set operations
-  std::sort(results.begin(), results.end());
-
+  std::shared_lock lock(mutex_);
+  std::vector<DocId> results(static_cast<size_t>(roaring_bitmap_get_cardinality(live_docs_.get())));
+  roaring_bitmap_to_uint32_array(live_docs_.get(), results.data());
   return results;
+}
+
+namespace {
+
+Expected<mygram::utils::RoaringBitmapPtr, Error> CopyBitmap(const roaring_bitmap_t& source, const char* what) {
+  mygram::utils::RoaringBitmapPtr copy(roaring_bitmap_copy(&source));
+  if (copy == nullptr) {
+    return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kInternalError, std::string("Failed to copy ") + what));
+  }
+  return copy;
+}
+
+}  // namespace
+
+Expected<mygram::utils::RoaringBitmapPtr, Error> DocumentStore::SnapshotLiveDocs() const {
+  std::shared_lock lock(mutex_);
+  return CopyBitmap(*live_docs_, "live document set");
+}
+
+Expected<DocumentStore::ListingSnapshot, Error> DocumentStore::SnapshotForListing() const {
+  std::shared_lock lock(mutex_);
+  auto live = CopyBitmap(*live_docs_, "live document set");
+  if (!live) {
+    return MakeUnexpected(std::move(live).error());
+  }
+  auto exceptions = CopyBitmap(*pk_order_exceptions_, "primary-key order exception set");
+  if (!exceptions) {
+    return MakeUnexpected(std::move(exceptions).error());
+  }
+  return ListingSnapshot{std::move(*live), std::move(*exceptions)};
+}
+
+Expected<mygram::utils::RoaringBitmapPtr, Error> DocumentStore::SnapshotPrimaryKeyOrderExceptions() const {
+  std::shared_lock lock(mutex_);
+  return CopyBitmap(*pk_order_exceptions_, "primary-key order exception set");
+}
+
+size_t DocumentStore::PrimaryKeyOrderExceptionCount() const {
+  std::shared_lock lock(mutex_);
+  return static_cast<size_t>(roaring_bitmap_get_cardinality(pk_order_exceptions_.get()));
 }
 
 std::shared_ptr<const FilterIndex> DocumentStore::GetFilterIndex() const {

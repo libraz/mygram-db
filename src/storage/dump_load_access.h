@@ -66,9 +66,12 @@ struct DumpLoadAccess {
       replacement.target_doc_store->original_texts_ = std::move(replacement.loaded_doc_store->original_texts_);
       replacement.target_doc_store->filter_index_ = std::move(replacement.loaded_doc_store->filter_index_);
       replacement.target_doc_store->next_doc_id_ = replacement.loaded_doc_store->next_doc_id_;
-      replacement.target_doc_store->primary_key_doc_id_order_valid_ =
-          replacement.loaded_doc_store->primary_key_doc_id_order_valid_;
-      replacement.target_doc_store->last_numeric_primary_key_ = replacement.loaded_doc_store->last_numeric_primary_key_;
+      // Swapped rather than moved so both stores keep valid (non-null) bitmaps.
+      replacement.target_doc_store->live_docs_.swap(replacement.loaded_doc_store->live_docs_);
+      replacement.target_doc_store->pk_order_exceptions_.swap(replacement.loaded_doc_store->pk_order_exceptions_);
+      replacement.target_doc_store->max_ordered_pk_ = replacement.loaded_doc_store->max_ordered_pk_;
+      replacement.target_doc_store->pk_order_exception_warning_logged_ =
+          replacement.loaded_doc_store->pk_order_exception_warning_logged_;
     }
     return true;
   }
