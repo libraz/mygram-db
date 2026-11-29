@@ -298,6 +298,25 @@ TEST_F(SearchPathParityTest, ColumnFiltersApplyOnEveryPath) {
   ExpectAllPathsAgree("report", not_equal_tech);
 }
 
+TEST_F(SearchPathParityTest, OrderingAndNullFiltersApplyOnEveryPath) {
+  auto after_news = [](query::Query& query) { query.filters.push_back({"category", query::FilterOp::GT, "news"}); };
+  EXPECT_EQ(RunPath(Path::kRegular, "report", after_news),
+            (std::vector<std::string>{"doc_alpha", "doc_beta", "doc_hybrid_match", "doc_hybrid_ngram_only"}));
+  ExpectAllPathsAgree("report", after_news);
+
+  for (const auto op : {query::FilterOp::GTE, query::FilterOp::LT, query::FilterOp::LTE}) {
+    SCOPED_TRACE(query::FilterOpToString(op));
+    ExpectAllPathsAgree("report", [op](query::Query& query) { query.filters.push_back({"status", op, "pub"}); });
+  }
+
+  auto no_status = [](query::Query& query) { query.filters.push_back({"status", query::FilterOp::IS_NULL, ""}); };
+  EXPECT_EQ(RunPath(Path::kRegular, "report", no_status),
+            (std::vector<std::string>{"doc_hybrid_match", "doc_hybrid_ngram_only"}));
+  ExpectAllPathsAgree("report", no_status);
+  ExpectAllPathsAgree(
+      "report", [](query::Query& query) { query.filters.push_back({"status", query::FilterOp::IS_NOT_NULL, ""}); });
+}
+
 TEST_F(SearchPathParityTest, NotTermAndColumnFilterCombineTheSameWayOnEveryPath) {
   auto both = [](query::Query& query) {
     query.not_terms = {"draft"};

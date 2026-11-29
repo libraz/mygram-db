@@ -83,12 +83,4 @@ constexpr size_t kGtidPrefixLength = 5;
 /// First byte value outside the ASCII range (0x80 = 128)
 constexpr unsigned char kFirstNonAsciiByte = 0x80;
 
-// ============================================================================
-// Floating-point comparison constants
-// ============================================================================
-
-/// Absolute epsilon for filter value floating-point comparisons.
-/// Appropriate for user-facing numbers (prices, ratings, etc.).
-constexpr double kFilterValueEpsilon = 1e-9;
-
 }  // namespace mygram::constants

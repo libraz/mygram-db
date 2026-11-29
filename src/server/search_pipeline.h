@@ -23,6 +23,7 @@
 #include "storage/document_store.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/roaring_bitmap_ptr.h"
 
 // Forward declarations
 namespace mygramdb::cache {
@@ -149,10 +150,16 @@ std::vector<storage::DocId> ApplyNotFilter(
     const query::SynonymDictionary* synonym_dict = nullptr,
     const std::unordered_map<std::string, SearchTermInfo>* precomputed_infos = nullptr, bool verify_exclusions = false);
 
-/// @brief Apply filter conditions using bitmap intersection (fast path) with fallback
+/// Below this many candidates, a filter set with an ordering operator is evaluated per document.
+/// 4096 is the Roaring array-container limit; under it, probing each candidate is cheaper than
+/// building a range bitmap over the whole column.
+inline constexpr size_t kRangeBitmapMinCandidates = 4096;
+
+/// @brief Apply filter conditions using the filter index's bitmaps, with a per-document fallback
 ///
-/// Uses Roaring bitmap intersection for EQ/NE filters when a bitmap index is available.
-/// Falls back to per-document evaluation for unsupported operators (GT, GTE, LT, LTE).
+/// Every operator is answered from bitmaps, except that a filter set containing an ordering
+/// operator is evaluated per document when there are fewer than kRangeBitmapMinCandidates
+/// candidates. An allocation failure falls back to ApplyFilters, which decides every row the same way.
 ///
 /// @param results Current result set
 /// @param filters Filter conditions to apply
@@ -162,10 +169,21 @@ std::vector<storage::DocId> ApplyFiltersWithBitmap(const std::vector<storage::Do
                                                    const std::vector<query::FilterCondition>& filters,
                                                    storage::DocumentStore* doc_store);
 
+/// @brief Narrow a candidate bitmap to the rows matching every filter
+///
+/// Evaluated on bitmaps; on an allocation failure the remaining candidates are evaluated per
+/// document with ApplyFilters, which gives the same rows.
+///
+/// @param candidates Candidate set, consumed (must not be null)
+/// @return The matching rows, or kInternalError when the per-document retry cannot allocate either
+mygram::utils::Expected<mygram::utils::RoaringBitmapPtr, mygram::utils::Error> FilterBitmapCandidates(
+    mygram::utils::RoaringBitmapPtr candidates, const std::vector<query::FilterCondition>& filters,
+    storage::DocumentStore* doc_store);
+
 /// @brief Apply filter conditions per-document (fallback path)
 ///
 /// Evaluates each filter condition against stored document values.
-/// Supports all operators: EQ, NE, GT, GTE, LT, LTE.
+/// Supports every operator; the ordering operators follow storage::FilterValueMatchesRange.
 ///
 /// @param results Current result set
 /// @param filters Filter conditions to apply

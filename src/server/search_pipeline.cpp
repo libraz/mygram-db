@@ -8,6 +8,7 @@
 #include <roaring/roaring.h>
 
 #include <algorithm>
+#include <cassert>
 #include <chrono>
 #include <cmath>
 #include <cstdint>
@@ -1372,39 +1373,13 @@ using mygram::utils::MakeEmptyRoaring;
 using mygram::utils::MakeRoaringFromVector;
 using mygram::utils::RoaringBitmapPtr;
 
-/// A query filter literal converted once per class of stored value.
-///
-/// Every class goes through storage::ConvertFilterValue, the converter ingest
-/// uses, so the literal means what the stored value means. A class whose
-/// conversion failed is empty and matches nothing under = and keeps every
-/// candidate under !=, on the bitmap and fallback paths alike.
-struct FilterOperands {
-  std::string text;
-  std::optional<bool> boolean;
-  std::optional<int64_t> signed_integer;
-  std::optional<uint64_t> unsigned_integer;
-  std::optional<double> real;
-};
-
-template <typename T>
-std::optional<T> ConvertOperand(const std::string& literal, std::string_view filter_type) {
-  auto converted = storage::ConvertFilterValue(literal, /*is_null=*/false, filter_type);
-  if (!converted.has_value()) {
-    return std::nullopt;
-  }
-  const T* operand = std::get_if<T>(&*converted);
-  return operand != nullptr ? std::optional<T>{*operand} : std::nullopt;
-}
-
-FilterOperands BuildFilterOperands(const std::string& literal) {
-  FilterOperands operands;
-  operands.text = literal;
-  operands.boolean = ConvertOperand<bool>(literal, "boolean");
-  operands.signed_integer = ConvertOperand<int64_t>(literal, "bigint");
-  operands.unsigned_integer = ConvertOperand<uint64_t>(literal, "bigint_unsigned");
-  operands.real = ConvertOperand<double>(literal, "double");
-  return operands;
-}
+using mygram::utils::Error;
+using mygram::utils::ErrorCode;
+using mygram::utils::Expected;
+using mygram::utils::MakeError;
+using mygram::utils::MakeUnexpected;
+using storage::BuildFilterOperands;
+using storage::FilterOperands;
 
 /// Compare two doubles the way the bitmap index does: on their stored
 /// representation.
@@ -1412,8 +1387,7 @@ FilterOperands BuildFilterOperands(const std::string& literal) {
 /// ApplyFiltersWithBitmap answers EQ/NE from serialized value keys, so it can
 /// only ever match a bit-identical double; tolerating a neighbourhood there
 /// would mean scanning every distinct value of the column instead of a bitmap
-/// lookup. The fallback path therefore decides EQ/NE the same way, and keeps
-/// the ordering operators, which never reach the bitmap path, unchanged.
+/// lookup. The per-document path therefore decides EQ/NE the same way.
 bool DoubleValuesIdentical(double lhs, double rhs) {
   uint64_t lhs_bits = 0;
   uint64_t rhs_bits = 0;
@@ -1422,14 +1396,25 @@ bool DoubleValuesIdentical(double lhs, double rhs) {
   return lhs_bits == rhs_bits;
 }
 
-/// Check if all filter conditions can be accelerated with bitmap index
-bool AllFiltersHaveBitmapSupport(const std::vector<query::FilterCondition>& filters) {
-  for (const auto& filter : filters) {
-    if (filter.op != query::FilterOp::EQ && filter.op != query::FilterOp::NE) {
-      return false;
-    }
+/// The storage ordering operator for GT/GTE/LT/LTE; nullopt for every other operator.
+std::optional<storage::RangeOp> ToRangeOp(query::FilterOp op) {
+  switch (op) {
+    case query::FilterOp::GT:
+      return storage::RangeOp::kGreater;
+    case query::FilterOp::GTE:
+      return storage::RangeOp::kGreaterOrEqual;
+    case query::FilterOp::LT:
+      return storage::RangeOp::kLess;
+    case query::FilterOp::LTE:
+      return storage::RangeOp::kLessOrEqual;
+    default:
+      return std::nullopt;
   }
-  return true;
+}
+
+bool HasRangeFilter(const std::vector<query::FilterCondition>& filters) {
+  return std::any_of(filters.begin(), filters.end(),
+                     [](const query::FilterCondition& filter) { return ToRangeOp(filter.op).has_value(); });
 }
 
 std::vector<query::FilterCondition> ResolveFilterColumns(const std::vector<query::FilterCondition>& filters,
@@ -1507,6 +1492,44 @@ RoaringBitmapPtr BuildTypeUnionBitmap(const storage::FilterIndex* filter_index, 
   return union_bm;
 }
 
+/// Narrow @p candidates in place to the rows matching every filter.
+/// On failure @p candidates still holds every matching row (filters applied so far only removed non-matches).
+Expected<void, Error> IntersectFiltersInto(roaring_bitmap_t* candidates,
+                                           const std::vector<query::FilterCondition>& filters,
+                                           const storage::FilterIndex& filter_index) {
+  const auto allocation_failure = [] {
+    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Failed to allocate a filter bitmap"));
+  };
+  for (const auto& filter : filters) {
+    RoaringBitmapPtr selected;
+    if (filter.op == query::FilterOp::EQ || filter.op == query::FilterOp::NE) {
+      selected = BuildTypeUnionBitmap(&filter_index, filter.column, filter.value);
+      if (selected == nullptr) {
+        return allocation_failure();
+      }
+    } else {
+      selected = MakeEmptyRoaring();
+      if (selected == nullptr) {
+        return allocation_failure();
+      }
+      const auto range_op = ToRangeOp(filter.op);
+      auto added = range_op.has_value()
+                       ? filter_index.OrRangeBitmapInto(filter.column, *range_op, filter.value, selected.get())
+                       : filter_index.OrPresentBitmapInto(filter.column, selected.get());
+      if (!added) {
+        return MakeUnexpected(added.error());
+      }
+    }
+    // NE and IS NULL remove the selected rows; every other operator keeps only them.
+    if (filter.op == query::FilterOp::NE || filter.op == query::FilterOp::IS_NULL) {
+      roaring_bitmap_andnot_inplace(candidates, selected.get());
+    } else {
+      roaring_bitmap_and_inplace(candidates, selected.get());
+    }
+  }
+  return {};
+}
+
 }  // namespace
 
 std::vector<storage::DocId> ApplyFilters(const std::vector<storage::DocId>& results,
@@ -1575,7 +1598,16 @@ std::vector<storage::DocId> ApplyFilters(const std::vector<storage::DocId>& resu
           continue;  // NULL != anything is true
         }
 
-        // Evaluate filter condition based on operator
+        // Ordering operators share the filter index's rule.
+        if (const auto range_op = ToRangeOp(filter_cond.op)) {
+          if (!storage::FilterValueMatchesRange(*stored_value, *range_op, operands)) {
+            matches_all_filters = false;
+            break;
+          }
+          continue;
+        }
+
+        // EQ / NE
         auto op_str = query::FilterOpToString(filter_cond.op);
         // A literal the stored type cannot hold matches nothing under =, and
         // every candidate under != (the bitmap path's NOT-in-empty-set).
@@ -1589,7 +1621,6 @@ std::vector<storage::DocId> ApplyFilters(const std::vector<storage::DocId>& resu
               } else if constexpr (std::is_same_v<T, std::string>) {
                 return mygram::utils::CompareValues(val, filter_cond.value, op_str);
               } else if constexpr (std::is_same_v<T, bool>) {
-                // Boolean: only EQ/NE are meaningful
                 if (!operands.boolean.has_value()) {
                   return unconvertible_result;
                 }
@@ -1598,14 +1629,7 @@ std::vector<storage::DocId> ApplyFilters(const std::vector<storage::DocId>& resu
                 if (!operands.real.has_value()) {
                   return unconvertible_result;
                 }
-                if (filter_cond.op == query::FilterOp::EQ) {
-                  return DoubleValuesIdentical(val, *operands.real);
-                }
-                if (filter_cond.op == query::FilterOp::NE) {
-                  return !DoubleValuesIdentical(val, *operands.real);
-                }
-                return mygram::utils::CompareDoubleValues(val, *operands.real, op_str,
-                                                          mygram::constants::kFilterValueEpsilon);
+                return DoubleValuesIdentical(val, *operands.real) == (filter_cond.op == query::FilterOp::EQ);
               } else if constexpr (std::is_same_v<T, storage::TimeValue>) {
                 if (!operands.signed_integer.has_value()) {
                   return unconvertible_result;
@@ -1649,31 +1673,15 @@ std::vector<storage::DocId> ApplyFiltersWithBitmap(const std::vector<storage::Do
   // a concurrent writer replaces doc_store's filter_index_ pointer.
   auto filter_index = doc_store->GetFilterIndex();
 
-  // Check if all filters can use bitmap acceleration
-  if (filter_index == nullptr || !AllFiltersHaveBitmapSupport(resolved_filters)) {
+  // A range bitmap over a high-cardinality column costs more than probing a few candidates.
+  if (filter_index == nullptr || (HasRangeFilter(resolved_filters) && results.size() < kRangeBitmapMinCandidates)) {
     return ApplyFilters(results, resolved_filters, doc_store);
   }
 
-  // Convert results vector to a temporary Roaring bitmap
+  // Both paths decide every row by the same rule, so an allocation failure falls back without changing rows.
   RoaringBitmapPtr result_bm = MakeRoaringFromVector(results);
-  if (result_bm == nullptr) {
+  if (result_bm == nullptr || !IntersectFiltersInto(result_bm.get(), resolved_filters, *filter_index)) {
     return ApplyFilters(results, resolved_filters, doc_store);
-  }
-
-  for (const auto& filter : resolved_filters) {
-    if (filter.op == query::FilterOp::EQ) {
-      RoaringBitmapPtr match_bm = BuildTypeUnionBitmap(filter_index.get(), filter.column, filter.value);
-      if (match_bm == nullptr) {
-        return ApplyFilters(results, resolved_filters, doc_store);
-      }
-      roaring_bitmap_and_inplace(result_bm.get(), match_bm.get());
-    } else if (filter.op == query::FilterOp::NE) {
-      RoaringBitmapPtr exclude_bm = BuildTypeUnionBitmap(filter_index.get(), filter.column, filter.value);
-      if (exclude_bm == nullptr) {
-        return ApplyFilters(results, resolved_filters, doc_store);
-      }
-      roaring_bitmap_andnot_inplace(result_bm.get(), exclude_bm.get());
-    }
   }
 
   // Convert bitmap back to sorted vector
@@ -1682,6 +1690,30 @@ std::vector<storage::DocId> ApplyFiltersWithBitmap(const std::vector<storage::Do
   roaring_bitmap_to_uint32_array(result_bm.get(), filtered_results.data());
 
   return filtered_results;
+}
+
+Expected<RoaringBitmapPtr, Error> FilterBitmapCandidates(RoaringBitmapPtr candidates,
+                                                         const std::vector<query::FilterCondition>& filters,
+                                                         storage::DocumentStore* doc_store) {
+  assert(candidates != nullptr);
+  const auto resolved_filters = ResolveFilterColumns(filters, doc_store);
+  auto filter_index = doc_store->GetFilterIndex();
+  if (filter_index != nullptr && IntersectFiltersInto(candidates.get(), resolved_filters, *filter_index)) {
+    return candidates;
+  }
+
+  // What is left is a superset of the answer and ApplyFilters re-applies every filter, so the rows match.
+  try {
+    std::vector<storage::DocId> remaining(roaring_bitmap_get_cardinality(candidates.get()));
+    roaring_bitmap_to_uint32_array(candidates.get(), remaining.data());
+    RoaringBitmapPtr filtered = MakeRoaringFromVector(ApplyFilters(remaining, resolved_filters, doc_store));
+    if (filtered != nullptr) {
+      return filtered;
+    }
+  } catch (const std::bad_alloc&) {
+    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Insufficient memory to evaluate filters"));
+  }
+  return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Insufficient memory to evaluate filters"));
 }
 
 std::vector<storage::DocId> PostFilterByText(const std::vector<storage::DocId>& candidates,
