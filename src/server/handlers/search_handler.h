@@ -138,22 +138,17 @@ class SearchHandler : public CommandHandler {
   /**
    * @brief Populate debug_info for the cache-hit path.
    */
-  static void PopulateCacheHitDebugInfo(const search_pipeline::FullPipelineOutput& pipeline_output,
-                                        PipelineOutput& output);
+  static void PopulateCacheHitDebugInfo(PipelineOutput& output);
 
   /**
    * @brief Populate debug_info for empty-term early exit (per path).
    */
-  static void PopulateEmptyTermDebugInfo(search_pipeline::PipelinePath path_taken,
-                                         const search_pipeline::FullPipelineOutput& pipeline_output,
-                                         PipelineOutput& output);
+  static void PopulateEmptyTermDebugInfo(PipelineOutput& output);
 
   /**
    * @brief Populate debug_info for a successful cache-miss path (per path).
    */
-  void PopulatePostPipelineDebugInfo(const query::Query& query,
-                                     const search_pipeline::FullPipelineOutput& pipeline_output,
-                                     PipelineOutput& output) const;
+  void PopulatePostPipelineDebugInfo(const query::Query& query, PipelineOutput& output) const;
 
   /**
    * @brief Generate highlight snippets for already-paginated results.

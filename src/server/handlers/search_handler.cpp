@@ -109,70 +109,68 @@ void SearchHandler::PopulateInputDebugInfo(search_pipeline::PipelinePath path_ta
   }
 }
 
-void SearchHandler::PopulateCacheHitDebugInfo(const search_pipeline::FullPipelineOutput& pipeline_output,
-                                              PipelineOutput& output) {
-  output.debug_info.search_terms = output.pipeline.all_search_terms;
-  for (const auto& term_info : output.pipeline.term_infos) {
+void SearchHandler::PopulateCacheHitDebugInfo(PipelineOutput& output) {
+  const auto& pipeline = output.pipeline;
+  output.debug_info.search_terms = pipeline.all_search_terms;
+  for (const auto& term_info : pipeline.term_infos) {
     output.debug_info.ngrams_used.insert(output.debug_info.ngrams_used.end(), term_info.ngrams.begin(),
                                          term_info.ngrams.end());
     output.debug_info.posting_list_sizes.push_back(term_info.estimated_size);
   }
-  output.debug_info.query_time_ms = pipeline_output.query_time_ms;
-  output.debug_info.final_results = output.pipeline.results.size();
+  output.debug_info.query_time_ms = pipeline.query_time_ms;
+  output.debug_info.final_results = pipeline.results.size();
   output.debug_info.pipeline_stage_counts_available = false;
   output.debug_info.cache_info.status = query::CacheDebugInfo::Status::HIT;
-  output.debug_info.cache_info.cache_age_ms = pipeline_output.cache_age_ms;
-  output.debug_info.cache_info.cache_saved_ms = pipeline_output.cache_saved_ms;
+  output.debug_info.cache_info.cache_age_ms = pipeline.cache_age_ms;
+  output.debug_info.cache_info.cache_saved_ms = pipeline.cache_saved_ms;
 }
 
-void SearchHandler::PopulateEmptyTermDebugInfo(search_pipeline::PipelinePath path_taken,
-                                               const search_pipeline::FullPipelineOutput& pipeline_output,
-                                               PipelineOutput& output) {
-  output.debug_info.optimization_used = OptimizationLabel(path_taken, /*empty_term_detected=*/true);
+void SearchHandler::PopulateEmptyTermDebugInfo(PipelineOutput& output) {
+  const auto& pipeline = output.pipeline;
+  output.debug_info.optimization_used = OptimizationLabel(pipeline.path_taken, /*empty_term_detected=*/true);
   output.debug_info.final_results = 0;
-  output.debug_info.query_time_ms = pipeline_output.query_time_ms;
-  output.debug_info.index_time_ms = pipeline_output.query_time_ms;
+  output.debug_info.query_time_ms = pipeline.query_time_ms;
+  output.debug_info.index_time_ms = pipeline.query_time_ms;
 }
 
-void SearchHandler::PopulatePostPipelineDebugInfo(const query::Query& query,
-                                                  const search_pipeline::FullPipelineOutput& pipeline_output,
-                                                  PipelineOutput& output) const {
-  output.debug_info.total_candidates = pipeline_output.total_candidates;
-  output.debug_info.after_intersection = pipeline_output.after_intersection;
-  output.debug_info.after_not = pipeline_output.after_not;
-  output.debug_info.after_filters = pipeline_output.after_filters;
+void SearchHandler::PopulatePostPipelineDebugInfo(const query::Query& query, PipelineOutput& output) const {
+  const auto& pipeline = output.pipeline;
+  output.debug_info.total_candidates = pipeline.total_candidates;
+  output.debug_info.after_intersection = pipeline.after_intersection;
+  output.debug_info.after_not = pipeline.after_not;
+  output.debug_info.after_filters = pipeline.after_filters;
 
   // Path-specific optimization label.
-  if (pipeline_output.path_taken == search_pipeline::PipelinePath::FUZZY) {
+  if (pipeline.path_taken == search_pipeline::PipelinePath::FUZZY) {
     // Fuzzy path: append the configured edit distance.
     int distance = query.fuzzy_max_distance.value_or(1);
     output.debug_info.optimization_used = "fuzzy-search (distance=" + std::to_string(distance) + ")";
   } else {
-    output.debug_info.optimization_used = OptimizationLabel(pipeline_output.path_taken, /*empty_term_detected=*/false);
+    output.debug_info.optimization_used = OptimizationLabel(pipeline.path_taken, /*empty_term_detected=*/false);
   }
 
-  output.debug_info.query_time_ms = pipeline_output.query_time_ms;
-  output.debug_info.index_time_ms = pipeline_output.query_time_ms;
+  output.debug_info.query_time_ms = pipeline.query_time_ms;
+  output.debug_info.index_time_ms = pipeline.query_time_ms;
 
   // Map the pipeline's authoritative miss reason to the debug protocol's
   // CacheDebugInfo::Status. Stale and Invalidated both report invalidated,
   // Disabled reports disabled, and everything else reports not_found.
-  switch (pipeline_output.cache_miss_reason) {
+  switch (pipeline.cache_miss_reason) {
     case search_pipeline::CacheMissReason::kHit:
       // Should not reach here: the cache-hit branch is handled by
       // PopulateCacheHitDebugInfo. Treat as not-found to keep the field set.
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
-      output.debug_info.cache_info.query_cost_ms = output.pipeline.query_time_ms;
+      output.debug_info.cache_info.query_cost_ms = pipeline.query_time_ms;
       break;
     case search_pipeline::CacheMissReason::kStale:
     case search_pipeline::CacheMissReason::kInvalidated:
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_INVALIDATED;
-      output.debug_info.cache_info.query_cost_ms = output.pipeline.query_time_ms;
+      output.debug_info.cache_info.query_cost_ms = pipeline.query_time_ms;
       break;
     case search_pipeline::CacheMissReason::kNotFound:
     case search_pipeline::CacheMissReason::kCostBelowThreshold:
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
-      output.debug_info.cache_info.query_cost_ms = output.pipeline.query_time_ms;
+      output.debug_info.cache_info.query_cost_ms = pipeline.query_time_ms;
       break;
     case search_pipeline::CacheMissReason::kDisabled:
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_DISABLED;
@@ -209,7 +207,7 @@ std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, Conn
 
   // cache_hit is set regardless of debug_mode; branch on it, never on debug_info.
   output.pipeline = std::move(*pipeline_output);
-  const auto& pipeline = output.pipeline;
+  auto& pipeline = output.pipeline;
   if (conn_ctx.debug_mode && pipeline.canonical_cache_key.has_value()) {
     const auto& [hash_high, hash_low] = *pipeline.canonical_cache_key;
     output.debug_info.cache_info.cache_key = cache::CacheKey{hash_high, hash_low}.ToString();
@@ -219,18 +217,18 @@ std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, Conn
   // set of debug fields than the cache-miss paths.
   if (conn_ctx.debug_mode) {
     if (pipeline.cache_hit) {
-      if (output.pipeline.term_infos.empty() && !output.pipeline.all_search_terms.empty()) {
-        output.pipeline.term_infos = search_pipeline::GenerateTermInfos(
-            output.pipeline.all_search_terms, output.current_index, output.current_ngram_size,
-            output.current_kanji_ngram_size, output.current_cross_boundary);
+      if (pipeline.term_infos.empty() && !pipeline.all_search_terms.empty()) {
+        pipeline.term_infos = search_pipeline::GenerateTermInfos(
+            pipeline.all_search_terms, output.current_index, output.current_ngram_size, output.current_kanji_ngram_size,
+            output.current_cross_boundary);
       }
-      PopulateCacheHitDebugInfo(pipeline, output);
+      PopulateCacheHitDebugInfo(output);
     } else {
       PopulateInputDebugInfo(pipeline.path_taken, params, output);
       if (pipeline.empty_term_detected) {
-        PopulateEmptyTermDebugInfo(pipeline.path_taken, pipeline, output);
+        PopulateEmptyTermDebugInfo(output);
       } else {
-        PopulatePostPipelineDebugInfo(query, pipeline, output);
+        PopulatePostPipelineDebugInfo(query, output);
       }
     }
   }
@@ -245,8 +243,8 @@ std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, Conn
       .Event("search_completed")
       .Field(log_fields::kFieldTable, query.table)
       .Field("query_time_ms", elapsed_ms)
-      .Field("result_count", static_cast<int64_t>(output.pipeline.total_matched))
-      .Field("cache_hit", output.pipeline.cache_hit)
+      .Field("result_count", static_cast<int64_t>(pipeline.total_matched))
+      .Field("cache_hit", pipeline.cache_hit)
       .Debug();
 
   return "";  // Success
