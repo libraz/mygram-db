@@ -349,3 +349,33 @@ gtest_discover_tests(restore_materialization_test
     RUN_SERIAL TRUE
     TIMEOUT 300
 )
+
+# FilterIndex ordered access: range and NULL bitmaps per comparison class
+add_executable(filter_index_ordered_test
+  filter_index_ordered_test.cpp
+)
+
+target_link_libraries(filter_index_ordered_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+gtest_discover_tests(filter_index_ordered_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
+# DocumentStore live-document set and primary-key order exceptions
+add_executable(document_store_pk_order_test
+  document_store_pk_order_test.cpp
+)
+
+target_link_libraries(document_store_pk_order_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+gtest_discover_tests(document_store_pk_order_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)

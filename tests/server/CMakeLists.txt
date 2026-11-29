@@ -1247,3 +1247,73 @@ gtest_discover_tests(search_pipeline_path_parity_test
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
 )
+
+# SearchPipeline IS NULL / IS NOT NULL filters
+
+add_executable(search_pipeline_null_filter_test
+  search_pipeline_null_filter_test.cpp
+)
+
+target_link_libraries(search_pipeline_null_filter_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(search_pipeline_null_filter_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
+# SearchPipeline filter matrix: every operator and column type on the bitmap path
+
+add_executable(search_pipeline_filter_matrix_test
+  search_pipeline_filter_matrix_test.cpp
+)
+
+target_link_libraries(search_pipeline_filter_matrix_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(search_pipeline_filter_matrix_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
+# SearchPipeline text-less SEARCH and COUNT
+
+add_executable(search_pipeline_textless_test
+  search_pipeline_textless_test.cpp
+)
+
+target_link_libraries(search_pipeline_textless_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(search_pipeline_textless_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
+# List query cost: text-less filtered queries paged in primary-key order
+
+add_executable(list_query_benchmark_test
+  list_query_benchmark_test.cpp
+)
+
+target_link_libraries(list_query_benchmark_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+# Pages through a large corpus and reports query durations, so it needs the
+# machine to itself to produce comparable figures.
+gtest_discover_tests(list_query_benchmark_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    LABELS "LOAD"
+    RUN_SERIAL TRUE
+    TIMEOUT 600
+)

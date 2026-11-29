@@ -177,3 +177,18 @@ gtest_discover_tests(highlighter_cost_test
     RUN_SERIAL TRUE
     TIMEOUT 300
 )
+
+# Result sorter primary-key paging
+add_executable(result_sorter_pk_page_test
+  result_sorter_pk_page_test.cpp
+)
+
+target_link_libraries(result_sorter_pk_page_test
+  mygramdb_query
+  GTest::gtest_main
+)
+
+gtest_discover_tests(result_sorter_pk_page_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
