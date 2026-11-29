@@ -10,6 +10,7 @@
 #include <atomic>
 #include <charconv>
 #include <cstring>
+#include <functional>
 #include <iterator>
 #include <limits>
 #include <optional>
@@ -18,6 +19,7 @@
 #include "query/query_parser_internal.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/roaring_bitmap_ptr.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::query {
@@ -301,7 +303,7 @@ std::string ResultSorter::GetSortKey(DocId doc_id, const storage::DocumentStore&
 
 void ResultSorter::PrecomputeSortKeys(const std::vector<DocId>& results, const storage::DocumentStore& doc_store,
                                       const OrderByClause& order_by, const std::string& primary_key_column,
-                                      std::vector<SortEntry>& entries) {
+                                      std::vector<SortEntry>& entries, bool* primary_key_missing) {
   bool is_pk_order = order_by.IsPrimaryKey() || EqualsIgnoreCase(order_by.column, primary_key_column);
 
   if (is_pk_order) {
@@ -309,6 +311,10 @@ void ResultSorter::PrecomputeSortKeys(const std::vector<DocId>& results, const s
     auto primary_keys = doc_store.GetPrimaryKeysBatch(results);
     for (size_t i = 0; i < results.size(); ++i) {
       const auto& primary_key = primary_keys[i];
+      if (primary_key_missing != nullptr && !primary_key.has_value()) {
+        *primary_key_missing = true;
+        return;
+      }
       std::string sort_key =
           primary_key.has_value() ? MakePrimaryKeySortKey(*primary_key) : ToZeroPaddedString(results[i], kNumericWidth);
       entries.push_back({results[i], std::move(sort_key)});
@@ -379,7 +385,7 @@ std::vector<DocId> ResultSorter::SortWithBatchedSchwartzianTransformPartial(cons
                                                                             const storage::DocumentStore& doc_store,
                                                                             const OrderByClause& order_by,
                                                                             const std::string& primary_key_column,
-                                                                            size_t top_k) {
+                                                                            size_t top_k, bool* primary_key_missing) {
   if (results.empty() || top_k == 0) {
     return {};
   }
@@ -426,7 +432,10 @@ std::vector<DocId> ResultSorter::SortWithBatchedSchwartzianTransformPartial(cons
       return {};
     }
 
-    PrecomputeSortKeys(batch, doc_store, order_by, primary_key_column, batch_entries);
+    PrecomputeSortKeys(batch, doc_store, order_by, primary_key_column, batch_entries, primary_key_missing);
+    if (primary_key_missing != nullptr && *primary_key_missing) {
+      return {};
+    }
     top_entries.insert(top_entries.end(), std::make_move_iterator(batch_entries.begin()),
                        std::make_move_iterator(batch_entries.end()));
 
@@ -656,6 +665,135 @@ mygram::utils::Expected<std::vector<DocId>, mygram::utils::Error> ResultSorter::
 
   // Apply OFFSET and LIMIT after sorting
   return ApplyOffsetLimit(results, query.offset, query.limit);
+}
+
+mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> ResultSorter::MergePrimaryKeyOrderPage(
+    size_t ordered_count, const std::function<DocId(size_t)>& ordered_at, const std::vector<DocId>& exception_matches,
+    const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit) {
+  using PageResult = std::optional<std::vector<DocId>>;
+  const size_t total = ordered_count + exception_matches.size();
+  if (static_cast<size_t>(offset) >= total || limit == 0) {
+    return PageResult{std::vector<DocId>{}};
+  }
+  const size_t needed = std::min(static_cast<size_t>(static_cast<uint64_t>(offset) + limit), total);
+  const bool ascending = !descending;
+
+  // First `needed` exceptions in page order; later ones can never reach the page.
+  std::vector<DocId> sorted_exceptions;
+  if (!exception_matches.empty()) {
+    OrderByClause order_by;
+    order_by.order = descending ? SortOrder::DESC : SortOrder::ASC;
+    bool primary_key_missing = false;
+    sorted_exceptions = SortWithBatchedSchwartzianTransformPartial(
+        exception_matches, doc_store, order_by, "", std::min(needed, exception_matches.size()), &primary_key_missing);
+    if (primary_key_missing || sorted_exceptions.empty()) {
+      return PageResult{};
+    }
+  }
+
+  const auto ordered_doc = [&](size_t rank) { return ordered_at(descending ? ordered_count - 1 - rank : rank); };
+  const auto sort_key = [&](DocId doc_id) -> std::optional<std::string> {
+    auto primary_key = doc_store.GetPrimaryKey(doc_id);
+    if (!primary_key.has_value()) {
+      return std::nullopt;
+    }
+    return MakePrimaryKeySortKey(*primary_key);
+  };
+  // Whether exception rank `exception_rank` comes before ordered rank `ordered_rank`.
+  bool key_missing = false;
+  const auto exception_first = [&](size_t exception_rank, size_t ordered_rank) {
+    const DocId exception_doc = sorted_exceptions[exception_rank];
+    const DocId ordered = ordered_doc(ordered_rank);
+    const auto exception_key = sort_key(exception_doc);
+    const auto ordered_key = sort_key(ordered);
+    if (!exception_key.has_value() || !ordered_key.has_value()) {
+      key_missing = true;
+      return false;
+    }
+    return CompareSortKeys(*exception_key, *ordered_key, exception_doc, ordered, ascending);
+  };
+
+  // Count the exceptions among the first `offset` merged documents.
+  size_t low = static_cast<size_t>(offset) > ordered_count ? offset - ordered_count : 0;
+  size_t high = std::min(static_cast<size_t>(offset), sorted_exceptions.size());
+  while (low < high) {
+    const size_t mid = low + ((high - low) / 2);
+    if (exception_first(mid, offset - mid - 1)) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+    if (key_missing) {
+      return PageResult{};
+    }
+  }
+
+  size_t exception_rank = low;
+  size_t ordered_rank = offset - low;
+  std::vector<DocId> page;
+  page.reserve(needed - offset);
+  while (page.size() < needed - offset) {
+    const bool take_exception = exception_rank < sorted_exceptions.size() &&
+                                (ordered_rank >= ordered_count || exception_first(exception_rank, ordered_rank));
+    if (key_missing) {
+      return PageResult{};
+    }
+    page.push_back(take_exception ? sorted_exceptions[exception_rank++] : ordered_doc(ordered_rank++));
+  }
+  return PageResult{std::move(page)};
+}
+
+mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> ResultSorter::PrimaryKeyOrderPage(
+    const roaring_bitmap_t& matches, const roaring_bitmap_t& pk_order_exceptions,
+    const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit) {
+  using mygram::utils::ErrorCode;
+  using mygram::utils::MakeError;
+  using mygram::utils::MakeUnexpected;
+  const mygram::utils::RoaringBitmapPtr ordered(roaring_bitmap_andnot(&matches, &pk_order_exceptions));
+  const mygram::utils::RoaringBitmapPtr exceptions(roaring_bitmap_and(&matches, &pk_order_exceptions));
+  if (ordered == nullptr || exceptions == nullptr) {
+    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Failed to split matches by primary-key order"));
+  }
+  try {
+    std::vector<DocId> exception_matches(static_cast<size_t>(roaring_bitmap_get_cardinality(exceptions.get())));
+    roaring_bitmap_to_uint32_array(exceptions.get(), exception_matches.data());
+    const auto ordered_at = [&ordered](size_t rank) {
+      uint32_t doc_id = 0;
+      roaring_bitmap_select(ordered.get(), static_cast<uint32_t>(rank), &doc_id);
+      return doc_id;
+    };
+    return MergePrimaryKeyOrderPage(static_cast<size_t>(roaring_bitmap_get_cardinality(ordered.get())), ordered_at,
+                                    exception_matches, doc_store, descending, offset, limit);
+  } catch (const std::bad_alloc&) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
+                                                                  "Insufficient memory to page search results"));
+  }
+}
+
+mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> ResultSorter::PrimaryKeyOrderPage(
+    const std::vector<DocId>& ascending_matches, const roaring_bitmap_t& pk_order_exceptions,
+    const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit) {
+  try {
+    // No exception within the match range: every match is already in order, so skip the copy.
+    if (ascending_matches.empty() ||
+        roaring_bitmap_range_cardinality(&pk_order_exceptions, ascending_matches.front(),
+                                         static_cast<uint64_t>(ascending_matches.back()) + 1) == 0) {
+      const auto ordered_at = [&ascending_matches](size_t rank) { return ascending_matches[rank]; };
+      return MergePrimaryKeyOrderPage(ascending_matches.size(), ordered_at, {}, doc_store, descending, offset, limit);
+    }
+    std::vector<DocId> ordered;
+    std::vector<DocId> exception_matches;
+    ordered.reserve(ascending_matches.size());
+    for (DocId doc_id : ascending_matches) {
+      (roaring_bitmap_contains(&pk_order_exceptions, doc_id) ? exception_matches : ordered).push_back(doc_id);
+    }
+    const auto ordered_at = [&ordered](size_t rank) { return ordered[rank]; };
+    return MergePrimaryKeyOrderPage(ordered.size(), ordered_at, exception_matches, doc_store, descending, offset,
+                                    limit);
+  } catch (const std::bad_alloc&) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
+                                                                  "Insufficient memory to page search results"));
+  }
 }
 
 #ifdef MYGRAMDB_QUERY_TEST_HOOKS

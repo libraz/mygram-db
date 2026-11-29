@@ -5,8 +5,12 @@
 
 #pragma once
 
+#include <roaring/roaring.h>
+
 #include <algorithm>
 #include <cstdint>
+#include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -59,6 +63,28 @@ class ResultSorter {
   static mygram::utils::Expected<std::vector<DocId>, mygram::utils::Error> SortAndPaginate(
       std::vector<DocId>& results, const storage::DocumentStore& doc_store, const Query& query,
       const std::string& primary_key_column = "id");
+
+  /**
+   * @brief One page of @p matches in primary-key order, equal to SortAndPaginate's output
+   *
+   * Documents outside @p pk_order_exceptions are already in primary-key order by
+   * DocID, so only the exceptions among the matches are sorted, and only their
+   * first offset + limit. Take @p pk_order_exceptions after @p matches.
+   *
+   * @return nullopt when this path cannot answer and the caller must use the
+   *         generic sorter: a primary key could not be read (concurrent delete)
+   *         or the exception sort could not allocate. kInternalError for
+   *         allocation failures the generic sorter would not survive either
+   *         (splitting the matches, building the page).
+   */
+  static mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> PrimaryKeyOrderPage(
+      const roaring_bitmap_t& matches, const roaring_bitmap_t& pk_order_exceptions,
+      const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit);
+
+  /// Same as the bitmap overload for an ascending DocID vector.
+  static mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> PrimaryKeyOrderPage(
+      const std::vector<DocId>& ascending_matches, const roaring_bitmap_t& pk_order_exceptions,
+      const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit);
 
   /**
    * @brief Sort results by precomputed BM25 scores
@@ -145,7 +171,7 @@ class ResultSorter {
    */
   static void PrecomputeSortKeys(const std::vector<DocId>& results, const storage::DocumentStore& doc_store,
                                  const OrderByClause& order_by, const std::string& primary_key_column,
-                                 std::vector<SortEntry>& entries);
+                                 std::vector<SortEntry>& entries, bool* primary_key_missing = nullptr);
 
   /**
    * @brief Sort using Schwartzian Transform (pre-compute sort keys)
@@ -173,11 +199,22 @@ class ResultSorter {
                                                          const OrderByClause& order_by,
                                                          const std::string& primary_key_column = "id");
 
-  static std::vector<DocId> SortWithBatchedSchwartzianTransformPartial(const std::vector<DocId>& results,
-                                                                       const storage::DocumentStore& doc_store,
-                                                                       const OrderByClause& order_by,
-                                                                       const std::string& primary_key_column,
-                                                                       size_t top_k);
+  /// @param primary_key_missing When non-null and ordering by primary key, set
+  ///        to true (and nothing returned) if a document's primary key is gone
+  static std::vector<DocId> SortWithBatchedSchwartzianTransformPartial(
+      const std::vector<DocId>& results, const storage::DocumentStore& doc_store, const OrderByClause& order_by,
+      const std::string& primary_key_column, size_t top_k, bool* primary_key_missing = nullptr);
+
+  /**
+   * @brief Merge the in-order part and the exception part into one page
+   *
+   * @param ordered_count Matches outside the exception set
+   * @param ordered_at Ascending-DocID rank -> DocID within that part
+   * @param exception_matches Matches inside the exception set, ascending
+   */
+  static mygram::utils::Expected<std::optional<std::vector<DocId>>, mygram::utils::Error> MergePrimaryKeyOrderPage(
+      size_t ordered_count, const std::function<DocId(size_t)>& ordered_at, const std::vector<DocId>& exception_matches,
+      const storage::DocumentStore& doc_store, bool descending, uint32_t offset, uint32_t limit);
 
   /**
    * @brief Compare function for sorting
