@@ -37,9 +37,19 @@ namespace {
 
 thread_local bool g_fail_cpp_allocations = false;
 
+/// C++ allocations still allowed before exactly one fails; negative disables the countdown.
+thread_local int64_t g_cpp_allowance = -1;
+
 void* AllocateCppMemory(size_t size, size_t alignment) noexcept {
   if (g_fail_cpp_allocations) {
     return nullptr;
+  }
+  if (g_cpp_allowance == 0) {
+    g_cpp_allowance = -1;
+    return nullptr;
+  }
+  if (g_cpp_allowance > 0) {
+    --g_cpp_allowance;
   }
   if (alignment <= alignof(std::max_align_t)) {
     return std::malloc(size == 0 ? 1 : size);
@@ -128,15 +138,17 @@ void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexc
 namespace mygramdb::storage {
 
 struct FilterIndexTestAccess {
-  /// Every live map entry, valued by its reference count or bitmap bytes; map capacity is not part of it.
+  /// Every live map entry, valued by its reference count, cardinality or bitmap bytes; map capacity is not part of it.
   static std::map<std::string, size_t> Entries(const FilterIndex& index) {
     std::shared_lock lock(index.mutex_);
     std::map<std::string, size_t> entries;
-    for (const auto& [column, values] : index.eq_bitmaps_) {
-      entries.emplace("column:" + column, values.size());
-      for (const auto& [value, bitmap] : values) {
+    for (const auto& [column, bitmaps] : index.column_bitmaps_) {
+      entries.emplace("column:" + column, bitmaps.values.size());
+      for (const auto& [value, bitmap] : bitmaps.values) {
         entries.emplace("value:" + column + "=" + value, roaring_bitmap_portable_size_in_bytes(bitmap.get()));
       }
+      entries.emplace("present:" + column, roaring_bitmap_get_cardinality(bitmaps.present.get()));
+      entries.emplace("present-bytes:" + column, roaring_bitmap_portable_size_in_bytes(bitmaps.present.get()));
     }
     for (const auto& [column, count] : index.column_ref_counts_) {
       entries.emplace("refs:" + column, count);
@@ -249,6 +261,15 @@ class FilterIndexAllocationFailureTest : public ::testing::Test {
     std::vector<DocId> doc_ids;
     return index.CollectEqDocIds(column, FilterIndex::SerializeFilterValue(value), doc_ids);
   }
+
+  /// Doc ids storing a non-NULL value in @p column.
+  static std::vector<DocId> Present(const FilterIndex& index, const std::string& column) {
+    auto bitmap = mygram::utils::MakeEmptyRoaring();
+    EXPECT_TRUE(index.OrPresentBitmapInto(column, bitmap.get()));
+    std::vector<DocId> doc_ids(roaring_bitmap_get_cardinality(bitmap.get()));
+    roaring_bitmap_to_uint32_array(bitmap.get(), doc_ids.data());
+    return doc_ids;
+  }
 };
 
 /**
@@ -345,8 +366,8 @@ TEST_F(FilterIndexAllocationFailureTest, UpdateIsAllOldOrAllNewAcrossAllocationF
 
   bool observed_failure = false;
   bool observed_success = false;
-  // Each new bitmap needs a bitmap object, its container index, and one array container.
-  for (int64_t allowance = 0; allowance <= 8; ++allowance) {
+  // Three new bitmaps (new-a, new-c, presence of c) at three allocations each.
+  for (int64_t allowance = 0; allowance <= 12; ++allowance) {
     FilterIndex index;
     ASSERT_TRUE(index.AddDocument(1, old_filters));
     const auto old_entries = FilterIndexTestAccess::Entries(index);
@@ -381,6 +402,111 @@ TEST_F(FilterIndexAllocationFailureTest, UpdateIsAllOldOrAllNewAcrossAllocationF
   }
   EXPECT_TRUE(observed_failure);
   EXPECT_TRUE(observed_success);
+}
+
+/**
+ * @brief Presence changes with the values, all or nothing: a NULL becoming a value and a value becoming NULL.
+ */
+TEST_F(FilterIndexAllocationFailureTest, PresenceChangesWithTheValuesAcrossAllocationFailurePoints) {
+  const FilterMap old_filters{{"gains", FilterValue{std::monostate{}}}, {"loses", FilterValue{int64_t{7}}}};
+  const FilterMap new_filters{{"gains", FilterValue{int64_t{5}}}, {"loses", FilterValue{std::monostate{}}}};
+
+  bool observed_failure = false;
+  bool observed_success = false;
+  // "gains" needs a new value bitmap and a new presence bitmap, three allocations each.
+  for (int64_t allowance = 0; allowance <= 8; ++allowance) {
+    FilterIndex index;
+    ASSERT_TRUE(index.AddDocument(1, old_filters));
+    const auto old_entries = FilterIndexTestAccess::Entries(index);
+
+    Expected<void, Error> updated;
+    {
+      FailingRoaringAllocations fail_after(allowance);
+      updated = index.UpdateDocument(1, old_filters, new_filters);
+    }
+
+    if (updated) {
+      observed_success = true;
+      EXPECT_EQ(Present(index, "gains"), (std::vector<DocId>{1}));
+      EXPECT_EQ(Present(index, "loses"), (std::vector<DocId>{}));
+      EXPECT_EQ(Selected(index, "gains", FilterValue{int64_t{5}}), (std::vector<DocId>{1}));
+      EXPECT_FALSE(Indexed(index, "loses", FilterValue{int64_t{7}}));
+    } else {
+      observed_failure = true;
+      EXPECT_EQ(Present(index, "gains"), (std::vector<DocId>{}));
+      EXPECT_EQ(Present(index, "loses"), (std::vector<DocId>{1}));
+      EXPECT_EQ(FilterIndexTestAccess::Entries(index), old_entries);
+    }
+    EXPECT_TRUE(index.HasColumn("gains"));
+    EXPECT_TRUE(index.HasColumn("loses"));
+  }
+  EXPECT_TRUE(observed_failure);
+  EXPECT_TRUE(observed_success);
+}
+
+/**
+ * @brief A new column whose value entry cannot be inserted leaves no trace.
+ *
+ * The value-map node is the last C++ allocation of the write, made after the
+ * column entry and the reference-count placeholder were inserted, so failing
+ * each allocation in turn reaches the rollback of both.
+ */
+TEST_F(FilterIndexAllocationFailureTest, NewColumnRollsBackWhenAnyCppAllocationFails) {
+  const FilterMap existing{{"kept", FilterValue{int64_t{1}}}};
+  const FilterMap fresh{{"fresh", FilterValue{std::string("v")}}};
+
+  constexpr int64_t kUnlimited = int64_t{1} << 40U;
+  int64_t needed = 0;
+  {
+    FilterIndex index;
+    ASSERT_TRUE(index.AddDocument(1, existing));
+    g_cpp_allowance = kUnlimited;
+    const auto added = index.AddDocument(2, fresh);
+    needed = kUnlimited - g_cpp_allowance;
+    g_cpp_allowance = -1;
+    ASSERT_TRUE(added);
+  }
+  ASSERT_GT(needed, 0);
+
+  for (int64_t allowance = 0; allowance < needed; ++allowance) {
+    FilterIndex index;
+    ASSERT_TRUE(index.AddDocument(1, existing));
+    const auto old_entries = FilterIndexTestAccess::Entries(index);
+
+    g_cpp_allowance = allowance;
+    const auto added = index.AddDocument(2, fresh);
+    g_cpp_allowance = -1;
+
+    ASSERT_FALSE(added) << "allowance " << allowance;
+    EXPECT_EQ(added.error().code(), mygram::utils::ErrorCode::kStorageWriteError);
+    EXPECT_EQ(FilterIndexTestAccess::Entries(index), old_entries) << "allowance " << allowance;
+    EXPECT_FALSE(index.HasColumn("fresh"));
+    EXPECT_EQ(Present(index, "fresh"), (std::vector<DocId>{}));
+    EXPECT_FALSE(Indexed(index, "fresh", FilterValue{std::string("v")}));
+
+    ASSERT_TRUE(index.AddDocument(2, fresh));
+    EXPECT_EQ(Present(index, "fresh"), (std::vector<DocId>{2}));
+  }
+}
+
+/**
+ * @brief A range read that cannot allocate a working bitmap reports it instead of answering short.
+ */
+TEST_F(FilterIndexAllocationFailureTest, RangeReadReportsAWorkingBitmapItCannotAllocate) {
+  FilterIndex index;
+  for (DocId doc_id = 1; doc_id <= 10; ++doc_id) {
+    ASSERT_TRUE(index.AddDocument(doc_id, {{"c", FilterValue{static_cast<int64_t>(doc_id)}}}));
+  }
+  auto destination = mygram::utils::MakeEmptyRoaring();
+  Expected<void, Error> result;
+  {
+    FailingRoaringAllocations fail_all(0);
+    // Nine values match and one does not, so the one is taken away from the presence bitmap.
+    result = index.OrRangeBitmapInto("c", RangeOp::kGreaterOrEqual, "2", destination.get());
+  }
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kInternalError);
+  EXPECT_TRUE(roaring_bitmap_is_empty(destination.get()));
 }
 
 TEST_F(FilterIndexAllocationFailureTest, ExistingBitmapHighKeyGrowthIsPreparedBeforeRemoval) {

@@ -159,7 +159,7 @@ TEST(FilterIndexMemoryTest, ValueSlotsAreCounted) {
     const auto bitmap = mygram::utils::MakeRoaringFromVector({doc_id});
     bitmap_bytes += roaring_bitmap_portable_size_in_bytes(bitmap.get());
   }
-  constexpr size_t kValueSlotBytes = sizeof(std::pair<const std::string, mygram::utils::RoaringBitmapPtr>) + 1;
+  constexpr size_t kValueSlotBytes = sizeof(std::pair<const std::string, mygram::utils::RoaringBitmapPtr>);
   EXPECT_GE(index.MemoryUsage(), kNumDocs * kValueSlotBytes + bitmap_bytes);
 }
 

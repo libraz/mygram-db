@@ -2,8 +2,10 @@
  * @file filter_index.h
  * @brief Bitmap-based filter index for fast filter evaluation
  *
- * Uses CRoaring bitmaps to pre-index filter column values,
- * enabling O(1) bitmap intersection instead of O(N) sequential scan.
+ * Keeps one Roaring bitmap per (column, stored value) in a map ordered by typed
+ * value, plus one bitmap per column of the documents that store any value there
+ * (NULL is never indexed). Equality, range and IS [NOT] NULL conditions are
+ * answered by combining these bitmaps instead of visiting documents.
  */
 
 #pragma once
@@ -21,8 +23,8 @@
 #include <utility>
 #include <vector>
 
+#include "absl/container/btree_map.h"
 #include "absl/container/flat_hash_map.h"
-#include "absl/hash/hash.h"
 #include "storage/document_store.h"
 #include "types/doc_id.h"
 #include "utils/hash_utils.h"
@@ -30,10 +32,42 @@
 
 namespace mygramdb::storage {
 
+/// Ordering operators a FilterIndex answers from its ordered value map.
+enum class RangeOp : uint8_t { kGreater, kGreaterOrEqual, kLess, kLessOrEqual };
+
 /**
- * @brief Bitmap-based filter index for EQ/NE filter acceleration
+ * @brief A query filter literal converted once per comparison class of stored value
  *
- * Maintains per-(column, value) Roaring bitmaps for instant set operations.
+ * Every class goes through ConvertFilterValue, the converter ingest uses, so the
+ * literal means what the stored value means. A class whose conversion failed is
+ * empty: it matches nothing under = and the ordering operators, and keeps every
+ * candidate under !=.
+ */
+struct FilterOperands {
+  std::string text;
+  std::optional<bool> boolean;
+  std::optional<int64_t> signed_integer;
+  std::optional<uint64_t> unsigned_integer;
+  std::optional<double> real;
+};
+
+/// Convert @p literal into every comparison class.
+FilterOperands BuildFilterOperands(std::string_view literal);
+
+/**
+ * @brief Whether a stored value satisfies an ordering operator against the operands
+ *
+ * The comparison class follows the stored type: signed integers compare as
+ * int64, unsigned integers as uint64, TimeValue seconds as int64, doubles as
+ * double, strings by unsigned bytes against the raw literal, bools as
+ * false < true. A missing class, NULL, and a NaN on either side never match.
+ */
+bool FilterValueMatchesRange(const FilterValue& stored, RangeOp op, const FilterOperands& operands);
+
+/**
+ * @brief Bitmap-based filter index for filter acceleration
+ *
+ * Maintains per-(column, value) Roaring bitmaps and a per-column presence bitmap.
  * Thread-safe: uses internal shared_mutex for concurrent reader/writer access.
  *
  * Memory overhead: ~500KB for 100K docs x 5 columns x 10 values.
@@ -73,6 +107,19 @@ class FilterIndex {
   /// several serialized type interpretations of the same query literal.
   /// @return true when the indexed value exists and was merged
   bool OrEqBitmapInto(std::string_view column, std::string_view serialized_value, roaring_bitmap_t* destination) const;
+
+  /// OR the documents storing any (non-NULL) value in @p column into @p destination.
+  /// An unknown column contributes nothing.
+  /// @return kInternalError when @p destination is null
+  Expected<void, Error> OrPresentBitmapInto(std::string_view column, roaring_bitmap_t* destination) const;
+
+  /// OR the documents whose value in @p column satisfies @p op against @p operand.
+  /// Each stored type tag of the column is solved on its own, with the operand in
+  /// that tag's comparison class (see FilterValueMatchesRange).
+  /// @return kInternalError when @p destination is null or a working bitmap cannot be allocated;
+  ///         @p destination may then hold a partial union
+  Expected<void, Error> OrRangeBitmapInto(std::string_view column, RangeOp op, std::string_view operand,
+                                          roaring_bitmap_t* destination) const;
 
   /// @brief Check if a column exists in the filter index
   bool HasColumn(std::string_view column) const;
@@ -118,29 +165,30 @@ class FilterIndex {
     std::string_view payload;
   };
 
-  struct SerializedValueHash {
-    using is_transparent = void;
-
-    size_t operator()(std::string_view serialized) const {
-      const uint8_t tag = serialized.empty() ? 0 : static_cast<uint8_t>(static_cast<unsigned char>(serialized[0]));
-      return absl::HashOf(tag, serialized.empty() ? std::string_view{} : serialized.substr(1));
-    }
-    size_t operator()(const std::string& serialized) const { return (*this)(std::string_view(serialized)); }
-    size_t operator()(SerializedValueProbe probe) const { return absl::HashOf(probe.tag, probe.payload); }
+  /// Splits one tag's keys in two: those @c is_right accepts sort after the probe.
+  /// @c is_right must be monotone (false then true) over the keys of @c tag it is used on.
+  struct ValuePartition {
+    uint8_t tag = 0;
+    bool (*is_right)(const void* context, std::string_view payload) = nullptr;
+    const void* context = nullptr;
   };
 
-  struct SerializedValueEqual {
+  /// Orders serialized values by (type tag, typed value, bytes). Within a tag,
+  /// integers and TimeValue order numerically, strings by unsigned bytes, false
+  /// before true; doubles numerically with equal values (+0.0, -0.0) by raw bits
+  /// and NaN after every number, by raw bits. A key whose payload does not have
+  /// its tag's width sorts after the well-formed keys of that tag, by bytes.
+  struct SerializedValueLess {
     using is_transparent = void;
 
-    bool operator()(std::string_view lhs, std::string_view rhs) const { return lhs == rhs; }
-    bool operator()(std::string_view serialized, SerializedValueProbe probe) const {
-      return serialized.size() == probe.payload.size() + 1 &&
-             static_cast<uint8_t>(static_cast<unsigned char>(serialized[0])) == probe.tag &&
-             serialized.substr(1) == probe.payload;
-    }
-    bool operator()(SerializedValueProbe probe, std::string_view serialized) const {
-      return (*this)(serialized, probe);
-    }
+    bool operator()(std::string_view lhs, std::string_view rhs) const { return Compare(lhs, rhs) < 0; }
+    bool operator()(std::string_view lhs, SerializedValueProbe rhs) const { return Compare(lhs, rhs) < 0; }
+    bool operator()(SerializedValueProbe lhs, std::string_view rhs) const { return Compare(rhs, lhs) > 0; }
+    bool operator()(std::string_view key, const ValuePartition& partition) const;
+    bool operator()(const ValuePartition& partition, std::string_view key) const;
+
+    static int Compare(std::string_view lhs, std::string_view rhs);
+    static int Compare(std::string_view lhs, SerializedValueProbe rhs);
   };
 
   /// Prepare then atomically apply filter membership changes. Caller holds the unique lock.
@@ -149,20 +197,27 @@ class FilterIndex {
   static SerializedValueProbe MakeSerializedValueProbe(const FilterValue& value, SerializedValueStorage& storage);
 
   /// Protects all bitmap data from concurrent read/write access.
-  /// Readers (CollectEqDocIds, OrEqBitmapInto, ResolveColumnName, MemoryUsage) take shared_lock;
+  /// Readers (lookups, Or*BitmapInto, value counts, ResolveColumnName, MemoryUsage) take shared_lock;
   /// writers (AddDocument, UpdateDocument, RemoveDocument, Clear) take unique_lock.
   mutable std::shared_mutex mutex_;
 
-  /// column_name -> { serialized_value -> owning bitmap handle }
+  /// serialized_value -> owning bitmap handle, in SerializedValueLess order.
   /// The mapped type owns its bitmap, so erasing an entry frees it.
-  /// Uses transparent hashing for serialized views and allocation-free FilterValue probes.
-  using ValueBitmapMap =
-      absl::flat_hash_map<std::string, mygram::utils::RoaringBitmapPtr, SerializedValueHash, SerializedValueEqual>;
-  absl::flat_hash_map<std::string, ValueBitmapMap, mygram::utils::TransparentStringHash,
-                      mygram::utils::TransparentStringEqual>
-      eq_bitmaps_;
+  using ValueBitmapMap = absl::btree_map<std::string, mygram::utils::RoaringBitmapPtr, SerializedValueLess>;
 
-  /// Number of live documents containing each column. Unlike eq_bitmaps_,
+  struct ColumnBitmaps {
+    ValueBitmapMap values;
+    /// Union of every bitmap in @c values; never null while the entry exists.
+    mygram::utils::RoaringBitmapPtr present;
+  };
+
+  /// column_name -> its value bitmaps. A column has an entry exactly while some
+  /// document stores a non-NULL value in it.
+  absl::flat_hash_map<std::string, ColumnBitmaps, mygram::utils::TransparentStringHash,
+                      mygram::utils::TransparentStringEqual>
+      column_bitmaps_;
+
+  /// Number of live documents containing each column. Unlike column_bitmaps_,
   /// this also tracks columns whose values are all NULL.
   absl::flat_hash_map<std::string, size_t, mygram::utils::TransparentStringHash, mygram::utils::TransparentStringEqual>
       column_ref_counts_;
