@@ -247,7 +247,9 @@ Expected<DocId, Error> DocumentStore::AddDocument(std::string_view primary_key, 
   }
 
   CommitListingAdditionLocked(listing_addition);
-  WarnOnPrimaryKeyOrderExceptionsLocked();
+  if (!listing_addition.ordered_key.has_value()) {
+    WarnOnPrimaryKeyOrderExceptionsLocked();
+  }
 
   mygram::utils::StructuredLog()
       .Event("document_added")
@@ -303,6 +305,7 @@ Expected<std::vector<DocId>, Error> DocumentStore::AddDocumentBatch(const std::v
                                     "DocID space exhausted (4 billion limit reached) during batch add", ""));
   }
 
+  bool staged_exception = false;
   for (const auto& doc : documents) {
     // Check if primary key already exists
     auto iterator = pk_to_doc_id_.find(doc.primary_key);
@@ -389,9 +392,12 @@ Expected<std::vector<DocId>, Error> DocumentStore::AddDocumentBatch(const std::v
     }
 
     CommitListingAdditionLocked(listing_addition);
+    staged_exception = staged_exception || !listing_addition.ordered_key.has_value();
     doc_ids.push_back(doc_id);
   }
-  WarnOnPrimaryKeyOrderExceptionsLocked();
+  if (staged_exception) {
+    WarnOnPrimaryKeyOrderExceptionsLocked();
+  }
 
   mygram::utils::StructuredLog()
       .Event("documents_batch_added")
@@ -700,16 +706,16 @@ void DocumentStore::WarnOnPrimaryKeyOrderExceptionsLocked() {
 }
 
 Expected<void, Error> DocumentStore::RecomputeListingSetsLocked() {
-  std::vector<DocId> doc_ids;
-  doc_ids.reserve(doc_id_to_pk_.size());
-  for (const auto& [doc_id, unused_pk] : doc_id_to_pk_) {
-    doc_ids.push_back(doc_id);
+  std::vector<std::pair<DocId, const std::string*>> documents;
+  documents.reserve(doc_id_to_pk_.size());
+  for (const auto& [doc_id, primary_key] : doc_id_to_pk_) {
+    documents.emplace_back(doc_id, &primary_key);
   }
-  std::sort(doc_ids.begin(), doc_ids.end());
+  std::sort(documents.begin(), documents.end(), [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
 
-  for (DocId doc_id : doc_ids) {
+  for (const auto& [doc_id, primary_key] : documents) {
     ListingAddition addition;
-    if (auto prepared = PrepareListingAdditionLocked(doc_id, doc_id_to_pk_.find(doc_id)->second, addition); !prepared) {
+    if (auto prepared = PrepareListingAdditionLocked(doc_id, *primary_key, addition); !prepared) {
       return prepared;
     }
     CommitListingAdditionLocked(addition);

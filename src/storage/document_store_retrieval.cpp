@@ -235,9 +235,7 @@ bool DocumentStore::HasFilterColumn(std::string_view filter_name) const {
 
 std::vector<DocId> DocumentStore::GetAllDocIds() const {
   std::shared_lock lock(mutex_);
-  std::vector<DocId> results(static_cast<size_t>(roaring_bitmap_get_cardinality(live_docs_.get())));
-  roaring_bitmap_to_uint32_array(live_docs_.get(), results.data());
-  return results;
+  return mygram::utils::RoaringToVector(*live_docs_);
 }
 
 namespace {

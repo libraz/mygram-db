@@ -34,12 +34,15 @@ namespace {
 
 enum class BitmapEditKind : uint8_t { kAdd, kRemove };
 
+/// Which bitmap of a column an edit targets.
+enum class BitmapTarget : uint8_t { kValue, kPresence };
+
 struct BitmapEdit {
   std::string column;
   /// Serialized value; empty for an edit of the column's presence bitmap.
   std::string key;
   BitmapEditKind kind = BitmapEditKind::kAdd;
-  bool present = false;
+  BitmapTarget target = BitmapTarget::kValue;
   bool new_bitmap = false;
   bool placeholder_inserted = false;
   bool bitmap_column_inserted = false;
@@ -71,12 +74,8 @@ int ThreeWay(T lhs, T rhs) {
 
 /// Unsigned byte order, shorter prefix first.
 int CompareBytes(std::string_view lhs, std::string_view rhs) {
-  const size_t common = std::min(lhs.size(), rhs.size());
-  const int cmp = common == 0 ? 0 : std::memcmp(lhs.data(), rhs.data(), common);
-  if (cmp != 0) {
-    return cmp < 0 ? -1 : 1;
-  }
-  return ThreeWay(lhs.size(), rhs.size());
+  const int cmp = lhs.compare(rhs);  // char_traits<char> compares as unsigned char
+  return ThreeWay(cmp, 0);
 }
 
 bool OrderingHolds(int cmp, RangeOp op) {
@@ -131,10 +130,9 @@ T LoadLittleEndian(std::string_view payload) {
 }
 
 double LoadDouble(std::string_view payload) {
-  const auto bits = LoadLittleEndian<uint64_t>(payload);
   double value = 0.0;
-  std::memcpy(&value, &bits, sizeof(value));
-  return value;
+  std::memcpy(&value, payload.data(), sizeof(value));
+  return mygram::utils::FromLittleEndianDouble(value);
 }
 
 /// Typed comparison of two payloads of @p tag, both of the tag's fixed width.
@@ -376,6 +374,9 @@ int CompareKeyParts(const KeyParts& lhs, const KeyParts& rhs) {
 /// failed growth leaves that table unusable. A throwing constructor leaves nothing to destroy.
 template <typename Map>
 void ReserveOrThrowUnchanged(Map& map, size_t extra) {
+  if (extra == 0) {
+    return;
+  }
   const size_t needed = map.size() + extra;
   if (needed <= map.capacity() / 2) {
     return;
@@ -418,12 +419,12 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
   try {
     std::vector<BitmapEdit> edits;
     std::vector<ColumnDelta> columns;
-    const auto add_edit = [&edits](std::string_view column, std::string key, BitmapEditKind kind, bool present) {
+    const auto add_edit = [&edits](std::string_view column, std::string key, BitmapEditKind kind, BitmapTarget target) {
       BitmapEdit edit;
       edit.column.assign(column);
       edit.key = std::move(key);
       edit.kind = kind;
-      edit.present = present;
+      edit.target = target;
       edits.push_back(std::move(edit));
     };
 
@@ -455,13 +456,13 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
           continue;
         }
         if (!old_is_null) {
-          add_edit(column, std::move(old_key), BitmapEditKind::kRemove, false);
+          add_edit(column, std::move(old_key), BitmapEditKind::kRemove, BitmapTarget::kValue);
         }
         if (new_has_value) {
-          add_edit(column, std::move(new_key), BitmapEditKind::kAdd, false);
+          add_edit(column, std::move(new_key), BitmapEditKind::kAdd, BitmapTarget::kValue);
         }
         if (const bool was_present = !old_is_null; was_present != new_has_value) {
-          add_edit(column, {}, new_has_value ? BitmapEditKind::kAdd : BitmapEditKind::kRemove, true);
+          add_edit(column, {}, new_has_value ? BitmapEditKind::kAdd : BitmapEditKind::kRemove, BitmapTarget::kPresence);
         }
       }
     }
@@ -472,8 +473,8 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
         }
         columns.push_back({column, 1});
         if (!std::holds_alternative<std::monostate>(new_value)) {
-          add_edit(column, SerializeFilterValue(new_value), BitmapEditKind::kAdd, false);
-          add_edit(column, {}, BitmapEditKind::kAdd, true);
+          add_edit(column, SerializeFilterValue(new_value), BitmapEditKind::kAdd, BitmapTarget::kValue);
+          add_edit(column, {}, BitmapEditKind::kAdd, BitmapTarget::kPresence);
         }
       }
     }
@@ -504,7 +505,7 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
         if (!column_iter->second.present) {
           return StorageWriteFailure("Filter index bitmap structure is inconsistent");
         }
-        if (edit.present) {
+        if (edit.target == BitmapTarget::kPresence) {
           existing_bitmap = column_iter->second.present.get();
         } else {
           const auto value_iter = column_iter->second.values.find(edit.key);
@@ -528,7 +529,7 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
       }
       edit.new_bitmap = existing_bitmap == nullptr;
       // A column gains its entry exactly when its presence bitmap is created.
-      if (edit.new_bitmap && edit.present) {
+      if (edit.new_bitmap && edit.target == BitmapTarget::kPresence) {
         ++new_bitmap_columns;
       }
       auto staged = edit.staged.PrepareAdd(existing_bitmap, raw_doc_id);
@@ -591,7 +592,7 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
         column_iter = column_bitmaps_.try_emplace(std::move(map_key)).first;
         edit.bitmap_column_inserted = true;
       }
-      if (edit.present) {
+      if (edit.target == BitmapTarget::kPresence) {
         continue;  // installed from the staged edit at commit
       }
       // An ordered-map insertion may allocate a node; bad_alloc unwinds through the rollback.
@@ -609,7 +610,7 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
       }
     }
     for (const auto& edit : edits) {
-      if (edit.kind != BitmapEditKind::kRemove || edit.present) {
+      if (edit.kind != BitmapEditKind::kRemove || edit.target == BitmapTarget::kPresence) {
         continue;
       }
       auto& values = column_bitmaps_.find(edit.column)->second.values;
@@ -637,7 +638,7 @@ Expected<void, Error> FilterIndex::ApplyFilterChangesLocked(DocId doc_id, const 
         continue;
       }
       auto& bitmaps = column_bitmaps_.find(edit.column)->second;
-      if (edit.present) {
+      if (edit.target == BitmapTarget::kPresence) {
         bitmaps.present = edit.staged.TakeCreatedBitmap();
       } else {
         bitmaps.values.find(edit.key)->second = edit.staged.TakeCreatedBitmap();
@@ -800,8 +801,7 @@ bool FilterIndex::CollectEqDocIds(std::string_view column, std::string_view seri
   if (value_iter == column_iter->second.values.end()) {
     return false;
   }
-  doc_ids.resize(roaring_bitmap_get_cardinality(value_iter->second.get()));
-  roaring_bitmap_to_uint32_array(value_iter->second.get(), doc_ids.data());
+  doc_ids = mygram::utils::RoaringToVector(*value_iter->second);
   return true;
 }
 
