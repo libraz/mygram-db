@@ -326,14 +326,16 @@ Expected<void, Error> ParseFiltersFromJson(const json& filters_json, query::Quer
     query::FilterCondition filter;
     filter.column = key;
 
-    if (val.is_object() && (val.contains("op") || val.contains("value"))) {
+    const auto op_it = val.is_object() ? val.find("op") : val.end();
+    const auto value_it = val.is_object() ? val.find("value") : val.end();
+    if (op_it != val.end() || value_it != val.end()) {
       // Format 2: full operator support
       std::string op_str = "EQ";
-      if (val.contains("op")) {
-        if (!val["op"].is_string()) {
+      if (op_it != val.end()) {
+        if (!op_it->is_string()) {
           return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter, "Field 'op' must be a string"));
         }
-        op_str = val["op"].get<std::string>();
+        op_str = op_it->get<std::string>();
       }
       auto parsed_op = query::QueryParser::ParseFilterOp(op_str);
       if (!parsed_op.has_value()) {
@@ -342,14 +344,14 @@ Expected<void, Error> ParseFiltersFromJson(const json& filters_json, query::Quer
       filter.op = parsed_op.value();
 
       if (!query::FilterOpTakesValue(filter.op)) {
-        if (val.contains("value")) {
+        if (value_it != val.end()) {
           return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter,
                                           "Filter operator " + std::string(query::FilterOpToString(filter.op)) +
                                               " does not take a value for column: " + key));
         }
-      } else if (!val.contains("value")) {
+      } else if (value_it == val.end()) {
         return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter, "Missing filter value for column: " + key));
-      } else if (auto str_val = JsonFilterValueToString(val["value"]); !str_val.has_value()) {
+      } else if (auto str_val = JsonFilterValueToString(*value_it); !str_val.has_value()) {
         return MakeUnexpected(
             MakeError(ErrorCode::kQueryInvalidFilter, "Invalid filter value type for column: " + key));
       } else {
