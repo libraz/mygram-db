@@ -597,6 +597,48 @@ TEST_F(HttpTcpConsistencyTest, HttpRequestErrorsNameTheirCause) {
   }
 }
 
+TEST_F(HttpTcpConsistencyTest, WhitespaceOnlyQueryTextIsRejectedLikeEmptyText) {
+  httplib::Client client("127.0.0.1", http_port_);
+  // ASCII spaces and tab, and U+3000 IDEOGRAPHIC SPACE.
+  const std::array<std::string, 2> blanks = {"   ", " \t\xE3\x80\x80"};
+  const std::array<std::string, 2> routes = {"/tables/app.articles/search", "/tables/app.articles/count"};
+  const std::array<std::string, 2> modes = {"literal", "boolean"};
+
+  for (const auto& route : routes) {
+    for (const auto& mode : modes) {
+      for (const auto& blank : blanks) {
+        json request;
+        request["q"] = blank;
+        request["mode"] = mode;
+        auto response = client.Post(route, request.dump(), "application/json");
+        ASSERT_TRUE(response) << route;
+        EXPECT_EQ(response->status, 400) << route << " " << mode << " " << response->body;
+        const auto body = json::parse(response->body);
+        EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kQuerySyntaxError)) << response->body;
+        EXPECT_NE(response->body.find("Field 'q' must be non-empty"), std::string::npos) << response->body;
+      }
+    }
+  }
+
+  for (const auto& mode : modes) {
+    json request;
+    request["column"] = "category";
+    request["q"] = "   ";
+    request["mode"] = mode;
+    auto response = client.Post("/tables/app.articles/facet", request.dump(), "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 400) << mode << " " << response->body;
+    EXPECT_NE(response->body.find("Field 'q' must be non-empty"), std::string::npos) << response->body;
+  }
+
+  json empty_text;
+  empty_text["column"] = "category";
+  empty_text["q"] = "";
+  auto unfiltered = client.Post("/tables/app.articles/facet", empty_text.dump(), "application/json");
+  ASSERT_TRUE(unfiltered);
+  EXPECT_EQ(unfiltered->status, 200) << unfiltered->body;
+}
+
 /// Both surfaces gate an uninitialized table the same way, through the hooks
 /// the TCP server hands to the HTTP server.
 class UninitializedTableParity : public ::testing::Test {

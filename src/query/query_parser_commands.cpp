@@ -226,19 +226,18 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseSearch(co
   Query query;
   query.type = QueryType::SEARCH;
 
-  // SEARCH <table> <text> [FILTER ...] [LIMIT n] [OFFSET n]
-  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
-  if (tokens.size() < 3) {  // 3: SEARCH + table + text (minimum)
-    SetError("SEARCH requires at least table and search text");
+  // SEARCH <table> [<text>] [AND ...] [NOT ...] [FILTER ...] [SORT ...] [LIMIT n] [OFFSET n]
+  if (tokens.size() < 2) {  // 2: SEARCH + table
+    SetError("SEARCH requires a table name");
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
   }
 
   query.table = tokens[1];
 
-  // Extract search text using shared helper
+  // Extract search text using shared helper; omitting it selects every indexed row.
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
-  auto search_result =
-      ParseSearchTextTokens(tokens, token_was_quoted_, 2, query, "SEARCH", error_);  // 2: after SEARCH + table
+  auto search_result = ParseSearchTextTokens(tokens, token_was_quoted_, 2, query, "SEARCH", error_,
+                                             /*require_search_text=*/false);  // 2: after SEARCH + table
   if (!search_result.has_value()) {
     SetError(error_);
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
@@ -310,6 +309,25 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseSearch(co
     }
   }
 
+  // Clauses that only mean something against search text are rejected rather than ignored.
+  if (query.search_text.empty() && query.and_terms.empty()) {
+    if (query.highlight.has_value()) {
+      SetError("HIGHLIGHT requires search text");
+      query.type = QueryType::UNKNOWN;
+      return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
+    }
+    if (query.fuzzy_max_distance.has_value()) {
+      SetError("FUZZY requires search text");
+      query.type = QueryType::UNKNOWN;
+      return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
+    }
+    if (query.order_by.has_value() && query.order_by->IsScoreSort()) {
+      SetError("SORT _score requires search text");
+      query.type = QueryType::UNKNOWN;
+      return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidSort, error_));
+    }
+  }
+
   // Validate term counts
   if (query.and_terms.size() > kMaxTermCount) {
     SetError("Too many AND terms (max " + std::to_string(kMaxTermCount) + ")");
@@ -346,19 +364,18 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseCount(con
   Query query;
   query.type = QueryType::COUNT;
 
-  // COUNT <table> <text> [FILTER ...]
-  // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
-  if (tokens.size() < 3) {  // 3: COUNT + table + text (minimum)
-    SetError("COUNT requires at least table and search text");
+  // COUNT <table> [<text>] [AND ...] [NOT ...] [FILTER ...]
+  if (tokens.size() < 2) {  // 2: COUNT + table
+    SetError("COUNT requires a table name");
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
   }
 
   query.table = tokens[1];
 
-  // Extract search text using shared helper
+  // Extract search text using shared helper; omitting it selects every indexed row.
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
-  auto search_result =
-      ParseSearchTextTokens(tokens, token_was_quoted_, 2, query, "COUNT", error_);  // 2: after COUNT + table
+  auto search_result = ParseSearchTextTokens(tokens, token_was_quoted_, 2, query, "COUNT", error_,
+                                             /*require_search_text=*/false);  // 2: after COUNT + table
   if (!search_result.has_value()) {
     SetError(error_);
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));

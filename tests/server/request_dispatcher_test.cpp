@@ -214,7 +214,7 @@ TEST_F(RequestDispatcherTest, ConcurrentParsingWithErrors) {
         if (j % 4 == 0) {
           request = "SEARCH";  // Missing table and search text
         } else if (j % 4 == 1) {
-          request = "SEARCH posts";  // Missing search text
+          request = "SEARCH posts HIGHLIGHT";  // HIGHLIGHT without search text
         } else if (j % 4 == 2) {
           request = "INVALID_COMMAND posts hello";
         } else {
@@ -380,6 +380,55 @@ TEST_F(RequestDispatcherTest, DispatchSearchWithNot) {
   std::string response = dispatcher_->Dispatch("SEARCH posts hello NOT test", conn_ctx);
 
   EXPECT_TRUE(response.find("OK") == 0) << "Response: " << response;
+}
+
+/**
+ * @brief Request shapes the bundled client sends without search text
+ */
+TEST_F(RequestDispatcherTest, TextlessClientRequestsSelectFromEveryRow) {
+  auto& store = *table_context_->doc_store;
+  auto& index = *table_context_->index;
+  const auto add = [&](const std::string& primary_key, const std::string& text, const FilterMap& filters) {
+    auto doc_id = store.AddDocument(primary_key, filters);
+    ASSERT_TRUE(doc_id.has_value());
+    index.AddDocument(*doc_id, index.NormalizeText(text));
+  };
+  add("4", "spam offer", {{"status", std::string("active")}, {"score", int64_t{2}}});
+  add("5", "hello again", {{"status", std::string("active")}, {"score", int64_t{5}}, {"cid", std::string("x")}});
+  add("6", "quiet note", {{"status", std::string("hidden")}, {"score", int64_t{1}}});
+
+  ConnectionContext conn_ctx;
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"SEARCH posts", "OK RESULTS 6 6 5 4 3 2 1"},
+      {"COUNT posts", "OK COUNT 6"},
+      {"SEARCH posts FILTER status = active SORT ASC LIMIT 40,20", "OK RESULTS 2"},
+      {"SEARCH posts FILTER status = active SORT ASC LIMIT 0,20", "OK RESULTS 2 4 5"},
+      {"SEARCH posts AND hello AND test", "OK RESULTS 1 3"},
+      {"SEARCH posts AND hello NOT world", "OK RESULTS 2 5 3"},
+      {"SEARCH posts NOT hello", "OK RESULTS 3 6 4 2"},
+      {"COUNT posts NOT spam FILTER score < 3", "OK COUNT 1"},
+      {"COUNT posts FILTER cid IS NULL", "OK COUNT 5"},
+  };
+  for (const auto& [request, expected] : cases) {
+    EXPECT_EQ(dispatcher_->Dispatch(request, conn_ctx), expected) << request;
+  }
+}
+
+/**
+ * @brief Clauses that need search text are refused without it, in a fixed order
+ */
+TEST_F(RequestDispatcherTest, TextlessRequestsRefuseClausesThatNeedSearchText) {
+  ConnectionContext conn_ctx;
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"SEARCH", "ERROR 3000 SEARCH requires a table name"},
+      {"COUNT", "ERROR 3000 COUNT requires a table name"},
+      {"SEARCH posts HIGHLIGHT", "ERROR 3000 HIGHLIGHT requires search text"},
+      {"SEARCH posts FUZZY", "ERROR 3000 FUZZY requires search text"},
+      {"SEARCH posts SORT _score DESC", "ERROR 3007 SORT _score requires search text"},
+  };
+  for (const auto& [request, expected] : cases) {
+    EXPECT_EQ(dispatcher_->Dispatch(request, conn_ctx).rfind(expected, 0), 0U) << request;
+  }
 }
 
 /**

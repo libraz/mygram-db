@@ -79,7 +79,7 @@ search_pipeline::FullPipelineParams SearchHandler::BuildPipelineParams(const que
 void SearchHandler::PopulateInputDebugInfo(search_pipeline::PipelinePath path_taken,
                                            const search_pipeline::FullPipelineParams& params, PipelineOutput& output) {
   // search_terms reflects the terms actually fed to the search engine.
-  output.debug_info.search_terms = output.all_search_terms;
+  output.debug_info.search_terms = output.pipeline.all_search_terms;
 
   if (path_taken == search_pipeline::PipelinePath::SYNONYM && params.synonym_dict != nullptr) {
     // Synonym path: re-expand terms to recover variant n-grams for debug only.
@@ -87,7 +87,7 @@ void SearchHandler::PopulateInputDebugInfo(search_pipeline::PipelinePath path_ta
     // results; recreating it here avoids changing the public output struct
     // and only runs when debug_mode is enabled.
     auto synonym_groups = search_pipeline::ExpandTermsWithSynonyms(
-        output.all_search_terms, params.synonym_dict, output.current_index, output.current_ngram_size,
+        output.pipeline.all_search_terms, params.synonym_dict, output.current_index, output.current_ngram_size,
         output.current_kanji_ngram_size, output.current_cross_boundary);
     for (const auto& group : synonym_groups) {
       for (const auto& variant : group.variants) {
@@ -101,7 +101,7 @@ void SearchHandler::PopulateInputDebugInfo(search_pipeline::PipelinePath path_ta
   }
 
   // Fuzzy / regular path: copy from term_infos populated by ExecuteFullPipeline.
-  for (const auto& ti : output.term_infos) {
+  for (const auto& ti : output.pipeline.term_infos) {
     for (const auto& ngram : ti.ngrams) {
       output.debug_info.ngrams_used.push_back(ngram);
     }
@@ -111,14 +111,14 @@ void SearchHandler::PopulateInputDebugInfo(search_pipeline::PipelinePath path_ta
 
 void SearchHandler::PopulateCacheHitDebugInfo(const search_pipeline::FullPipelineOutput& pipeline_output,
                                               PipelineOutput& output) {
-  output.debug_info.search_terms = output.all_search_terms;
-  for (const auto& term_info : output.term_infos) {
+  output.debug_info.search_terms = output.pipeline.all_search_terms;
+  for (const auto& term_info : output.pipeline.term_infos) {
     output.debug_info.ngrams_used.insert(output.debug_info.ngrams_used.end(), term_info.ngrams.begin(),
                                          term_info.ngrams.end());
     output.debug_info.posting_list_sizes.push_back(term_info.estimated_size);
   }
   output.debug_info.query_time_ms = pipeline_output.query_time_ms;
-  output.debug_info.final_results = output.results.size();
+  output.debug_info.final_results = output.pipeline.results.size();
   output.debug_info.pipeline_stage_counts_available = false;
   output.debug_info.cache_info.status = query::CacheDebugInfo::Status::HIT;
   output.debug_info.cache_info.cache_age_ms = pipeline_output.cache_age_ms;
@@ -162,17 +162,17 @@ void SearchHandler::PopulatePostPipelineDebugInfo(const query::Query& query,
       // Should not reach here: the cache-hit branch is handled by
       // PopulateCacheHitDebugInfo. Treat as not-found to keep the field set.
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
-      output.debug_info.cache_info.query_cost_ms = output.query_time_ms;
+      output.debug_info.cache_info.query_cost_ms = output.pipeline.query_time_ms;
       break;
     case search_pipeline::CacheMissReason::kStale:
     case search_pipeline::CacheMissReason::kInvalidated:
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_INVALIDATED;
-      output.debug_info.cache_info.query_cost_ms = output.query_time_ms;
+      output.debug_info.cache_info.query_cost_ms = output.pipeline.query_time_ms;
       break;
     case search_pipeline::CacheMissReason::kNotFound:
     case search_pipeline::CacheMissReason::kCostBelowThreshold:
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
-      output.debug_info.cache_info.query_cost_ms = output.query_time_ms;
+      output.debug_info.cache_info.query_cost_ms = output.pipeline.query_time_ms;
       break;
     case search_pipeline::CacheMissReason::kDisabled:
       output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_DISABLED;
@@ -207,40 +207,30 @@ std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, Conn
     return ResponseFormatter::FormatError(pipeline_output.error());
   }
 
-  // Project pipeline output into PipelineOutput consumed by HandleSearch /
-  // HandleCount.
-  output.results = std::move(pipeline_output->results);
-  output.all_search_terms = std::move(pipeline_output->all_search_terms);
-  output.term_infos = std::move(pipeline_output->term_infos);
-  output.query_time_ms = pipeline_output->query_time_ms;
-  // Mirror the authoritative cache hit signal so the caller can branch
-  // independently of debug_mode (debug_info is only populated when debug_mode
-  // is true; relying on it for control flow caused cache hits to skip the
-  // optimized early-return path in the common non-debug case).
-  output.cache_hit = pipeline_output->cache_hit;
-  output.semantics_reproducible_by_single_term_ngram_and =
-      pipeline_output->semantics_reproducible_by_single_term_ngram_and;
-  if (conn_ctx.debug_mode && pipeline_output->canonical_cache_key.has_value()) {
-    const auto& [hash_high, hash_low] = *pipeline_output->canonical_cache_key;
+  // cache_hit is set regardless of debug_mode; branch on it, never on debug_info.
+  output.pipeline = std::move(*pipeline_output);
+  const auto& pipeline = output.pipeline;
+  if (conn_ctx.debug_mode && pipeline.canonical_cache_key.has_value()) {
+    const auto& [hash_high, hash_low] = *pipeline.canonical_cache_key;
     output.debug_info.cache_info.cache_key = cache::CacheKey{hash_high, hash_low}.ToString();
   }
 
   // Populate debug_info if requested. The cache-hit path produces a different
   // set of debug fields than the cache-miss paths.
   if (conn_ctx.debug_mode) {
-    if (pipeline_output->cache_hit) {
-      if (output.term_infos.empty() && !output.all_search_terms.empty()) {
-        output.term_infos =
-            search_pipeline::GenerateTermInfos(output.all_search_terms, output.current_index, output.current_ngram_size,
-                                               output.current_kanji_ngram_size, output.current_cross_boundary);
+    if (pipeline.cache_hit) {
+      if (output.pipeline.term_infos.empty() && !output.pipeline.all_search_terms.empty()) {
+        output.pipeline.term_infos = search_pipeline::GenerateTermInfos(
+            output.pipeline.all_search_terms, output.current_index, output.current_ngram_size,
+            output.current_kanji_ngram_size, output.current_cross_boundary);
       }
-      PopulateCacheHitDebugInfo(*pipeline_output, output);
+      PopulateCacheHitDebugInfo(pipeline, output);
     } else {
-      PopulateInputDebugInfo(pipeline_output->path_taken, params, output);
-      if (pipeline_output->empty_term_detected) {
-        PopulateEmptyTermDebugInfo(pipeline_output->path_taken, *pipeline_output, output);
+      PopulateInputDebugInfo(pipeline.path_taken, params, output);
+      if (pipeline.empty_term_detected) {
+        PopulateEmptyTermDebugInfo(pipeline.path_taken, pipeline, output);
       } else {
-        PopulatePostPipelineDebugInfo(query, *pipeline_output, output);
+        PopulatePostPipelineDebugInfo(query, pipeline, output);
       }
     }
   }
@@ -255,8 +245,8 @@ std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, Conn
       .Event("search_completed")
       .Field(log_fields::kFieldTable, query.table)
       .Field("query_time_ms", elapsed_ms)
-      .Field("result_count", static_cast<int64_t>(output.results.size()))
-      .Field("cache_hit", output.cache_hit)
+      .Field("result_count", static_cast<int64_t>(output.pipeline.total_matched))
+      .Field("cache_hit", output.pipeline.cache_hit)
       .Debug();
 
   return "";  // Success
@@ -269,8 +259,9 @@ std::vector<std::string> SearchHandler::GenerateHighlightSnippets(
   }
 
   const auto* synonym_dict = output.table_context != nullptr ? output.table_context->synonym_dict.get() : nullptr;
-  return search_pipeline::GenerateHighlightSnippets(query.highlight.value(), output.all_search_terms, paginated_results,
-                                                    output.current_index, output.current_doc_store, synonym_dict);
+  return search_pipeline::GenerateHighlightSnippets(query.highlight.value(), output.pipeline.all_search_terms,
+                                                    paginated_results, output.current_index, output.current_doc_store,
+                                                    synonym_dict);
 }
 
 std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionContext& conn_ctx) {
@@ -297,9 +288,9 @@ std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionCon
   // Use the authoritative cache_hit signal that is set regardless of debug
   // mode, instead of the debug_info status which is only populated when
   // conn_ctx.debug_mode == true.
-  bool is_cache_hit = output.cache_hit;
+  bool is_cache_hit = output.pipeline.cache_hit;
 
-  size_t total_results = output.results.size();
+  size_t total_results = static_cast<size_t>(output.pipeline.total_matched);
 
   std::string primary_key_column = "id";  // default
   if (output.table_context != nullptr) {
@@ -333,9 +324,9 @@ std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionCon
 
   const auto* synonym_dict = output.table_context != nullptr ? output.table_context->synonym_dict.get() : nullptr;
   auto topn = search_pipeline::ApplySearchTopNOptimization(
-      effective_query, output.current_index, output.current_doc_store, ctx_.full_config, output.term_infos,
-      output.all_search_terms, output.semantics_reproducible_by_single_term_ngram_and, is_cache_hit, primary_key_column,
-      output.results, synonym_dict);
+      effective_query, output.current_index, output.current_doc_store, ctx_.full_config, output.pipeline.term_infos,
+      output.pipeline.all_search_terms, output.pipeline.semantics_reproducible_by_single_term_ngram_and, is_cache_hit,
+      primary_key_column, output.pipeline.results, synonym_dict);
   if (topn.applicable) {
     total_results = topn.total_results;
     if (conn_ctx.debug_mode) {
@@ -374,10 +365,10 @@ std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionCon
   score_params.ngram_size = output.current_ngram_size;
   score_params.kanji_ngram_size = output.current_kanji_ngram_size;
   score_params.cross_boundary_ngrams = output.current_cross_boundary;
-  const size_t response_total = is_score_sort ? output.results.size() : total_results;
+  const size_t response_total = is_score_sort ? output.pipeline.results.size() : total_results;
 
-  auto sorted_result = search_pipeline::SortAndPaginateResults(effective_query, output.results, output.all_search_terms,
-                                                               output.term_infos, score_params, primary_key_column);
+  auto sorted_result =
+      search_pipeline::SortAndPaginateResults(effective_query, output.pipeline, score_params, primary_key_column);
   if (!sorted_result.has_value()) {
     return ResponseFormatter::FormatError(sorted_result.error());
   }
@@ -413,11 +404,11 @@ std::string SearchHandler::HandleCount(const query::Query& query, ConnectionCont
   }
 
   if (conn_ctx.debug_mode) {
-    output.debug_info.final_results = output.results.size();
-    return ResponseFormatter::FormatCountResponse(output.results.size(), &output.debug_info);
+    output.debug_info.final_results = output.pipeline.total_matched;
+    return ResponseFormatter::FormatCountResponse(output.pipeline.total_matched, &output.debug_info);
   }
 
-  return ResponseFormatter::FormatCountResponse(output.results.size());
+  return ResponseFormatter::FormatCountResponse(output.pipeline.total_matched);
 }
 
 }  // namespace mygramdb::server

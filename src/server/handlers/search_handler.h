@@ -75,15 +75,8 @@ class SearchHandler : public CommandHandler {
    */
   struct PipelineOutput {
     std::shared_lock<std::shared_mutex> generation_lock;
-    std::vector<storage::DocId> results;        ///< Full result set (before pagination)
-    std::vector<std::string> all_search_terms;  ///< All search terms (main + AND)
-    std::vector<SearchTermInfo> term_infos;     ///< Term information with n-grams
-    double query_time_ms = 0.0;                 ///< Query execution time
-    /// Authoritative cache hit signal (mirrored from FullPipelineOutput).
-    /// Set regardless of debug_mode; do not derive cache state from debug_info.
-    bool cache_hit = false;
-    bool semantics_reproducible_by_single_term_ngram_and = false;
-    query::DebugInfo debug_info;  ///< Debug info (populated when debug_mode)
+    search_pipeline::FullPipelineOutput pipeline;  ///< What ExecuteFullPipeline returned
+    query::DebugInfo debug_info;                   ///< Debug info (populated when debug_mode)
     index::Index* current_index = nullptr;
     storage::DocumentStore* current_doc_store = nullptr;
     TableContext* table_context = nullptr;

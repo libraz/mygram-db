@@ -24,10 +24,10 @@
 < OK RESULTS 0\r
 ### 008 TCP SEARCH bad arity
 > SEARCH
-< ERROR 3000 SEARCH requires at least table and search text\r
-### 009 TCP SEARCH missing search text
+< ERROR 3000 SEARCH requires a table name\r
+### 009 TCP SEARCH without search text
 > SEARCH app.articles
-< ERROR 3000 SEARCH requires at least table and search text\r
+< OK RESULTS 6 doc_6 doc_5 doc_4 doc_3 doc_2 doc_1\r
 ### 010 TCP SEARCH unknown table
 > SEARCH app.missing machine
 < ERROR 4007 Table not found: app.missing\r
@@ -45,7 +45,7 @@
 < OK COUNT 3\r
 ### 015 TCP COUNT bad arity
 > COUNT
-< ERROR 3000 COUNT requires at least table and search text\r
+< ERROR 3000 COUNT requires a table name\r
 ### 016 TCP COUNT unknown table
 > COUNT app.missing learning
 < ERROR 4007 Table not found: app.missing\r
@@ -1403,3 +1403,12 @@
 < cache_compression_enabled: 1\r
 < \r
 < END\r
+### 122 TCP COUNT without search text
+> COUNT app.articles
+< OK COUNT 6\r
+### 123 TCP SEARCH IS NULL filter without search text
+> SEARCH app.articles FILTER category IS NULL
+< OK RESULTS 0\r
+### 124 TCP SEARCH HIGHLIGHT without search text
+> SEARCH app.articles HIGHLIGHT
+< ERROR 3000 HIGHLIGHT requires search text\r

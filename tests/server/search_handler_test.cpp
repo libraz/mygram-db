@@ -203,6 +203,35 @@ TEST_F(SearchHandlerCacheDebugTest, SearchAndCountExposeCanonicalKeyOnMissAndHit
   EXPECT_EQ(non_debug.find("cache_key:"), std::string::npos);
 }
 
+TEST_F(SearchHandlerCacheDebugTest, TextlessQueriesReportTheDisabledCacheShapeAndNeverHit) {
+  ConnectionContext connection;
+  connection.debug_mode = true;
+
+  for (const auto type : {query::QueryType::SEARCH, query::QueryType::COUNT}) {
+    query::Query textless;
+    textless.type = type;
+    textless.table = "test";
+    textless.limit = 10;
+    const std::string key = ExpectedCacheKey(textless, /*attach_bm25_stats=*/type == query::QueryType::SEARCH);
+    ASSERT_FALSE(key.empty());
+
+    // A second run would hit if the first had filled the cache.
+    for (int run = 0; run < 2; ++run) {
+      SCOPED_TRACE(run);
+      const auto response = handler_->Handle(textless, connection);
+      EXPECT_NE(response.find("cache: disabled\r\ncache_key: " + key + "\r\n"), std::string::npos) << response;
+      EXPECT_EQ(response.find("cache: hit"), std::string::npos) << response;
+    }
+  }
+
+  query::Query count;
+  count.type = query::QueryType::COUNT;
+  count.table = "test";
+  EXPECT_EQ(handler_->Handle(count, connection).rfind("OK COUNT 2", 0), 0U);
+  connection.debug_mode = false;
+  EXPECT_EQ(handler_->Handle(count, connection), "OK COUNT 2");
+}
+
 // =============================================================================
 // SEARCH GetTopN optimization
 // =============================================================================

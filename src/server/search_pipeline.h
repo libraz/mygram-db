@@ -393,6 +393,12 @@ struct FullPipelineOutput {
   size_t after_intersection = 0;
   size_t after_not = 0;
   size_t after_filters = 0;
+  /// Matches of a query without search text; results is then empty. Null otherwise.
+  mygram::utils::RoaringBitmapPtr match_set;
+  /// Primary-key order exceptions consistent with match_set or results, once taken.
+  mygram::utils::RoaringBitmapPtr pk_order_exceptions;
+  /// Number of matches: |match_set| without search text, results.size() otherwise.
+  uint64_t total_matched = 0;
 };
 
 /// @brief Metadata describing SEARCH GetTopN optimization selection.
@@ -469,6 +475,16 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> Score
 mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
     const query::Query& query, std::vector<storage::DocId>& results, const std::vector<std::string>& all_search_terms,
     std::vector<SearchTermInfo>& term_infos, const RelevanceSortParams& params, const std::string& primary_key_column);
+
+/// @brief Order and paginate a pipeline's matches, bitmap or vector alike.
+///
+/// A primary-key order sorts only the exceptions among the matches
+/// (ResultSorter::PrimaryKeyOrderPage); when that path cannot answer, and for
+/// every other order, the matches are handed to the overload above. Fills
+/// output.pk_order_exceptions and, for a match set, output.results as needed.
+mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
+    const query::Query& query, FullPipelineOutput& output, const RelevanceSortParams& params,
+    const std::string& primary_key_column);
 
 /// @brief Build normalized terms used by highlight generation.
 std::vector<std::string> BuildHighlightTerms(const std::vector<std::string>& search_terms, index::Index* current_index,

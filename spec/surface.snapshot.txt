@@ -1,8 +1,8 @@
 # surface-snapshot-format: 1
 [commands]
 text="AUTH" min_args=1 max_args=1 administrative=no handler=dispatcher-inline
-text="SEARCH" min_args=2 max_args=unbounded administrative=no handler=registered
-text="COUNT" min_args=2 max_args=unbounded administrative=no handler=registered
+text="SEARCH" min_args=1 max_args=unbounded administrative=no handler=registered
+text="COUNT" min_args=1 max_args=unbounded administrative=no handler=registered
 text="GET" min_args=2 max_args=2 administrative=no handler=registered
 text="INFO" min_args=0 max_args=unbounded administrative=no handler=registered
 text="DUMP SAVE" min_args=0 max_args=unbounded administrative=yes handler=registered

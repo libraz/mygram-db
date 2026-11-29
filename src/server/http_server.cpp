@@ -1303,7 +1303,14 @@ bool HttpServer::ValidateHttpQueryText(const std::string& query_text, httplib::R
       return false;
     }
   }
-  if (!allow_empty && query_text.empty()) {
+  // Whitespace the query tokenizer separates on; a q made only of it would parse as no search text.
+  bool whitespace_only = !query_text.empty();
+  for (size_t pos = 0; whitespace_only && pos < query_text.size();) {
+    size_t char_len = 0;
+    whitespace_only = mygram::utils::IsUnicodeWhitespace(query_text, pos, char_len);
+    pos += char_len;
+  }
+  if ((!allow_empty && query_text.empty()) || whitespace_only) {
     SendError(res, MakeError(ErrorCode::kQuerySyntaxError, "Field 'q' must be non-empty"));
     return false;
   }

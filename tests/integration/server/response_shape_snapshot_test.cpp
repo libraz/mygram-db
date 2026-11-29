@@ -729,7 +729,7 @@ TEST_F(ResponseShapeSnapshotTest, ResponseShapesMatchGolden) {
   RecordTcp(anon, "SEARCH boolean", "SEARCH app.articles machine AND learning");
   RecordTcp(anon, "SEARCH no match", "SEARCH app.articles zzzznotpresent");
   RecordTcp(anon, "SEARCH bad arity", "SEARCH");
-  RecordTcp(anon, "SEARCH missing search text", "SEARCH app.articles");
+  RecordTcp(anon, "SEARCH without search text", "SEARCH app.articles");
   RecordTcp(anon, "SEARCH unknown table", "SEARCH app.missing machine");
   RecordTcp(anon, "SEARCH limit out of range", "SEARCH app.articles machine LIMIT 0");
   RecordTcp(anon, "SEARCH malformed limit", "SEARCH app.articles machine LIMIT notanumber");
@@ -891,11 +891,18 @@ TEST_F(ResponseShapeSnapshotTest, ResponseShapesMatchGolden) {
   WaitForDumpIdle(admin);
   RecordTcp(admin, "LOAD legacy", "LOAD " + legacy_dump_path);
 
-  anon.Close();
-  admin.Close();
-
   RecordRateLimitCases();
   RecordNotReadyCases();
+
+  // --- TCP: queries without search text --------------------------------------
+  // Recorded last so the cases before them keep their numbers.
+  WaitForDumpIdle(admin);
+  RecordTcp(anon, "COUNT without search text", "COUNT app.articles");
+  RecordTcp(anon, "SEARCH IS NULL filter without search text", "SEARCH app.articles FILTER category IS NULL");
+  RecordTcp(anon, "SEARCH HIGHLIGHT without search text", "SEARCH app.articles HIGHLIGHT");
+
+  anon.Close();
+  admin.Close();
 
   // --- Compare --------------------------------------------------------------
   const std::string actual = Normalize(Join(blocks_));

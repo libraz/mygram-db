@@ -72,8 +72,8 @@ struct CommandDescriptor {
 // every following entry and trips the static_assert on the table size.
 constexpr std::array<CommandDescriptor, kQueryTypeCount> kCommands = {{
     {QueryType::AUTH, "AUTH", 1, 1, HandlerBinding::kDispatcherInline},
-    {QueryType::SEARCH, "SEARCH", 2, kUnboundedArgs, HandlerBinding::kRegistered},
-    {QueryType::COUNT, "COUNT", 2, kUnboundedArgs, HandlerBinding::kRegistered},
+    {QueryType::SEARCH, "SEARCH", 1, kUnboundedArgs, HandlerBinding::kRegistered},
+    {QueryType::COUNT, "COUNT", 1, kUnboundedArgs, HandlerBinding::kRegistered},
     {QueryType::GET, "GET", 2, 2, HandlerBinding::kRegistered},
     {QueryType::INFO, "INFO", 0, kUnboundedArgs, HandlerBinding::kRegistered},
     {QueryType::DUMP_SAVE, "DUMP SAVE", 0, kUnboundedArgs, HandlerBinding::kRegistered},

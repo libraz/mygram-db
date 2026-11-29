@@ -1088,6 +1088,44 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortA
   return ScoreAndSortByRelevance(query, results, all_search_terms, term_infos, params);
 }
 
+mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
+    const query::Query& query, FullPipelineOutput& output, const RelevanceSortParams& params,
+    const std::string& primary_key_column) {
+  const bool primary_key_order = !query.order_by.has_value() || query.order_by->IsPrimaryKey() ||
+                                 mygram::utils::EqualsAsciiCaseInsensitive(query.order_by->column, primary_key_column);
+  if (primary_key_order && params.doc_store != nullptr) {
+    const bool descending = !query.order_by.has_value() || query.order_by->order == query::SortOrder::DESC;
+    using OptionalPage = std::optional<std::vector<storage::DocId>>;
+    mygram::utils::Expected<OptionalPage, mygram::utils::Error> page{OptionalPage{}};
+    if (output.match_set != nullptr) {
+      page = query::ResultSorter::PrimaryKeyOrderPage(*output.match_set, *output.pk_order_exceptions, *params.doc_store,
+                                                      descending, query.offset, query.limit);
+    } else if (!output.results.empty() && std::is_sorted(output.results.begin(), output.results.end())) {
+      // Taken after the results exist, as the exception set must be.
+      auto exceptions = params.doc_store->SnapshotPrimaryKeyOrderExceptions();
+      if (!exceptions) {
+        return mygram::utils::MakeUnexpected(exceptions.error());
+      }
+      output.pk_order_exceptions = std::move(*exceptions);
+      page = query::ResultSorter::PrimaryKeyOrderPage(output.results, *output.pk_order_exceptions, *params.doc_store,
+                                                      descending, query.offset, query.limit);
+    }
+    if (!page) {
+      return mygram::utils::MakeUnexpected(page.error());
+    }
+    if (page->has_value()) {
+      return std::move(**page);
+    }
+  }
+
+  if (output.match_set != nullptr) {
+    output.results.resize(static_cast<size_t>(roaring_bitmap_get_cardinality(output.match_set.get())));
+    roaring_bitmap_to_uint32_array(output.match_set.get(), output.results.data());
+  }
+  return SortAndPaginateResults(query, output.results, output.all_search_terms, output.term_infos, params,
+                                primary_key_column);
+}
+
 std::vector<std::string> GenerateHighlightSnippets(const query::HighlightOptions& options,
                                                    const std::vector<std::string>& all_search_terms,
                                                    const std::vector<storage::DocId>& page, index::Index* index,
@@ -1286,17 +1324,13 @@ SearchPipelineResult Execute(const query::Query& query, const std::vector<Search
   return result;
 }
 
-std::vector<storage::DocId> ApplyNotFilter(const std::vector<storage::DocId>& results,
-                                           const std::vector<std::string>& not_terms, index::Index* current_index,
-                                           storage::DocumentStore* current_doc_store, int ngram_size,
-                                           int kanji_ngram_size, bool cross_boundary_ngrams,
-                                           const query::SynonymDictionary* synonym_dict,
-                                           const std::unordered_map<std::string, SearchTermInfo>* precomputed_infos,
-                                           bool verify_exclusions) {
-  if (results.empty() || not_terms.empty()) {
-    return results;
-  }
+namespace {
 
+/// Sorted DocIDs matching any NOT term, under the same expansion and verification ApplyNotFilter uses.
+std::vector<storage::DocId> CollectNotTermMatches(
+    const std::vector<std::string>& not_terms, index::Index* current_index, storage::DocumentStore* current_doc_store,
+    int ngram_size, int kanji_ngram_size, bool cross_boundary_ngrams, const query::SynonymDictionary* synonym_dict,
+    const std::unordered_map<std::string, SearchTermInfo>* precomputed_infos, bool verify_exclusions) {
   std::vector<storage::DocId> excluded_docs;
   std::vector<storage::DocId> temp;
 
@@ -1353,7 +1387,25 @@ std::vector<storage::DocId> ApplyNotFilter(const std::vector<storage::DocId>& re
                    std::back_inserter(temp));
     excluded_docs.swap(temp);
   }
+  return excluded_docs;
+}
 
+}  // namespace
+
+std::vector<storage::DocId> ApplyNotFilter(const std::vector<storage::DocId>& results,
+                                           const std::vector<std::string>& not_terms, index::Index* current_index,
+                                           storage::DocumentStore* current_doc_store, int ngram_size,
+                                           int kanji_ngram_size, bool cross_boundary_ngrams,
+                                           const query::SynonymDictionary* synonym_dict,
+                                           const std::unordered_map<std::string, SearchTermInfo>* precomputed_infos,
+                                           bool verify_exclusions) {
+  if (results.empty() || not_terms.empty()) {
+    return results;
+  }
+
+  const auto excluded_docs =
+      CollectNotTermMatches(not_terms, current_index, current_doc_store, ngram_size, kanji_ngram_size,
+                            cross_boundary_ngrams, synonym_dict, precomputed_infos, verify_exclusions);
   if (excluded_docs.empty()) {
     return results;
   }
@@ -2290,25 +2342,75 @@ std::optional<mygram::utils::Error> NotTermsFallbackError(
   return std::nullopt;
 }
 
-}  // namespace
-
-mygram::utils::Expected<FullPipelineOutput, mygram::utils::Error> ExecuteFullPipeline(
-    const query::Query& query, const FullPipelineParams& params) {
+/// Every live row, less the NOT-term matches, narrowed by the filters, as a bitmap.
+///
+/// The query cache is neither consulted nor filled; the canonical key is still
+/// reported so DEBUG output keeps its shape. The match set is intersected with
+/// a live set taken after filtering, so a row deleted meanwhile (whose filter
+/// values are already gone and would satisfy IS NULL) is not reported.
+Expected<FullPipelineOutput, Error> ExecuteTextlessPipeline(const query::Query& query,
+                                                            const FullPipelineParams& params) {
+  const auto start_time = std::chrono::high_resolution_clock::now();
+  auto* doc_store = params.current_doc_store;
   FullPipelineOutput output;
+  output.canonical_cache_key = BuildCanonicalCacheQuery(query, params).cache_key;
+  output.cache_miss_reason = CacheMissReason::kDisabled;
+  output.path_taken = PipelinePath::REGULAR;
 
-  // Validate required parameters
-  if (params.current_index == nullptr) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kIndexNotFound, "Index not available"));
+  if (auto error = NotTermsFallbackError(query.not_terms, params.synonym_dict, params.current_index, doc_store,
+                                         params.ngram_size, params.kanji_ngram_size, params.cross_boundary_ngrams)) {
+    return MakeUnexpected(std::move(*error));
   }
-  if (params.current_doc_store == nullptr) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kIndexNotFound, "Document store not available"));
+
+  auto live = doc_store->SnapshotLiveDocs();
+  if (!live) {
+    return MakeUnexpected(live.error());
   }
-  if (HasInvalidUtf8SearchTerm(query)) {
-    return mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kQueryInvalidToken, "Invalid UTF-8 in query text"));
+  RoaringBitmapPtr matches = std::move(*live);
+  output.total_candidates = static_cast<size_t>(roaring_bitmap_get_cardinality(matches.get()));
+  output.after_intersection = output.total_candidates;
+
+  if (!query.not_terms.empty()) {
+    const auto excluded = CollectNotTermMatches(
+        query.not_terms, params.current_index, doc_store, params.ngram_size, params.kanji_ngram_size,
+        params.cross_boundary_ngrams, params.synonym_dict, /*precomputed_infos=*/nullptr,
+        ShouldVerifyExclusions(params.full_config, /*positive_terms=*/{}, query.not_terms));
+    if (!excluded.empty()) {
+      RoaringBitmapPtr excluded_bitmap = MakeRoaringFromVector(excluded);
+      if (excluded_bitmap == nullptr) {
+        return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Failed to allocate exclusion bitmap"));
+      }
+      roaring_bitmap_andnot_inplace(matches.get(), excluded_bitmap.get());
+    }
   }
+  output.after_not = static_cast<size_t>(roaring_bitmap_get_cardinality(matches.get()));
+
+  if (!query.filters.empty()) {
+    auto filtered = FilterBitmapCandidates(std::move(matches), query.filters, doc_store);
+    if (!filtered) {
+      return MakeUnexpected(filtered.error());
+    }
+    matches = std::move(*filtered);
+  }
+
+  auto listing = doc_store->SnapshotForListing();
+  if (!listing) {
+    return MakeUnexpected(listing.error());
+  }
+  roaring_bitmap_and_inplace(matches.get(), listing->live.get());
+  output.after_filters = static_cast<size_t>(roaring_bitmap_get_cardinality(matches.get()));
+  output.total_matched = output.after_filters;
+  output.match_set = std::move(matches);
+  output.pk_order_exceptions = std::move(listing->pk_order_exceptions);
+
+  const auto end_time = std::chrono::high_resolution_clock::now();
+  output.query_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
+  return output;
+}
+
+/// The search-text path of ExecuteFullPipeline; the caller has validated its inputs.
+Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& query, const FullPipelineParams& params) {
+  FullPipelineOutput output;
 
   query::QueryASTParser ast_parser;
   const std::string& semantic_expression = SemanticSearchExpression(query);
@@ -2683,6 +2785,29 @@ mygram::utils::Expected<FullPipelineOutput, mygram::utils::Error> ExecuteFullPip
   return output;
 }
 
+}  // namespace
+
+mygram::utils::Expected<FullPipelineOutput, mygram::utils::Error> ExecuteFullPipeline(
+    const query::Query& query, const FullPipelineParams& params) {
+  if (params.current_index == nullptr) {
+    return MakeUnexpected(MakeError(ErrorCode::kIndexNotFound, "Index not available"));
+  }
+  if (params.current_doc_store == nullptr) {
+    return MakeUnexpected(MakeError(ErrorCode::kIndexNotFound, "Document store not available"));
+  }
+  if (HasInvalidUtf8SearchTerm(query)) {
+    return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidToken, "Invalid UTF-8 in query text"));
+  }
+  if (query.search_text.empty() && query.and_terms.empty()) {
+    return ExecuteTextlessPipeline(query, params);
+  }
+  auto output = ExecuteTextPipeline(query, params);
+  if (output) {
+    output->total_matched = output->results.size();
+  }
+  return output;
+}
+
 mygram::utils::Expected<FacetPipelineOutput, mygram::utils::Error> ExecuteFacetPipeline(
     const query::Query& query, const FacetPipelineParams& params) {
   using mygram::utils::ErrorCode;
@@ -2727,40 +2852,23 @@ mygram::utils::Expected<FacetPipelineOutput, mygram::utils::Error> ExecuteFacetP
   const bool has_filters = !query.filters.empty();
 
   if (has_search || has_not || has_filters) {
-    std::vector<storage::DocId> results;
-    if (has_search) {
-      auto pipeline_output = ExecuteFullPipeline(query, params.search);
-      if (!pipeline_output) {
-        return MakeUnexpected(pipeline_output.error());
-      }
-      results = std::move(pipeline_output->results);
-    } else {
-      if (auto error = NotTermsFallbackError(query.not_terms, params.search.synonym_dict, current_index,
-                                             current_doc_store, params.search.ngram_size,
-                                             params.search.kanji_ngram_size, params.search.cross_boundary_ngrams)) {
-        return MakeUnexpected(std::move(*error));
-      }
-      results = current_doc_store->GetAllDocIds();
-      if (has_not) {
-        results = ApplyNotFilter(
-            results, query.not_terms, current_index, current_doc_store, params.search.ngram_size,
-            params.search.kanji_ngram_size, params.search.cross_boundary_ngrams, params.search.synonym_dict,
-            /*precomputed_infos=*/nullptr,
-            ShouldVerifyExclusions(params.search.full_config, /*positive_terms=*/{}, query.not_terms));
-      }
-      if (has_filters) {
-        results = ApplyFiltersWithBitmap(results, query.filters, current_doc_store);
-      }
+    auto pipeline_output = ExecuteFullPipeline(query, params.search);
+    if (!pipeline_output) {
+      return MakeUnexpected(pipeline_output.error());
     }
-
-    output.matched_documents = results.size();
-    if (!results.empty()) {
-      auto result_bitmap = mygram::utils::MakeRoaringFromVector(results);
+    output.matched_documents = static_cast<size_t>(pipeline_output->total_matched);
+    if (pipeline_output->match_set != nullptr) {
+      if (pipeline_output->total_matched > 0) {
+        output.value_counts =
+            filter_index->GetColumnValueCountsFiltered(*resolved_column, pipeline_output->match_set.get());
+      }
+    } else if (!pipeline_output->results.empty()) {
+      auto result_bitmap = mygram::utils::MakeRoaringFromVector(pipeline_output->results);
       if (result_bitmap == nullptr) {
         return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Failed to allocate result bitmap"));
       }
-      results.clear();
-      results.shrink_to_fit();
+      pipeline_output->results.clear();
+      pipeline_output->results.shrink_to_fit();
       output.value_counts = filter_index->GetColumnValueCountsFiltered(*resolved_column, result_bitmap.get());
     }
   } else {
