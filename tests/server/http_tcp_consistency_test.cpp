@@ -599,9 +599,10 @@ TEST_F(HttpTcpConsistencyTest, HttpRequestErrorsNameTheirCause) {
 
 TEST_F(HttpTcpConsistencyTest, WhitespaceOnlyQueryTextIsRejectedLikeEmptyText) {
   httplib::Client client("127.0.0.1", http_port_);
-  // ASCII spaces and tab, and U+3000 IDEOGRAPHIC SPACE.
-  const std::array<std::string, 2> blanks = {"   ", " \t\xE3\x80\x80"};
-  const std::array<std::string, 2> routes = {"/tables/app.articles/search", "/tables/app.articles/count"};
+  // Empty, ASCII spaces and tab, and U+3000 IDEOGRAPHIC SPACE.
+  const std::array<std::string, 3> blanks = {"", "   ", " \t\xE3\x80\x80"};
+  const std::array<std::string, 3> routes = {"/tables/app.articles/search", "/tables/app.articles/count",
+                                             "/tables/app.articles/facet"};
   const std::array<std::string, 2> modes = {"literal", "boolean"};
 
   for (const auto& route : routes) {
@@ -610,6 +611,9 @@ TEST_F(HttpTcpConsistencyTest, WhitespaceOnlyQueryTextIsRejectedLikeEmptyText) {
         json request;
         request["q"] = blank;
         request["mode"] = mode;
+        if (route.find("/facet") != std::string::npos) {
+          request["column"] = "category";
+        }
         auto response = client.Post(route, request.dump(), "application/json");
         ASSERT_TRUE(response) << route;
         EXPECT_EQ(response->status, 400) << route << " " << mode << " " << response->body;
@@ -620,23 +624,94 @@ TEST_F(HttpTcpConsistencyTest, WhitespaceOnlyQueryTextIsRejectedLikeEmptyText) {
     }
   }
 
-  for (const auto& mode : modes) {
-    json request;
-    request["column"] = "category";
-    request["q"] = "   ";
-    request["mode"] = mode;
-    auto response = client.Post("/tables/app.articles/facet", request.dump(), "application/json");
-    ASSERT_TRUE(response);
-    EXPECT_EQ(response->status, 400) << mode << " " << response->body;
-    EXPECT_NE(response->body.find("Field 'q' must be non-empty"), std::string::npos) << response->body;
+  // TCP refuses quoted empty text with the same code.
+  const auto tcp_empty = SendTcpRequest(tcp_port_, "SEARCH app.articles \"\"");
+  EXPECT_EQ(ParseTcpErrorCode(tcp_empty), static_cast<int>(mygram::utils::ErrorCode::kQuerySyntaxError)) << tcp_empty;
+}
+
+TEST_F(HttpTcpConsistencyTest, TextlessSearchAndCountMatchAcrossSurfaces) {
+  httplib::Client client("127.0.0.1", http_port_);
+  struct Case {
+    std::string tcp_clauses;
+    json http_fields;
+  };
+  const std::vector<Case> cases = {
+      {"", json::object()},
+      {"FILTER category = ai", {{"filters", {{"category", "ai"}}}}},
+      {"FILTER no_such_column IS NULL LIMIT 3", {{"filters", {{"no_such_column", {{"op", "IS NULL"}}}}}, {"limit", 3}}},
+      {"FILTER category != misc SORT id ASC",
+       {{"filters", {{"category", {{"op", "!="}, {"value", "misc"}}}}},
+        {"sort", {{"column", "id"}, {"order", "ASC"}}}}},
+      {"SORT status ASC LIMIT 2,3", {{"sort", {{"column", "status"}, {"order", "ASC"}}}, {"offset", 2}, {"limit", 3}}},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.tcp_clauses);
+    std::string tcp_search = "SEARCH app.articles";
+    if (!test_case.tcp_clauses.empty()) {
+      tcp_search += " " + test_case.tcp_clauses;
+    }
+    const auto tcp_response = SendTcpRequest(tcp_port_, tcp_search);
+    auto http_response = client.Post("/tables/app.articles/search", test_case.http_fields.dump(), "application/json");
+    ASSERT_TRUE(http_response);
+    ASSERT_EQ(http_response->status, 200) << http_response->body;
+    const json http_body = json::parse(http_response->body);
+    EXPECT_EQ(http_body["count"].get<size_t>(), ParseTcpCount(tcp_response, "RESULTS")) << tcp_response;
+    EXPECT_EQ(HttpSearchPrimaryKeys(http_response->body), ParseTcpSearchPrimaryKeys(tcp_response))
+        << tcp_response << " " << http_response->body;
   }
 
-  json empty_text;
-  empty_text["column"] = "category";
-  empty_text["q"] = "";
-  auto unfiltered = client.Post("/tables/app.articles/facet", empty_text.dump(), "application/json");
-  ASSERT_TRUE(unfiltered);
-  EXPECT_EQ(unfiltered->status, 200) << unfiltered->body;
+  for (const auto& test_case : cases) {
+    if (test_case.http_fields.contains("sort") || test_case.http_fields.contains("limit")) {
+      continue;
+    }
+    SCOPED_TRACE(test_case.tcp_clauses);
+    std::string tcp_count = "COUNT app.articles";
+    if (!test_case.tcp_clauses.empty()) {
+      tcp_count += " " + test_case.tcp_clauses;
+    }
+    const auto tcp_response = SendTcpRequest(tcp_port_, tcp_count);
+    auto http_response = client.Post("/tables/app.articles/count", test_case.http_fields.dump(), "application/json");
+    ASSERT_TRUE(http_response);
+    ASSERT_EQ(http_response->status, 200) << http_response->body;
+    EXPECT_EQ(json::parse(http_response->body)["count"].get<size_t>(), ParseTcpCount(tcp_response, "COUNT"))
+        << tcp_response;
+  }
+}
+
+TEST_F(HttpTcpConsistencyTest, TextlessRefusalsMatchAcrossSurfaces) {
+  httplib::Client client("127.0.0.1", http_port_);
+  struct Case {
+    std::string tcp_clauses;
+    json http_fields;
+    bool same_message;
+  };
+  // The last case carries two faults and both surfaces report the LIMIT one; its wording differs per surface.
+  const std::vector<Case> cases = {
+      {"HIGHLIGHT TAG <b> </b>", {{"highlight", {{"open_tag", "<b>"}, {"close_tag", "</b>"}}}}, true},
+      {"FUZZY 1", {{"fuzzy", 1}}, true},
+      {"SORT _score DESC", {{"sort", {{"column", "_score"}, {"order", "DESC"}}}}, true},
+      {"LIMIT 0 HIGHLIGHT", {{"limit", 0}, {"highlight", json::object()}}, false},
+  };
+
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.tcp_clauses);
+    const auto tcp_response = SendTcpRequest(tcp_port_, "SEARCH app.articles " + test_case.tcp_clauses);
+    const int tcp_code = ParseTcpErrorCode(tcp_response);
+    ASSERT_GT(tcp_code, 0) << tcp_response;
+    const std::string prefix = "ERROR " + std::to_string(tcp_code) + " ";
+    std::string tcp_message = tcp_response.substr(prefix.size());
+    tcp_message = tcp_message.substr(0, tcp_message.find("\r\n"));
+
+    auto http_response = client.Post("/tables/app.articles/search", test_case.http_fields.dump(), "application/json");
+    ASSERT_TRUE(http_response);
+    EXPECT_EQ(http_response->status, 400) << http_response->body;
+    const json http_body = json::parse(http_response->body);
+    EXPECT_EQ(http_body["error_code"], tcp_code) << http_response->body;
+    if (test_case.same_message) {
+      EXPECT_EQ(http_body["error"], tcp_message) << http_response->body;
+    }
+  }
 }
 
 /// Both surfaces gate an uninitialized table the same way, through the hooks

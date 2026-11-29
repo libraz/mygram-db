@@ -583,8 +583,8 @@ class HttpServer {
   bool ApplyHttpQueryOptions(const nlohmann::json& body, httplib::Response& res, query::Query& parsed_query,
                              bool apply_pagination, bool apply_ranked_options);
 
-  /** Apply the common control-character, emptiness, and configured-length checks. */
-  bool ValidateHttpQueryText(const std::string& query_text, httplib::Response& res, bool allow_empty) const;
+  /** Reject a present q that holds control characters or nothing but whitespace. */
+  bool ValidateHttpQueryText(const std::string& query_text, httplib::Response& res) const;
 
   /**
    * @brief Run the shared HandleSearch/HandleCount preamble.

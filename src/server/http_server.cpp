@@ -1286,6 +1286,10 @@ bool HttpServer::ApplyHttpQueryOptions(const json& body, httplib::Response& res,
       return false;
     }
   }
+  if (auto result = query::QueryParser::ValidateTextlessClauses(parsed_query); !result) {
+    SendError(res, result.error());
+    return false;
+  }
 
   query::QueryParser length_validator;
   length_validator.SetMaxQueryLength(max_query_length_.load(std::memory_order_acquire));
@@ -1296,21 +1300,21 @@ bool HttpServer::ApplyHttpQueryOptions(const json& body, httplib::Response& res,
   return true;
 }
 
-bool HttpServer::ValidateHttpQueryText(const std::string& query_text, httplib::Response& res, bool allow_empty) const {
+bool HttpServer::ValidateHttpQueryText(const std::string& query_text, httplib::Response& res) const {
   for (const char character : query_text) {
     if (character == '\r' || character == '\n' || character == '\0') {
       SendError(res, MakeError(ErrorCode::kQueryInvalidToken, "Query text contains invalid control characters"));
       return false;
     }
   }
-  // Whitespace the query tokenizer separates on; a q made only of it would parse as no search text.
-  bool whitespace_only = !query_text.empty();
-  for (size_t pos = 0; whitespace_only && pos < query_text.size();) {
+  // An empty q, or one made only of the whitespace the tokenizer separates on, is never "no search text".
+  bool blank = true;
+  for (size_t pos = 0; blank && pos < query_text.size();) {
     size_t char_len = 0;
-    whitespace_only = mygram::utils::IsUnicodeWhitespace(query_text, pos, char_len);
+    blank = mygram::utils::IsUnicodeWhitespace(query_text, pos, char_len);
     pos += char_len;
   }
-  if ((!allow_empty && query_text.empty()) || whitespace_only) {
+  if (blank) {
     SendError(res, MakeError(ErrorCode::kQuerySyntaxError, "Field 'q' must be non-empty"));
     return false;
   }
@@ -1330,14 +1334,8 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpSearchQuery(
   }
   auto& body = request->body;
 
-  // Validate required field
-  if (!body.contains("q")) {
-    SendError(res, MakeError(ErrorCode::kQuerySyntaxError, "Missing required field: q"));
-    return std::nullopt;
-  }
-
-  // Validate field type before extraction
-  if (!body["q"].is_string()) {
+  // An absent q selects every row; a present one must be a string.
+  if (body.contains("q") && !body["q"].is_string()) {
     SendError(res, MakeError(ErrorCode::kQuerySyntaxError, "Field 'q' must be a string"));
     return std::nullopt;
   }
@@ -1355,9 +1353,12 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpSearchQuery(
     }
   }
 
-  std::string query_text = body["q"].get<std::string>();
-  if (!ValidateHttpQueryText(query_text, res, /*allow_empty=*/false)) {
-    return std::nullopt;
+  std::string query_text;
+  if (body.contains("q")) {
+    query_text = body["q"].get<std::string>();
+    if (!ValidateHttpQueryText(query_text, res)) {
+      return std::nullopt;
+    }
   }
   const auto max_query_length = max_query_length_.load(std::memory_order_acquire);
 
@@ -1433,7 +1434,7 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpFacetQuery(c
   std::string query_text;
   if (body.contains("q")) {
     query_text = body["q"].get<std::string>();
-    if (!ValidateHttpQueryText(query_text, res, /*allow_empty=*/true)) {
+    if (!ValidateHttpQueryText(query_text, res)) {
       return std::nullopt;
     }
   }
@@ -1485,19 +1486,18 @@ void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& re
       return;
     }
 
-    auto& results = pipeline_output->results;
-    size_t total_count = results.size();
+    auto& output = *pipeline_output;
+    auto total_count = static_cast<size_t>(output.total_matched);
     auto topn = search_pipeline::ApplySearchTopNOptimization(
-        *query, params.current_index, params.current_doc_store, full_config_, pipeline_output->term_infos,
-        pipeline_output->all_search_terms, pipeline_output->semantics_reproducible_by_single_term_ngram_and,
-        pipeline_output->cache_hit, params.primary_key_column, results, params.synonym_dict);
+        *query, params.current_index, params.current_doc_store, full_config_, output.term_infos,
+        output.all_search_terms, output.semantics_reproducible_by_single_term_ngram_and, output.cache_hit,
+        params.primary_key_column, output.results, params.synonym_dict);
     if (topn.applicable) {
       total_count = topn.total_results;
     }
 
     auto sorted_result = search_pipeline::SortAndPaginateResults(
-        *query, results, pipeline_output->all_search_terms, pipeline_output->term_infos,
-        BuildRelevanceSortParams(*table_ctx, full_config_), params.primary_key_column);
+        *query, output, BuildRelevanceSortParams(*table_ctx, full_config_), params.primary_key_column);
     if (!sorted_result.has_value()) {
       SendError(res, sorted_result.error());
       return;
@@ -1520,9 +1520,9 @@ void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& re
                                  "controls substring post-filtering only; it does not enable text retention."));
         return;
       }
-      highlight_snippets = search_pipeline::GenerateHighlightSnippets(
-          *query->highlight, pipeline_output->all_search_terms, sorted_results, table_ctx->index.get(),
-          current_doc_store, table_ctx->synonym_dict.get());
+      highlight_snippets = search_pipeline::GenerateHighlightSnippets(*query->highlight, output.all_search_terms,
+                                                                      sorted_results, table_ctx->index.get(),
+                                                                      current_doc_store, table_ctx->synonym_dict.get());
     }
     for (size_t i = 0; i < docs.size(); ++i) {
       if (docs[i]) {
@@ -1581,7 +1581,7 @@ void HttpServer::HandleCount(const httplib::Request& req, httplib::Response& res
 
     // Build JSON response - just return count
     json response;
-    response["count"] = pipeline_output->results.size();
+    response["count"] = pipeline_output->total_matched;
 
     SendJson(res, kHttpOk, response);
 

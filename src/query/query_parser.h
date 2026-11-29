@@ -347,6 +347,11 @@ class QueryParser {
   [[nodiscard]] static mygram::utils::Expected<void, mygram::utils::Error> ValidateLimitUpperBound(uint64_t limit);
 
   /**
+   * @brief Reject HIGHLIGHT, FUZZY and SORT _score on a query without search text.
+   */
+  [[nodiscard]] static mygram::utils::Expected<void, mygram::utils::Error> ValidateTextlessClauses(const Query& query);
+
+  /**
    * @brief Quote a literal search term for embedding in a command string.
    *
    * Wraps @p text in double quotes and backslash-escapes `\` and `"` so the

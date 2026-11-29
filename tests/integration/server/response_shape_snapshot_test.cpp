@@ -805,7 +805,7 @@ TEST_F(ResponseShapeSnapshotTest, ResponseShapesMatchGolden) {
              R"({"q":"machine AND learning","mode":"boolean"})", kJson);
   RecordHttp("search no match", "POST", "/tables/app.articles/search", kNoHeaders, R"({"q":"zzzznotpresent"})", kJson);
   RecordHttp("search unknown table", "POST", "/tables/app.missing/search", kNoHeaders, R"({"q":"machine"})", kJson);
-  RecordHttp("search missing q", "POST", "/tables/app.articles/search", kNoHeaders, "{}", kJson);
+  RecordHttp("search without q", "POST", "/tables/app.articles/search", kNoHeaders, "{}", kJson);
   RecordHttp("search limit out of range", "POST", "/tables/app.articles/search", kNoHeaders,
              R"({"q":"machine","limit":0})", kJson);
   RecordHttp("search malformed json", "POST", "/tables/app.articles/search", kNoHeaders, "{not json", kJson);
@@ -894,12 +894,20 @@ TEST_F(ResponseShapeSnapshotTest, ResponseShapesMatchGolden) {
   RecordRateLimitCases();
   RecordNotReadyCases();
 
-  // --- TCP: queries without search text --------------------------------------
+  // --- Queries without search text ------------------------------------------
   // Recorded last so the cases before them keep their numbers.
   WaitForDumpIdle(admin);
   RecordTcp(anon, "COUNT without search text", "COUNT app.articles");
   RecordTcp(anon, "SEARCH IS NULL filter without search text", "SEARCH app.articles FILTER category IS NULL");
   RecordTcp(anon, "SEARCH HIGHLIGHT without search text", "SEARCH app.articles HIGHLIGHT");
+  RecordHttp("count without q", "POST", "/tables/app.articles/count", kNoHeaders, "{}", kJson);
+  RecordHttp("search empty q", "POST", "/tables/app.articles/search", kNoHeaders, R"({"q":""})", kJson);
+  RecordHttp("facet empty q", "POST", "/tables/app.articles/facet", kNoHeaders, R"({"column":"category","q":""})",
+             kJson);
+  RecordHttp("search IS NULL filter without q", "POST", "/tables/app.articles/search", kNoHeaders,
+             R"({"filters":{"category":{"op":"IS NULL"}}})", kJson);
+  RecordHttp("search IS NULL filter with a value", "POST", "/tables/app.articles/search", kNoHeaders,
+             R"({"filters":{"category":{"op":"IS NULL","value":1}}})", kJson);
 
   anon.Close();
   admin.Close();

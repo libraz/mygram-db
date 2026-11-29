@@ -1044,22 +1044,102 @@ TEST_F(HttpServerTest, SearchAllowsJsonFilterValueStartingWithOperator) {
   EXPECT_EQ(body["results"][0]["primary_key"], "operator_filter_value");
 }
 
-TEST_F(HttpServerTest, SearchMissingQuery) {
+TEST_F(HttpServerTest, SearchTextlessListsEveryRow) {
   ASSERT_TRUE(http_server_->Start());
 
   httplib::Client client("127.0.0.1", port_);
 
-  json request_body;
-  request_body["limit"] = 10;  // Missing "q" field
-
-  auto res = client.Post("/tables/test/search", request_body.dump(), "application/json");
-
+  auto res = client.Post("/tables/test/search", json{{"limit", 10}}.dump(), "application/json");
   ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 400);
-
+  ASSERT_EQ(res->status, 200) << res->body;
   auto body = json::parse(res->body);
-  EXPECT_TRUE(body.contains("error"));
-  EXPECT_EQ(body["error"], "Missing required field: q");
+  EXPECT_EQ(body["count"], 3);
+  std::vector<std::string> keys;
+  for (const auto& row : body["results"]) {
+    keys.push_back(row["primary_key"].get<std::string>());
+  }
+  EXPECT_EQ(keys, (std::vector<std::string>{"article_3", "article_2", "article_1"}));
+
+  // The count reports every match while the page holds one.
+  res = client.Post("/tables/test/search", json{{"limit", 1}, {"offset", 1}}.dump(), "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  body = json::parse(res->body);
+  EXPECT_EQ(body["count"], 3);
+  ASSERT_EQ(body["results"].size(), 1U);
+  EXPECT_EQ(body["results"][0]["primary_key"], "article_2");
+
+  res = client.Post("/tables/test/search", json{{"filters", {{"category", {{"op", "IS NULL"}}}}}}.dump(),
+                    "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  body = json::parse(res->body);
+  EXPECT_EQ(body["count"], 1);
+  ASSERT_EQ(body["results"].size(), 1U);
+  EXPECT_EQ(body["results"][0]["primary_key"], "article_3");
+}
+
+TEST_F(HttpServerTest, CountTextlessCountsEveryRow) {
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("127.0.0.1", port_);
+
+  auto res = client.Post("/tables/test/count", json::object().dump(), "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  EXPECT_EQ(json::parse(res->body)["count"], 3);
+
+  res = client.Post("/tables/test/count", json{{"filters", {{"status", 1}}}}.dump(), "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  EXPECT_EQ(json::parse(res->body)["count"], 2);
+}
+
+TEST_F(HttpServerTest, TextlessSearchRefusesClausesThatNeedSearchText) {
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("127.0.0.1", port_);
+
+  struct Rejected {
+    json body;
+    mygram::utils::ErrorCode code;
+    std::string message;
+  };
+  const std::vector<Rejected> cases = {
+      {{{"highlight", json::object()}}, mygram::utils::ErrorCode::kQuerySyntaxError, "HIGHLIGHT requires search text"},
+      {{{"fuzzy", 1}}, mygram::utils::ErrorCode::kQuerySyntaxError, "FUZZY requires search text"},
+      {{{"sort", {{"column", "_score"}, {"order", "DESC"}}}},
+       mygram::utils::ErrorCode::kQueryInvalidSort,
+       "SORT _score requires search text"},
+  };
+  for (const auto& rejected : cases) {
+    auto res = client.Post("/tables/test/search", rejected.body.dump(), "application/json");
+    ASSERT_TRUE(res);
+    EXPECT_EQ(res->status, 400) << res->body;
+    const auto body = json::parse(res->body);
+    EXPECT_EQ(body["error_code"], static_cast<int>(rejected.code)) << res->body;
+    EXPECT_EQ(body["error"], rejected.message) << res->body;
+  }
+}
+
+TEST_F(HttpServerTest, FacetEmptyQueryRejected) {
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("127.0.0.1", port_);
+
+  auto res = client.Post("/tables/test/facet", json{{"column", "category"}, {"q", ""}}.dump(), "application/json");
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 400) << res->body;
+  auto body = json::parse(res->body);
+  EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kQuerySyntaxError));
+  EXPECT_EQ(body["error"], "Field 'q' must be non-empty");
+
+  // An absent q still counts every row.
+  res = client.Post("/tables/test/facet", json{{"column", "category"}}.dump(), "application/json");
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  body = json::parse(res->body);
+  EXPECT_EQ(body["total_count"], 2);
 }
 
 TEST_F(HttpServerTest, SearchRejectsInvalidPaginationBounds) {
@@ -1629,29 +1709,16 @@ TEST_F(HttpServerTest, CountErrorCases) {
 
   httplib::Client client("127.0.0.1", port_);
 
-  // Test missing required field 'q'
-  json request_body;
-  request_body["limit"] = 10;
-
-  auto res = client.Post("/tables/test/count", request_body.dump(), "application/json");
-
-  ASSERT_TRUE(res);
-  EXPECT_EQ(res->status, 400);
-  auto body = json::parse(res->body);
-  EXPECT_TRUE(body.contains("error"));
-  std::string error_msg = body["error"].get<std::string>();
-  EXPECT_NE(error_msg.find("Missing required field: q"), std::string::npos);
-
   // Test non-existent table
   json valid_request;
   valid_request["q"] = "test";
 
-  res = client.Post("/tables/nonexistent/count", valid_request.dump(), "application/json");
+  auto res = client.Post("/tables/nonexistent/count", valid_request.dump(), "application/json");
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 404);
-  body = json::parse(res->body);
+  auto body = json::parse(res->body);
   EXPECT_TRUE(body.contains("error"));
-  error_msg = body["error"].get<std::string>();
+  std::string error_msg = body["error"].get<std::string>();
   EXPECT_NE(error_msg.find("Table not found"), std::string::npos);
 
   // Test invalid JSON

@@ -222,6 +222,22 @@ static mygram::utils::Expected<size_t, mygram::utils::Error> ParseSearchTextToke
   return pos;
 }
 
+mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ValidateTextlessClauses(const Query& query) {
+  if (!query.search_text.empty() || !query.and_terms.empty()) {
+    return {};
+  }
+  if (query.highlight.has_value()) {
+    return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, "HIGHLIGHT requires search text"));
+  }
+  if (query.fuzzy_max_distance.has_value()) {
+    return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, "FUZZY requires search text"));
+  }
+  if (query.order_by.has_value() && query.order_by->IsScoreSort()) {
+    return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidSort, "SORT _score requires search text"));
+  }
+  return {};
+}
+
 mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseSearch(const std::vector<std::string>& tokens) {
   Query query;
   query.type = QueryType::SEARCH;
@@ -309,23 +325,10 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseSearch(co
     }
   }
 
-  // Clauses that only mean something against search text are rejected rather than ignored.
-  if (query.search_text.empty() && query.and_terms.empty()) {
-    if (query.highlight.has_value()) {
-      SetError("HIGHLIGHT requires search text");
-      query.type = QueryType::UNKNOWN;
-      return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
-    }
-    if (query.fuzzy_max_distance.has_value()) {
-      SetError("FUZZY requires search text");
-      query.type = QueryType::UNKNOWN;
-      return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
-    }
-    if (query.order_by.has_value() && query.order_by->IsScoreSort()) {
-      SetError("SORT _score requires search text");
-      query.type = QueryType::UNKNOWN;
-      return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidSort, error_));
-    }
+  if (auto result = ValidateTextlessClauses(query); !result) {
+    SetError(result.error().message());
+    query.type = QueryType::UNKNOWN;
+    return MakeUnexpected(result.error());
   }
 
   // Validate term counts

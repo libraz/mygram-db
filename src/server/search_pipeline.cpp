@@ -1079,16 +1079,6 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> Score
 }
 
 mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
-    const query::Query& query, std::vector<storage::DocId>& results, const std::vector<std::string>& all_search_terms,
-    std::vector<SearchTermInfo>& term_infos, const RelevanceSortParams& params, const std::string& primary_key_column) {
-  const bool is_score_sort = query.order_by.has_value() && query.order_by->IsScoreSort();
-  if (!is_score_sort) {
-    return query::ResultSorter::SortAndPaginate(results, *params.doc_store, query, primary_key_column);
-  }
-  return ScoreAndSortByRelevance(query, results, all_search_terms, term_infos, params);
-}
-
-mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
     const query::Query& query, FullPipelineOutput& output, const RelevanceSortParams& params,
     const std::string& primary_key_column) {
   const bool primary_key_order = !query.order_by.has_value() || query.order_by->IsPrimaryKey() ||
@@ -1122,8 +1112,10 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortA
     output.results.resize(static_cast<size_t>(roaring_bitmap_get_cardinality(output.match_set.get())));
     roaring_bitmap_to_uint32_array(output.match_set.get(), output.results.data());
   }
-  return SortAndPaginateResults(query, output.results, output.all_search_terms, output.term_infos, params,
-                                primary_key_column);
+  if (!query.order_by.has_value() || !query.order_by->IsScoreSort()) {
+    return query::ResultSorter::SortAndPaginate(output.results, *params.doc_store, query, primary_key_column);
+  }
+  return ScoreAndSortByRelevance(query, output.results, output.all_search_terms, output.term_infos, params);
 }
 
 std::vector<std::string> GenerateHighlightSnippets(const query::HighlightOptions& options,

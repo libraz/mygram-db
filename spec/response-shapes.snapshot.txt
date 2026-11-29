@@ -533,15 +533,60 @@
 <   "error": "Table not found: app.missing",
 <   "error_code": 4007
 < }
-### 063 HTTP search missing q
+### 063 HTTP search without q
 > POST /tables/app.articles/search
 > content-type: application/json
 > {}
-< status: 400
+< status: 200
 < content-type: application/json
 < {
-<   "error": "Missing required field: q",
-<   "error_code": 3000
+<   "count": 6,
+<   "limit": 10,
+<   "offset": 0,
+<   "results": [
+<     {
+<       "filters": {
+<         "category": "misc",
+<         "status": "published"
+<       },
+<       "primary_key": "doc_6"
+<     },
+<     {
+<       "filters": {
+<         "category": "industry",
+<         "status": "draft"
+<       },
+<       "primary_key": "doc_5"
+<     },
+<     {
+<       "filters": {
+<         "category": "industry",
+<         "status": "published"
+<       },
+<       "primary_key": "doc_4"
+<     },
+<     {
+<       "filters": {
+<         "category": "ai",
+<         "status": "draft"
+<       },
+<       "primary_key": "doc_3"
+<     },
+<     {
+<       "filters": {
+<         "category": "ai",
+<         "status": "published"
+<       },
+<       "primary_key": "doc_2"
+<     },
+<     {
+<       "filters": {
+<         "category": "ai",
+<         "status": "published"
+<       },
+<       "primary_key": "doc_1"
+<     }
+<   ]
 < }
 ### 064 HTTP search limit out of range
 > POST /tables/app.articles/search
@@ -1412,3 +1457,54 @@
 ### 124 TCP SEARCH HIGHLIGHT without search text
 > SEARCH app.articles HIGHLIGHT
 < ERROR 3000 HIGHLIGHT requires search text\r
+### 125 HTTP count without q
+> POST /tables/app.articles/count
+> content-type: application/json
+> {}
+< status: 200
+< content-type: application/json
+< {
+<   "count": 6
+< }
+### 126 HTTP search empty q
+> POST /tables/app.articles/search
+> content-type: application/json
+> {"q":""}
+< status: 400
+< content-type: application/json
+< {
+<   "error": "Field 'q' must be non-empty",
+<   "error_code": 3000
+< }
+### 127 HTTP facet empty q
+> POST /tables/app.articles/facet
+> content-type: application/json
+> {"column":"category","q":""}
+< status: 400
+< content-type: application/json
+< {
+<   "error": "Field 'q' must be non-empty",
+<   "error_code": 3000
+< }
+### 128 HTTP search IS NULL filter without q
+> POST /tables/app.articles/search
+> content-type: application/json
+> {"filters":{"category":{"op":"IS NULL"}}}
+< status: 200
+< content-type: application/json
+< {
+<   "count": 0,
+<   "limit": 10,
+<   "offset": 0,
+<   "results": []
+< }
+### 129 HTTP search IS NULL filter with a value
+> POST /tables/app.articles/search
+> content-type: application/json
+> {"filters":{"category":{"op":"IS NULL","value":1}}}
+< status: 400
+< content-type: application/json
+< {
+<   "error": "Filter operator IS NULL does not take a value for column: category",
+<   "error_code": 3006
+< }

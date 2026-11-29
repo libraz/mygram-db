@@ -459,29 +459,15 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> Score
     const std::vector<std::string>& all_search_terms, std::vector<SearchTermInfo>& term_infos,
     const RelevanceSortParams& params);
 
-/// @brief Order and paginate a result set according to the query's sort.
-///
-/// Routes `SORT _score` to ScoreAndSortByRelevance and every other order to
-/// ResultSorter::SortAndPaginate, so both request surfaces resolve a sort the
-/// same way and reject an unavailable one with the same error.
-///
-/// @param query Query carrying the sort, limit and offset
-/// @param results Full result set to order; reordered in place by a column sort
-/// @param all_search_terms All search terms (main + AND); used for scoring
-/// @param term_infos Term information; may be regenerated when scoring
-/// @param params Table and configuration inputs required for scoring
-/// @param primary_key_column Primary key column of the searched table
-/// @return The ordered page, or the rejection describing why it is unavailable
-mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
-    const query::Query& query, std::vector<storage::DocId>& results, const std::vector<std::string>& all_search_terms,
-    std::vector<SearchTermInfo>& term_infos, const RelevanceSortParams& params, const std::string& primary_key_column);
-
 /// @brief Order and paginate a pipeline's matches, bitmap or vector alike.
 ///
 /// A primary-key order sorts only the exceptions among the matches
-/// (ResultSorter::PrimaryKeyOrderPage); when that path cannot answer, and for
-/// every other order, the matches are handed to the overload above. Fills
-/// output.pk_order_exceptions and, for a match set, output.results as needed.
+/// (ResultSorter::PrimaryKeyOrderPage). When that path cannot answer, and for
+/// every other order, `SORT _score` goes to ScoreAndSortByRelevance and any
+/// other sort to ResultSorter::SortAndPaginate, so both request surfaces resolve
+/// a sort the same way and reject an unavailable one with the same error. Fills
+/// output.pk_order_exceptions and, for a match set, output.results as needed;
+/// a column sort reorders output.results in place.
 mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
     const query::Query& query, FullPipelineOutput& output, const RelevanceSortParams& params,
     const std::string& primary_key_column);
