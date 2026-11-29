@@ -303,7 +303,8 @@ std::string ExtractRoutePrimaryKey(const httplib::Request& req) {
  *
  * Supports two formats:
  * - Format 1: {"col": "value"} or {"col": 123} - defaults to EQ operator
- * - Format 2: {"col": {"op": "GT", "value": "10"}} - full operator support
+ * - Format 2: {"col": {"op": "GT", "value": "10"}} - full operator support;
+ *   any object with "op" or "value". IS NULL / IS NOT NULL take no "value".
  *
  * @param filters_json The JSON object containing filter definitions
  * @param query The query to populate with parsed filter conditions
@@ -325,7 +326,7 @@ Expected<void, Error> ParseFiltersFromJson(const json& filters_json, query::Quer
     query::FilterCondition filter;
     filter.column = key;
 
-    if (val.is_object() && val.contains("value")) {
+    if (val.is_object() && (val.contains("op") || val.contains("value"))) {
       // Format 2: full operator support
       std::string op_str = "EQ";
       if (val.contains("op")) {
@@ -340,12 +341,20 @@ Expected<void, Error> ParseFiltersFromJson(const json& filters_json, query::Quer
       }
       filter.op = parsed_op.value();
 
-      auto str_val = JsonFilterValueToString(val["value"]);
-      if (!str_val.has_value()) {
+      if (!query::FilterOpTakesValue(filter.op)) {
+        if (val.contains("value")) {
+          return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter,
+                                          "Filter operator " + std::string(query::FilterOpToString(filter.op)) +
+                                              " does not take a value for column: " + key));
+        }
+      } else if (!val.contains("value")) {
+        return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter, "Missing filter value for column: " + key));
+      } else if (auto str_val = JsonFilterValueToString(val["value"]); !str_val.has_value()) {
         return MakeUnexpected(
             MakeError(ErrorCode::kQueryInvalidFilter, "Invalid filter value type for column: " + key));
+      } else {
+        filter.value = std::move(str_val.value());
       }
-      filter.value = std::move(str_val.value());
     } else {
       // Format 1: backward compatible (defaults to EQ)
       filter.op = query::FilterOp::EQ;

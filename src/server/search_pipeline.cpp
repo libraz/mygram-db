@@ -1556,6 +1556,16 @@ std::vector<storage::DocId> ApplyFilters(const std::vector<storage::DocId>& resu
         const auto& operands = operands_per_filter[i];
         const auto& stored_value = batch_filter_values[i][doc_idx];
 
+        // No stored value (NULL, unconvertible at ingestion, or an unconfigured column).
+        if (!query::FilterOpTakesValue(filter_cond.op)) {
+          const bool is_null = !stored_value || std::holds_alternative<std::monostate>(*stored_value);
+          if (is_null != (filter_cond.op == query::FilterOp::IS_NULL)) {
+            matches_all_filters = false;
+            break;
+          }
+          continue;
+        }
+
         // NULL values: only match for NE operator
         if (!stored_value) {
           if (filter_cond.op != query::FilterOp::NE) {

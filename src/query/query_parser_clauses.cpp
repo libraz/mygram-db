@@ -164,8 +164,28 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseFilterArgu
 
   filter.column = tokens[pos++];
 
+  // IS NULL / IS NOT NULL: unquoted, whitespace-separated words only.
+  if (!IsQuotedToken(pos) && EqualsIgnoreCase(tokens[pos], "IS")) {
+    const size_t is_pos = pos++;
+    const auto is_word = [&](size_t index, std::string_view word) {
+      return index < tokens.size() && !IsQuotedToken(index) && EqualsIgnoreCase(tokens[index], word);
+    };
+    if (is_word(pos, "NULL")) {
+      filter.op = FilterOp::IS_NULL;
+      pos += 1;
+      return {};
+    }
+    if (is_word(pos, "NOT") && is_word(pos + 1, "NULL")) {
+      filter.op = FilterOp::IS_NOT_NULL;
+      pos += 2;
+      return {};
+    }
+    return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter, "Invalid filter operator: " + tokens[is_pos]));
+  }
+
   auto filter_op = ParseFilterOp(tokens[pos++]);
-  if (!filter_op.has_value()) {
+  // A single quoted "IS NULL" token is not the whitespace-separated form.
+  if (!filter_op.has_value() || !FilterOpTakesValue(*filter_op)) {
     return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter, "Invalid filter operator: " + tokens[pos - 1]));
   }
   filter.op = filter_op.value();
@@ -475,6 +495,13 @@ std::optional<FilterOp> QueryParser::ParseFilterOp(std::string_view op_str) {
   // UTF-8 ≤ (U+2264): \xe2\x89\xa4
   if (op_str == "<=" || op_str == "\xe2\x89\xa4" || EqualsIgnoreCase(op_str, "LTE")) {
     return FilterOp::LTE;
+  }
+  // Exactly one ASCII space between the words, none around them.
+  if (EqualsIgnoreCase(op_str, "IS NULL")) {
+    return FilterOp::IS_NULL;
+  }
+  if (EqualsIgnoreCase(op_str, "IS NOT NULL")) {
+    return FilterOp::IS_NOT_NULL;
   }
 
   return std::nullopt;

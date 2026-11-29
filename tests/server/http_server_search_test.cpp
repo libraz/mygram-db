@@ -2198,5 +2198,102 @@ TEST_F(HttpServerTest, SearchJsonLimitOverridesAttemptedSmuggle) {
   EXPECT_EQ(smuggle_body["offset"], 0);
 }
 
+namespace {
+
+httplib::Result PostFilteredSearch(uint16_t port, const json& filters) {
+  httplib::Client client("127.0.0.1", port);
+  // Matches all three fixture documents.
+  const json request_body = {
+      {"q", "machine OR breaking OR old"}, {"mode", "boolean"}, {"limit", 10}, {"filters", filters}};
+  return client.Post("/tables/test/search", request_body.dump(), "application/json");
+}
+
+std::set<std::string> PrimaryKeys(const httplib::Result& res) {
+  const json body = json::parse(res->body);
+  std::set<std::string> keys;
+  for (const auto& row : body["results"]) {
+    keys.insert(row["primary_key"].get<std::string>());
+  }
+  return keys;
+}
+
+void ExpectFilterError(const httplib::Result& res, const std::string& message) {
+  ASSERT_TRUE(res);
+  EXPECT_EQ(res->status, 400);
+  const auto body = json::parse(res->body);
+  EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kQueryInvalidFilter));
+  EXPECT_NE(body["error"].get<std::string>().find(message), std::string::npos) << body.dump();
+}
+
+}  // namespace
+
+TEST_F(HttpServerTest, NullFilterIsNullMatchesRowsWithoutValue) {
+  ASSERT_TRUE(http_server_->Start());
+  for (const char* op : {"IS NULL", "is null"}) {
+    SCOPED_TRACE(op);
+    auto res = PostFilteredSearch(port_, {{"category", {{"op", op}}}});
+    ASSERT_TRUE(res);
+    ASSERT_EQ(res->status, 200) << res->body;
+    EXPECT_EQ(PrimaryKeys(res), (std::set<std::string>{"article_3"}));
+  }
+}
+
+TEST_F(HttpServerTest, NullFilterIsNotNullMatchesRowsWithValue) {
+  ASSERT_TRUE(http_server_->Start());
+  auto res = PostFilteredSearch(port_, {{"category", {{"op", "Is Not Null"}}}});
+  ASSERT_TRUE(res);
+  ASSERT_EQ(res->status, 200) << res->body;
+  EXPECT_EQ(PrimaryKeys(res), (std::set<std::string>{"article_1", "article_2"}));
+}
+
+TEST_F(HttpServerTest, NullFilterOnUnconfiguredColumn) {
+  ASSERT_TRUE(http_server_->Start());
+  auto all = PostFilteredSearch(port_, {{"no_such_column", {{"op", "IS NULL"}}}});
+  ASSERT_TRUE(all);
+  ASSERT_EQ(all->status, 200) << all->body;
+  EXPECT_EQ(PrimaryKeys(all), (std::set<std::string>{"article_1", "article_2", "article_3"}));
+
+  auto none = PostFilteredSearch(port_, {{"no_such_column", {{"op", "IS NOT NULL"}}}});
+  ASSERT_TRUE(none);
+  ASSERT_EQ(none->status, 200) << none->body;
+  EXPECT_TRUE(PrimaryKeys(none).empty());
+}
+
+TEST_F(HttpServerTest, NullFilterRejectsAValue) {
+  ASSERT_TRUE(http_server_->Start());
+  ExpectFilterError(PostFilteredSearch(port_, {{"category", {{"op", "IS NULL"}, {"value", 1}}}}),
+                    "Filter operator IS NULL does not take a value for column: category");
+  ExpectFilterError(PostFilteredSearch(port_, {{"category", {{"op", "IS NULL"}, {"value", nullptr}}}}),
+                    "Filter operator IS NULL does not take a value for column: category");
+  ExpectFilterError(PostFilteredSearch(port_, {{"category", {{"op", "is not null"}, {"value", "x"}}}}),
+                    "Filter operator IS NOT NULL does not take a value for column: category");
+}
+
+TEST_F(HttpServerTest, NullFilterMissingValueForOtherOperators) {
+  ASSERT_TRUE(http_server_->Start());
+  ExpectFilterError(PostFilteredSearch(port_, {{"score", {{"op", "GT"}}}}), "Missing filter value for column: score");
+  ExpectFilterError(PostFilteredSearch(port_, {{"score", {{"op", ">="}}}}), "Missing filter value for column: score");
+}
+
+TEST_F(HttpServerTest, NullFilterOperatorSpellingIsExact) {
+  ASSERT_TRUE(http_server_->Start());
+  for (const char* op : {"IS  NULL", " IS NULL", "IS NULL ", "ISNULL", "IS"}) {
+    SCOPED_TRACE(op);
+    ExpectFilterError(PostFilteredSearch(port_, {{"category", {{"op", op}}}}),
+                      std::string("Invalid filter operator: ") + op);
+  }
+}
+
+TEST_F(HttpServerTest, NullFilterLeavesOtherFormsUnchanged) {
+  ASSERT_TRUE(http_server_->Start());
+  ExpectFilterError(PostFilteredSearch(port_, {{"category", nullptr}}),
+                    "Invalid filter value type for column: category");
+
+  auto value_only = PostFilteredSearch(port_, {{"category", {{"value", "tech"}}}});
+  ASSERT_TRUE(value_only);
+  ASSERT_EQ(value_only->status, 200);
+  EXPECT_EQ(PrimaryKeys(value_only), (std::set<std::string>{"article_1"})) << value_only->body;
+}
+
 }  // namespace server
 }  // namespace mygramdb

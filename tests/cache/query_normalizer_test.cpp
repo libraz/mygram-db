@@ -182,6 +182,23 @@ TEST(QueryNormalizerTest, FilterOrdering) {
   EXPECT_EQ(normalized1, normalized2);
 }
 
+TEST(QueryNormalizerTest, NullFilterOperatorsGetDistinctKeys) {
+  const auto normalize_with = [](query::FilterOp op) {
+    query::Query query;
+    query.type = query::QueryType::SEARCH;
+    query.table = "posts";
+    query.search_text = "test";
+    query.filters = {{"deleted_at", op, ""}};
+    return QueryNormalizer::Normalize(query);
+  };
+  const std::string is_null = normalize_with(query::FilterOp::IS_NULL);
+  const std::string is_not_null = normalize_with(query::FilterOp::IS_NOT_NULL);
+  EXPECT_NE(is_null, is_not_null);
+  EXPECT_NE(is_null, normalize_with(query::FilterOp::EQ));
+  EXPECT_NE(is_not_null, normalize_with(query::FilterOp::NE));
+  EXPECT_EQ(is_null, normalize_with(query::FilterOp::IS_NULL));
+}
+
 /**
  * @brief Test LIMIT is excluded from cache key
  *

@@ -91,13 +91,20 @@ enum class QueryType : uint8_t {
  * @brief Filter operator
  */
 enum class FilterOp : uint8_t {
-  EQ,   // Equal
-  NE,   // Not equal
-  GT,   // Greater than
-  GTE,  // Greater than or equal
-  LT,   // Less than
-  LTE   // Less than or equal
+  EQ,           // Equal
+  NE,           // Not equal
+  GT,           // Greater than
+  GTE,          // Greater than or equal
+  LT,           // Less than
+  LTE,          // Less than or equal
+  IS_NULL,      // No stored value
+  IS_NOT_NULL,  // Has a stored value
 };
+
+/// IS NULL / IS NOT NULL take no operand; every other operator takes one.
+inline constexpr bool FilterOpTakesValue(FilterOp op) noexcept {
+  return op != FilterOp::IS_NULL && op != FilterOp::IS_NOT_NULL;
+}
 
 inline constexpr std::string_view FilterOpToString(FilterOp op) noexcept {
   switch (op) {
@@ -113,6 +120,10 @@ inline constexpr std::string_view FilterOpToString(FilterOp op) noexcept {
       return "<";
     case FilterOp::LTE:
       return "<=";
+    case FilterOp::IS_NULL:
+      return "IS NULL";
+    case FilterOp::IS_NOT_NULL:
+      return "IS NOT NULL";
   }
   return "";
 }
@@ -123,7 +134,7 @@ inline constexpr std::string_view FilterOpToString(FilterOp op) noexcept {
 struct FilterCondition {
   std::string column;
   FilterOp op = FilterOp::EQ;
-  std::string value;
+  std::string value;  ///< Empty for IS NULL / IS NOT NULL
 };
 
 /**
