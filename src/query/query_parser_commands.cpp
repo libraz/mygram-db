@@ -222,6 +222,15 @@ static mygram::utils::Expected<size_t, mygram::utils::Error> ParseSearchTextToke
   return pos;
 }
 
+mygram::utils::Expected<void, mygram::utils::Error> QueryParser::RequireTableName(
+    const std::vector<std::string>& tokens, std::string_view command) {
+  if (tokens.size() < 2) {  // 2: command + table
+    SetError(std::string(command) + " requires a table name");
+    return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
+  }
+  return {};
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ValidateTextlessClauses(const Query& query) {
   if (!query.search_text.empty() || !query.and_terms.empty()) {
     return {};
@@ -243,9 +252,8 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseSearch(co
   query.type = QueryType::SEARCH;
 
   // SEARCH <table> [<text>] [AND ...] [NOT ...] [FILTER ...] [SORT ...] [LIMIT n] [OFFSET n]
-  if (tokens.size() < 2) {  // 2: SEARCH + table
-    SetError("SEARCH requires a table name");
-    return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
+  if (auto result = RequireTableName(tokens, "SEARCH"); !result) {
+    return MakeUnexpected(result.error());
   }
 
   query.table = tokens[1];
@@ -368,9 +376,8 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseCount(con
   query.type = QueryType::COUNT;
 
   // COUNT <table> [<text>] [AND ...] [NOT ...] [FILTER ...]
-  if (tokens.size() < 2) {  // 2: COUNT + table
-    SetError("COUNT requires a table name");
-    return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
+  if (auto result = RequireTableName(tokens, "COUNT"); !result) {
+    return MakeUnexpected(result.error());
   }
 
   query.table = tokens[1];

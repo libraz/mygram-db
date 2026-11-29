@@ -506,6 +506,12 @@ class QueryParser {
                                                                                 size_t& pos);
 
   /**
+   * @brief Require the table name that follows a SEARCH or COUNT keyword
+   */
+  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> RequireTableName(
+      const std::vector<std::string>& tokens, std::string_view command);
+
+  /**
    * @brief Tokenize query string
    */
   std::vector<std::string> Tokenize(std::string_view str);
