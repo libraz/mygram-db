@@ -43,33 +43,6 @@ bool CompareValues(const T& lhs, const T& rhs, std::string_view op) {
 }
 
 /**
- * @brief Compare two double values with epsilon-based equality
- *
- * Uses a fixed epsilon for EQ/NE comparisons. Other operators use direct comparison.
- *
- * @param lhs Left-hand side value
- * @param rhs Right-hand side value
- * @param op Operator string
- * @param epsilon Tolerance for equality comparison (default: 1e-9)
- * @return true if the comparison holds, false otherwise
- */
-inline bool CompareDoubleValues(double lhs, double rhs, std::string_view op, double epsilon = 1e-9) {
-  if (op == "=")
-    return std::abs(lhs - rhs) < epsilon;
-  if (op == "!=")
-    return std::abs(lhs - rhs) >= epsilon;
-  if (op == "<")
-    return lhs < rhs;
-  if (op == ">")
-    return lhs > rhs;
-  if (op == "<=")
-    return lhs <= rhs;
-  if (op == ">=")
-    return lhs >= rhs;
-  return false;
-}
-
-/**
  * @brief Compare two double values with relative-epsilon equality
  *
  * Uses machine epsilon scaled by the larger magnitude for EQ/NE comparisons.

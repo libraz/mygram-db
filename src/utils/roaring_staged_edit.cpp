@@ -131,20 +131,6 @@ RoaringStagedEdit::RoaringStagedEdit(RoaringStagedEdit&& other) noexcept
       staged_typecode_(other.staged_typecode_),
       created_bitmap_(std::move(other.created_bitmap_)) {}
 
-RoaringStagedEdit& RoaringStagedEdit::operator=(RoaringStagedEdit&& other) noexcept {
-  if (this != &other) {
-    Reset();
-    bitmap_ = other.bitmap_;
-    value_ = other.value_;
-    container_index_ = other.container_index_;
-    action_ = std::exchange(other.action_, Action::kNone);
-    staged_container_ = std::exchange(other.staged_container_, nullptr);
-    staged_typecode_ = other.staged_typecode_;
-    created_bitmap_ = std::move(other.created_bitmap_);
-  }
-  return *this;
-}
-
 void RoaringStagedEdit::Reset() noexcept {
   if (staged_container_ != nullptr) {
     roaring::internal::container_free(staged_container_, staged_typecode_);

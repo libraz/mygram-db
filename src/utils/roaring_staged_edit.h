@@ -38,7 +38,7 @@ class RoaringStagedEdit {
   RoaringStagedEdit(const RoaringStagedEdit&) = delete;
   RoaringStagedEdit& operator=(const RoaringStagedEdit&) = delete;
   RoaringStagedEdit(RoaringStagedEdit&& other) noexcept;
-  RoaringStagedEdit& operator=(RoaringStagedEdit&& other) noexcept;
+  RoaringStagedEdit& operator=(RoaringStagedEdit&&) = delete;
 
   /**
    * @brief Stage adding @p value to @p bitmap

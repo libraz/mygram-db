@@ -16,6 +16,7 @@
 
 #include <roaring/roaring.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -71,6 +72,18 @@ inline RoaringBitmapPtr MakeRoaringFromVector(const std::vector<uint32_t>& doc_i
     roaring_bitmap_add_many(bm.get(), doc_ids.size(), doc_ids.data());
   }
   return bm;
+}
+
+/**
+ * @brief Copy the members of a Roaring bitmap into a vector, ascending.
+ *
+ * @param bitmap Bitmap to read.
+ * @return Every member of @p bitmap in ascending order.
+ */
+inline std::vector<uint32_t> RoaringToVector(const roaring_bitmap_t& bitmap) {
+  std::vector<uint32_t> doc_ids(static_cast<size_t>(roaring_bitmap_get_cardinality(&bitmap)));
+  roaring_bitmap_to_uint32_array(&bitmap, doc_ids.data());
+  return doc_ids;
 }
 
 }  // namespace mygramdb::utils
