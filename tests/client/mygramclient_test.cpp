@@ -4872,6 +4872,36 @@ TEST_F(MygramClientTest, EmptyQueryRejectedBeforeSendInLiteralAndBooleanModes) {
   EXPECT_EQ(recorder.Commands(), (std::vector<std::string>{"FACET t status", "COUNT t hello"}));
 }
 
+TEST_F(MygramClientTest, UnicodeWhitespaceOnlyQueryRejectedBeforeSend) {
+  WireRecorder recorder({std::string(kCountSeven)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  const auto expect_rejected = [](const auto& result) {
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kClientInvalidArgument);
+  };
+  SearchOptions boolean;
+  boolean.query_mode = QueryMode::kBoolean;
+  CountOptions count_boolean;
+  count_boolean.query_mode = QueryMode::kBoolean;
+  // U+3000, U+00A0, U+0085, U+2028, U+202F, U+1680, alone and mixed with ASCII.
+  for (const std::string blank : {"\xE3\x80\x80", "\xC2\xA0", "\xC2\x85", "\xE2\x80\xA8", "\xE2\x80\xAF",
+                                  "\xE1\x9A\x80", "\xE3\x80\x80 \xC2\xA0\t\xE3\x80\x80"}) {
+    SCOPED_TRACE(blank);
+    expect_rejected(client.Search("t", blank));
+    expect_rejected(client.Search("t", blank, boolean));
+    expect_rejected(client.SearchWithHighlights("t", blank));
+    expect_rejected(client.Count("t", blank));
+    expect_rejected(client.Count("t", blank, count_boolean));
+  }
+
+  EXPECT_TRUE(client.Count("t", "hello"));
+  client.Disconnect();
+  EXPECT_EQ(recorder.Commands(), (std::vector<std::string>{"COUNT t hello"}));
+}
+
 TEST_F(MygramClientCApiTest, CountWithOptionsSendsMatchAllAndIsNullWithoutTokens) {
   WireRecorder recorder({std::string(kCountSeven), std::string(kCountSeven), std::string(kCountSeven),
                          std::string(kCountSeven), std::string(kEmptyResults)});

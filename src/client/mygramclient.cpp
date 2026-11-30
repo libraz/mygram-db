@@ -22,7 +22,6 @@
 #define SO_NOSIGPIPE 0x1022
 #endif
 
-#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstring>
@@ -525,12 +524,19 @@ std::optional<std::string> ValidateSearchInputs(const std::string& table, const 
   return std::nullopt;
 }
 
-/// Whether @p text is empty or holds only ASCII whitespace.
+/// Whether @p text is empty or holds only the whitespace the server tokenizer splits on.
 bool IsBlank(std::string_view text) {
-  return std::all_of(text.begin(), text.end(), [](char character) {
-    return character == ' ' || character == '\t' || character == '\n' || character == '\r' || character == '\f' ||
-           character == '\v';
-  });
+  size_t pos = 0;
+  while (pos < text.size()) {
+    if (!detail::IsUnicodeWhitespace(text, pos)) {
+      return false;
+    }
+    // IsUnicodeWhitespace matches ASCII (1 byte), U+0085/U+00A0 (2 bytes) or a 3-byte code point.
+    const auto lead = static_cast<unsigned char>(text[pos]);
+    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
+    pos += lead < 0x80 ? 1 : (lead == 0xC2 ? 2 : 3);
+  }
+  return true;
 }
 
 /**
