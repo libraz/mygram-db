@@ -30,8 +30,11 @@ BENCH_MYGRAMDB_IMAGE_DEFAULT := ghcr.io/libraz/mygram-db:latest
 BENCH_MYGRAMDB_IMAGE ?= $(BENCH_MYGRAMDB_IMAGE_DEFAULT)
 BENCH_MYSQL_PORT ?= 3306
 BENCH_MYGRAMDB_PORT ?= 11016
+# The stack is its own compose project. Without -p, .env's COMPOSE_PROJECT_NAME puts it in
+# the dev stack's project, where the shared service name `mysql` replaces the dev container;
+# COMPOSE_PROJECT_NAME also outranks a top-level name:, so only -p holds.
 BENCH_COMPOSE = BENCH_MYGRAMDB_IMAGE=$(BENCH_MYGRAMDB_IMAGE) BENCH_MYSQL_PORT=$(BENCH_MYSQL_PORT) \
-	BENCH_MYGRAMDB_PORT=$(BENCH_MYGRAMDB_PORT) docker compose -f docker-compose.bench.yml
+	BENCH_MYGRAMDB_PORT=$(BENCH_MYGRAMDB_PORT) docker compose -p mygramdb-bench -f docker-compose.bench.yml
 
 # Local libmybinlog checkout to build against instead of the pinned fetch
 MYBINLOG_SOURCE_DIR ?=

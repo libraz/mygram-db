@@ -7,6 +7,9 @@
 #   make bench-down    # Stop and remove volumes
 #   make bench-logs    # Monitor seed loading progress
 #
+# The make targets pass -p mygramdb-bench; a direct `docker compose -f` call must
+# pass it too, or .env's COMPOSE_PROJECT_NAME puts this stack in the dev project.
+#
 # BENCH_MYGRAMDB_IMAGE, BENCH_MYSQL_PORT and BENCH_MYGRAMDB_PORT select the
 # MygramDB image and the loopback host ports (defaults: ghcr latest, 3306, 11016).
 
