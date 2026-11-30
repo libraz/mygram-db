@@ -25,6 +25,14 @@ NPROC ?= $(shell command -v nproc >/dev/null 2>&1 && nproc || sysctl -n hw.ncpu 
 # MySQL password for benchmark (can be overridden: make MYSQL_PASSWORD=secret bench-run)
 MYSQL_PASSWORD ?= mygramdb
 
+# Benchmark stack image and host ports (override to run beside other stacks)
+BENCH_MYGRAMDB_IMAGE_DEFAULT := ghcr.io/libraz/mygram-db:latest
+BENCH_MYGRAMDB_IMAGE ?= $(BENCH_MYGRAMDB_IMAGE_DEFAULT)
+BENCH_MYSQL_PORT ?= 3306
+BENCH_MYGRAMDB_PORT ?= 11016
+BENCH_COMPOSE = BENCH_MYGRAMDB_IMAGE=$(BENCH_MYGRAMDB_IMAGE) BENCH_MYSQL_PORT=$(BENCH_MYSQL_PORT) \
+	BENCH_MYGRAMDB_PORT=$(BENCH_MYGRAMDB_PORT) docker compose -f docker-compose.bench.yml
+
 # Local libmybinlog checkout to build against instead of the pinned fetch
 MYBINLOG_SOURCE_DIR ?=
 export MYBINLOG_SOURCE_DIR
@@ -89,8 +97,10 @@ help:
 	@echo ""
 	@echo "Benchmark targets (1.1M Wikipedia dataset):"
 	@echo "  make bench-up     - Start benchmark environment (downloads 203MB seed)"
+	@echo "  make bench-run    - Run MygramDB vs MySQL FULLTEXT against the stack"
 	@echo "  make bench-down   - Stop benchmark environment and remove volumes"
 	@echo "  make bench-logs   - View MySQL logs (monitor seed loading progress)"
+	@echo "  Overrides: BENCH_MYGRAMDB_IMAGE (a local tag skips its pull), BENCH_MYSQL_PORT, BENCH_MYGRAMDB_PORT"
 	@echo ""
 	@echo "Linux CI testing (Docker-based):"
 	@echo "  make docker-dev-build       - Build Linux development image"
@@ -427,11 +437,12 @@ docker-test:
 bench-up:
 	@docker compose version >/dev/null 2>&1 || { echo "Error: 'docker compose' is required. Install Docker Desktop: https://docs.docker.com/get-docker/"; exit 1; }
 	@echo "Pulling the latest benchmark images..."
-	docker compose -f docker-compose.bench.yml pull
+	@# An overridden image may exist only locally, so only the default one is pulled.
+	$(BENCH_COMPOSE) pull $(if $(filter $(BENCH_MYGRAMDB_IMAGE_DEFAULT),$(BENCH_MYGRAMDB_IMAGE)),,mysql)
 	@echo "Starting benchmark environment (1.1M Wikipedia dataset)..."
 	@echo "First run downloads a 225MB seed file. This may take a few minutes."
 	@echo ""
-	docker compose -f docker-compose.bench.yml up -d
+	$(BENCH_COMPOSE) up -d
 	@echo ""
 	@echo "MySQL is loading seed data in the background."
 	@echo "Run 'make bench-logs' to monitor progress."
@@ -440,17 +451,17 @@ bench-run:
 	@command -v rye >/dev/null 2>&1 || { echo "Error: 'rye' is required. Install via: curl -sSf https://rye.astral.sh/get | bash"; exit 1; }
 	@echo "Running benchmark (MygramDB vs MySQL FULLTEXT)..."
 	@cd support/seed && rye sync --no-lock -q && rye run python benchmark.py \
-		--mysql-host 127.0.0.1 --mysql-port 3306 \
+		--mysql-host 127.0.0.1 --mysql-port $(BENCH_MYSQL_PORT) \
 		--mysql-user root --mysql-password $(MYSQL_PASSWORD) --mysql-db mydb \
-		--mygramdb-host 127.0.0.1 --mygramdb-port 11016
+		--mygramdb-host 127.0.0.1 --mygramdb-port $(BENCH_MYGRAMDB_PORT)
 
 bench-down:
 	@echo "Stopping benchmark environment..."
-	docker compose -f docker-compose.bench.yml down -v
+	$(BENCH_COMPOSE) down -v
 	@echo "Benchmark environment stopped and volumes removed."
 
 bench-logs:
-	docker compose -f docker-compose.bench.yml logs -f mysql
+	$(BENCH_COMPOSE) logs -f mysql
 
 # ============================================================================
 # Linux CI Testing (Docker-based)
