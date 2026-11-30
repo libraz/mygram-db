@@ -235,7 +235,7 @@ Version differences: V2 adds the normalized text field per document (`src/storag
 
 The document-store writer validates every serialized value against the reader's bounds before it emits the payload: GTID 1 KiB, primary key 1 MiB, at most 1 billion documents, at most 1,000 filters per document, filter name 1 KiB, filter string value 64 KiB, and normalized and original text 16 MiB each (`src/storage/dump_format_limits.h`, `src/storage/document_store_persistence.cpp`). The 1 KiB document-store GTID cap is separate from the 64 KiB container-header GTID cap.
 
-The filter index is **not** serialized. It is rebuilt from the decoded per-document filter values after the document loop (`src/storage/document_store_persistence.cpp`); `src/storage/filter_index.cpp` contains no persistence entry points.
+The filter index is **not** serialized. It is rebuilt from the decoded per-document filter values after the document loop (`src/storage/document_store_persistence.cpp`); none of `src/storage/filter_index.cpp`, `src/storage/filter_index_range.cpp`, `src/storage/filter_index_value_key.cpp` contains a persistence entry point.
 
 Post-decode invariants that reject a structurally valid but semantically impossible payload: when `next_doc_id` is nonzero, it must exceed every loaded document ID; zero is the exhausted-counter sentinel and is valid for both empty and nonempty stores (`src/storage/document_store_persistence.cpp`). DocID 0 is reserved and never assigned, so a document carrying it is rejected with `kStorageCorrupted`. The doc-id and primary-key maps must be bijective and their size must equal `doc_count`; a duplicate filter name within one document is rejected; an unrecognized `type_idx` is rejected.
 
