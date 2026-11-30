@@ -371,14 +371,11 @@ def _mysql_settings(host: str, port: int, user: str, password: str, db: str) -> 
     return settings
 
 
-def _mysql_buffer_pool_state(host: str, port: int, user: str, password: str, db: str) -> dict[str, Any]:
-    """Measure how much of the baseline's work was served from RAM.
+_BUFFER_POOL_COUNTERS = ("Innodb_buffer_pool_read_requests", "Innodb_buffer_pool_reads")
 
-    Sizing the pool is only a claim of fairness; the hit ratio is the evidence
-    for it. A run where MySQL still fell back to disk is a run where the
-    comparison was against I/O rather than against the index structure.
-    """
-    state: dict[str, Any] = {}
+
+def _mysql_buffer_pool_sample(host: str, port: int, user: str, password: str, db: str) -> dict[str, Any]:
+    """Read the raw InnoDB buffer pool status, or {"error": ...} when MySQL cannot be queried."""
     try:
         conn = _mysql_connect(host, port, user, password, db)
         cursor = conn.cursor()
@@ -390,13 +387,33 @@ def _mysql_buffer_pool_state(host: str, port: int, user: str, password: str, db:
         raw = {name: int(value) for name, value in cursor.fetchall()}
         cursor.close()
         conn.close()
-        requests = raw.get("Innodb_buffer_pool_read_requests", 0)
-        disk = raw.get("Innodb_buffer_pool_reads", 0)
-        state = dict(raw)
-        if requests:
-            state["hit_ratio_pct"] = round(100.0 * (requests - disk) / requests, 4)
+        return raw
     except Exception as e:
-        state["error"] = str(e)
+        return {"error": str(e)}
+
+
+def buffer_pool_run_state(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:
+    """Measure how much of the baseline's work during the run was served from RAM.
+
+    Sizing the pool is only a claim of fairness; the hit ratio is the evidence
+    for it. A run where MySQL still fell back to disk is a run where the
+    comparison was against I/O rather than against the index structure.
+
+    The two cumulative counters become deltas between the samples and the ratio
+    is computed from them; the page gauges keep their after-run values.
+    """
+    for sample in (before, after):
+        if "error" in sample:
+            return {"error": sample["error"]}
+    state = dict(after)
+    for name in _BUFFER_POOL_COUNTERS:
+        delta = after.get(name, 0) - before.get(name, 0)
+        if delta < 0:
+            return {"error": f"{name} went backwards; MySQL restarted during the run"}
+        state[name] = delta
+    requests, disk = (state[name] for name in _BUFFER_POOL_COUNTERS)
+    if requests:
+        state["hit_ratio_pct"] = round(100.0 * (requests - disk) / requests, 4)
     return state
 
 
@@ -614,6 +631,12 @@ def main():
             f"  Baseline    : MySQL buffer pool {pool_bytes / 1024**3:.1f}GB "
             f"vs {float(data_mb) + float(index_mb):,.0f}MB of table + index"
         )
+
+    # Every warmup and measured query below is part of the run the buffer pool
+    # figures describe; the data load and the setup queries above are not.
+    pool_before = _mysql_buffer_pool_sample(
+        args.mysql_host, args.mysql_port, args.mysql_user, args.mysql_password, args.mysql_db,
+    )
 
     # ── 1. Search Performance ─────────────────────────────────
     print(section_header("1. SEARCH LATENCY  (SORT id LIMIT 100)"))
@@ -881,12 +904,13 @@ def main():
     print("╚══════════════════════════════════════════════════════════════════════╝")
     print()
 
-    # Sampled after the workload so the ratio describes this run, not the idle
-    # server that preceded it.
-    pool_state = _mysql_buffer_pool_state(
-        args.mysql_host, args.mysql_port, args.mysql_user, args.mysql_password, args.mysql_db,
+    pool_state = buffer_pool_run_state(
+        pool_before,
+        _mysql_buffer_pool_sample(
+            args.mysql_host, args.mysql_port, args.mysql_user, args.mysql_password, args.mysql_db,
+        ),
     )
-    results["environment"]["mysql_buffer_pool_after_run"] = pool_state
+    results["environment"]["mysql_buffer_pool_run"] = pool_state
     if "hit_ratio_pct" in pool_state:
         print(
             f"  MySQL served {pool_state['hit_ratio_pct']:.3f}% of page requests from its buffer pool "
