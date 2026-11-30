@@ -135,7 +135,7 @@ if [ -z "$CLANG_TIDY" ]; then
   echo "Installation instructions:" >&2
   echo "" >&2
   echo "  macOS (Homebrew):" >&2
-  echo "    brew install llvm" >&2
+  echo "    brew install llvm@18" >&2
   echo "" >&2
   echo "  Ubuntu/Debian:" >&2
   echo "    sudo apt-get install clang-tidy" >&2
