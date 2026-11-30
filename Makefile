@@ -32,6 +32,9 @@ BENCH_MYSQL_PORT ?= 3306
 BENCH_MYGRAMDB_PORT ?= 11016
 # memory.verify_text for the MygramDB container; empty keeps the entrypoint default
 BENCH_VERIFY_TEXT ?=
+# bench-run options; empty keeps benchmark.py's defaults (levels 1,2,4,8,16, no JSON file)
+BENCH_CONCURRENCY_LEVELS ?=
+BENCH_JSON_OUTPUT ?=
 # The stack is its own compose project. Without -p, .env's COMPOSE_PROJECT_NAME puts it in
 # the dev stack's project, where the shared service name `mysql` replaces the dev container;
 # COMPOSE_PROJECT_NAME also outranks a top-level name:, so only -p holds.
@@ -106,7 +109,7 @@ help:
 	@echo "  make bench-down   - Stop benchmark environment and remove volumes"
 	@echo "  make bench-logs   - View MySQL logs (monitor seed loading progress)"
 	@echo "  Overrides: BENCH_MYGRAMDB_IMAGE (a local tag skips its pull), BENCH_MYSQL_PORT, BENCH_MYGRAMDB_PORT,"
-	@echo "             BENCH_VERIFY_TEXT (off|ascii|all)"
+	@echo "             BENCH_VERIFY_TEXT (off|ascii|all), BENCH_CONCURRENCY_LEVELS, BENCH_JSON_OUTPUT"
 	@echo ""
 	@echo "Linux CI testing (Docker-based):"
 	@echo "  make docker-dev-build       - Build Linux development image"
@@ -453,13 +456,17 @@ bench-up:
 	@echo "MySQL is loading seed data in the background."
 	@echo "Run 'make bench-logs' to monitor progress."
 
+# The password reaches benchmark.py through the environment, never argv.
+bench-run: export MYSQL_PWD = $(MYSQL_PASSWORD)
 bench-run:
 	@command -v rye >/dev/null 2>&1 || { echo "Error: 'rye' is required. Install via: curl -sSf https://rye.astral.sh/get | bash"; exit 1; }
 	@echo "Running benchmark (MygramDB vs MySQL FULLTEXT)..."
 	@cd support/seed && rye sync --no-lock -q && rye run python benchmark.py \
 		--mysql-host 127.0.0.1 --mysql-port $(BENCH_MYSQL_PORT) \
-		--mysql-user root --mysql-password $(MYSQL_PASSWORD) --mysql-db mydb \
-		--mygramdb-host 127.0.0.1 --mygramdb-port $(BENCH_MYGRAMDB_PORT)
+		--mysql-user root --mysql-db mydb \
+		--mygramdb-host 127.0.0.1 --mygramdb-port $(BENCH_MYGRAMDB_PORT) \
+		$(if $(BENCH_CONCURRENCY_LEVELS),--concurrency-levels $(BENCH_CONCURRENCY_LEVELS)) \
+		$(if $(BENCH_JSON_OUTPUT),--json-output $(abspath $(BENCH_JSON_OUTPUT)))
 
 bench-down:
 	@echo "Stopping benchmark environment..."

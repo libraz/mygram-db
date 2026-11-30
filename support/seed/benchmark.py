@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
 import platform
 import socket
 import statistics
@@ -522,7 +523,8 @@ def main():
     parser.add_argument("--mysql-host", default="127.0.0.1")
     parser.add_argument("--mysql-port", type=int, default=3306)
     parser.add_argument("--mysql-user", default="root")
-    parser.add_argument("--mysql-password", default="mygramdb")
+    # MYSQL_PWD keeps the password out of the process table; the flag still overrides it.
+    parser.add_argument("--mysql-password", default=os.environ.get("MYSQL_PWD", "mygramdb"))
     parser.add_argument("--mysql-db", default="mydb")
     parser.add_argument("--mygramdb-host", default="127.0.0.1")
     parser.add_argument("--mygramdb-port", type=int, default=11016)
