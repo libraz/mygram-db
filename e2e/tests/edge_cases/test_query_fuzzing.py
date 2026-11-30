@@ -222,13 +222,23 @@ class TestQueryFuzzing:
             message_contains="table not found",
         )
 
-    @pytest.mark.parametrize("keyword", ["AND", "FILTER", "LIMIT", "SORT"])
-    def test_clause_keyword_alone_is_not_search_text(self, mygramdb, seed_data, keyword):
-        """A bare clause keyword leaves no search text, so SEARCH is refused."""
+    @pytest.mark.parametrize(
+        ("keyword", "code", "message"),
+        [
+            ("AND", 3000, "AND requires a term"),
+            ("FILTER", 3006, "FILTER requires column, operator, and value"),
+            ("LIMIT", 3008, "LIMIT requires a number or offset,count"),
+            ("SORT", 3007, "SORT requires a column name or ASC/DESC"),
+        ],
+    )
+    def test_clause_keyword_alone_is_not_search_text(
+        self, mygramdb, seed_data, keyword, code, message
+    ):
+        """A bare clause keyword opens that clause, which then refuses its missing argument."""
         assert_error(
             self._exchange(mygramdb, f"SEARCH testdb.articles {keyword}"),
-            code_in=QUERY_ERRORS,
-            message_contains="requires search text",
+            code=code,
+            message_contains=message,
         )
 
     @pytest.mark.parametrize("keyword", ["OR", "NOT"])
