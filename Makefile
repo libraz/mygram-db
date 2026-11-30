@@ -30,11 +30,13 @@ BENCH_MYGRAMDB_IMAGE_DEFAULT := ghcr.io/libraz/mygram-db:latest
 BENCH_MYGRAMDB_IMAGE ?= $(BENCH_MYGRAMDB_IMAGE_DEFAULT)
 BENCH_MYSQL_PORT ?= 3306
 BENCH_MYGRAMDB_PORT ?= 11016
+# memory.verify_text for the MygramDB container; empty keeps the entrypoint default
+BENCH_VERIFY_TEXT ?=
 # The stack is its own compose project. Without -p, .env's COMPOSE_PROJECT_NAME puts it in
 # the dev stack's project, where the shared service name `mysql` replaces the dev container;
 # COMPOSE_PROJECT_NAME also outranks a top-level name:, so only -p holds.
 BENCH_COMPOSE = BENCH_MYGRAMDB_IMAGE=$(BENCH_MYGRAMDB_IMAGE) BENCH_MYSQL_PORT=$(BENCH_MYSQL_PORT) \
-	BENCH_MYGRAMDB_PORT=$(BENCH_MYGRAMDB_PORT) docker compose -p mygramdb-bench -f docker-compose.bench.yml
+	BENCH_MYGRAMDB_PORT=$(BENCH_MYGRAMDB_PORT) BENCH_VERIFY_TEXT=$(BENCH_VERIFY_TEXT) docker compose -p mygramdb-bench -f docker-compose.bench.yml
 
 # Local libmybinlog checkout to build against instead of the pinned fetch
 MYBINLOG_SOURCE_DIR ?=
@@ -103,7 +105,8 @@ help:
 	@echo "  make bench-run    - Run MygramDB vs MySQL FULLTEXT against the stack"
 	@echo "  make bench-down   - Stop benchmark environment and remove volumes"
 	@echo "  make bench-logs   - View MySQL logs (monitor seed loading progress)"
-	@echo "  Overrides: BENCH_MYGRAMDB_IMAGE (a local tag skips its pull), BENCH_MYSQL_PORT, BENCH_MYGRAMDB_PORT"
+	@echo "  Overrides: BENCH_MYGRAMDB_IMAGE (a local tag skips its pull), BENCH_MYSQL_PORT, BENCH_MYGRAMDB_PORT,"
+	@echo "             BENCH_VERIFY_TEXT (off|ascii|all)"
 	@echo ""
 	@echo "Linux CI testing (Docker-based):"
 	@echo "  make docker-dev-build       - Build Linux development image"

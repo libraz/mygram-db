@@ -12,6 +12,8 @@
 #
 # BENCH_MYGRAMDB_IMAGE, BENCH_MYSQL_PORT and BENCH_MYGRAMDB_PORT select the
 # MygramDB image and the loopback host ports (defaults: ghcr latest, 3306, 11016).
+# BENCH_VERIFY_TEXT sets memory.verify_text (off, ascii, all); unset keeps the
+# bench entrypoint's default of all on v1.5+ images.
 
 services:
   mysql:
@@ -90,6 +92,7 @@ services:
       MEMORY_NORMALIZE_NFKC: "true"
       MEMORY_NORMALIZE_WIDTH: narrow
       MEMORY_NORMALIZE_LOWER: "true"
+      MEMORY_VERIFY_TEXT: ${BENCH_VERIFY_TEXT:-}
       CACHE_ENABLED: "false"
       # The container has to listen on its own network interface, so host
       # exposure is limited by the loopback ports mapping below instead. Docker
