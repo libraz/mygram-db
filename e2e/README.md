@@ -116,7 +116,19 @@ bash e2e/run-all.sh tests/unicode/test_cjk_search.py
 The E2E runner starts a dedicated MySQL container and a native MygramDB process.
 
 - **Container**: `inttest_mysql`; the MygramDB process is started by pytest
-- **Ports**: MySQL is exposed on host port `23306` by default; set `MYSQL_PORT` to change it. MygramDB uses TCP `11016` and HTTP `20080` by default.
+- **Ports**: MySQL is exposed on host port `23306` by default; set `MYSQL_PORT` to change it. MygramDB uses TCP `11016` and HTTP `20080` by default. `run-all.sh` takes `MYGRAMDB_TCP_PORT`, `MYGRAMDB_HTTP_PORT` and `MYGRAMDB_CONFIG`. A supplied config is used as is, so its `api.tcp.port` and `api.http.port` must match the two ports; without one, a port that differs from the committed config's makes the script write a copy with only the API ports replaced to `$TMPDIR` (`api-port-config.sh`, shared with `run-matrix.sh`).
+- **Matrix ports**: `run-matrix.sh` refuses to start when a port of a flavor it is about to run is already listening. Configs are chosen the same way as for `run-all.sh`, per leg.
+
+  | Variable | Leg | Default |
+  |----------|-----|---------|
+  | `MYGRAMDB_TCP_PORT` | MySQL | `11016` |
+  | `MYGRAMDB_HTTP_PORT` | MySQL | `20080` |
+  | `MYGRAMDB_CONFIG` | MySQL | `docker/mygramdb-test.yaml` |
+  | `MYSQL_HOST_PORT` | MySQL | `23306` |
+  | `MARIADB_MYGRAMDB_TCP_PORT` | MariaDB | `11017` |
+  | `MARIADB_MYGRAMDB_HTTP_PORT` | MariaDB | `18081` |
+  | `MARIADB_MYGRAMDB_CONFIG` | MariaDB | `docker/mygramdb-test-mariadb.yaml` |
+  | `MARIADB_PORT` | MariaDB | `13306` |
 - **Memory limits**: the E2E config sets MygramDB to 256MB hard limit / 200MB soft target
 - **MySQL**: 8.4, GTID enabled, binlog ROW format, utf8mb4
 

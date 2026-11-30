@@ -41,6 +41,14 @@ if [ ! -x "$BINARY" ]; then
     exit 1
 fi
 
+# The server reads its API ports from the config only; derive one when the
+# requested ports are not the committed config's.
+# shellcheck source=api-port-config.sh
+source "$SCRIPT_DIR/api-port-config.sh"
+MYGRAMDB_CONFIG=$(e2e_api_port_config run-all "$SCRIPT_DIR/docker/mygramdb-test.yaml" \
+    "${MYGRAMDB_CONFIG:-}" "${MYGRAMDB_TCP_PORT:-}" "${MYGRAMDB_HTTP_PORT:-}")
+export MYGRAMDB_CONFIG
+
 # Start MySQL test container.
 #
 # The project name is pinned so the throwaway test database can never be

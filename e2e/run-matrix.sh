@@ -38,6 +38,50 @@ if [[ ${#TARGETS[@]} -eq 0 ]]; then
     )
 fi
 
+# Per-flavor MygramDB endpoints. Defaults match the committed configs; the MySQL
+# legs take the same overrides as run-all.sh, the MariaDB legs a MARIADB_ prefixed
+# set. Captured once, because each leg re-exports the unprefixed names.
+# shellcheck source=api-port-config.sh
+source "$SCRIPT_DIR/api-port-config.sh"
+MYSQL_BASE_CONFIG="$SCRIPT_DIR/docker/mygramdb-test.yaml"
+MARIADB_BASE_CONFIG="$SCRIPT_DIR/docker/mygramdb-test-mariadb.yaml"
+MYSQL_TCP_PORT_SETTING="${MYGRAMDB_TCP_PORT:-$(_e2e_api_port "$MYSQL_BASE_CONFIG" tcp)}"
+MYSQL_HTTP_PORT_SETTING="${MYGRAMDB_HTTP_PORT:-$(_e2e_api_port "$MYSQL_BASE_CONFIG" http)}"
+MYSQL_CONFIG_SETTING="${MYGRAMDB_CONFIG:-}"
+MYSQL_DB_PORT_SETTING="${MYSQL_HOST_PORT:-23306}"
+MARIADB_TCP_PORT_SETTING="${MARIADB_MYGRAMDB_TCP_PORT:-$(_e2e_api_port "$MARIADB_BASE_CONFIG" tcp)}"
+MARIADB_HTTP_PORT_SETTING="${MARIADB_MYGRAMDB_HTTP_PORT:-$(_e2e_api_port "$MARIADB_BASE_CONFIG" http)}"
+MARIADB_CONFIG_SETTING="${MARIADB_MYGRAMDB_CONFIG:-}"
+MARIADB_DB_PORT_SETTING="${MARIADB_PORT:-13306}"
+
+# Fail before any container starts when a chosen port is already taken: a leg
+# must reach its own build/bin/mygramdb and its own database, never a server
+# another stack left listening there.
+if command -v lsof >/dev/null 2>&1; then
+    busy=0
+    port_specs=()
+    if [[ " ${TARGETS[*]} " == *" mysql:"* ]]; then
+        port_specs+=("MYGRAMDB_TCP_PORT=$MYSQL_TCP_PORT_SETTING" "MYGRAMDB_HTTP_PORT=$MYSQL_HTTP_PORT_SETTING"
+            "MYSQL_HOST_PORT=$MYSQL_DB_PORT_SETTING")
+    fi
+    if [[ " ${TARGETS[*]} " == *" mariadb:"* ]]; then
+        port_specs+=("MARIADB_MYGRAMDB_TCP_PORT=$MARIADB_TCP_PORT_SETTING"
+            "MARIADB_MYGRAMDB_HTTP_PORT=$MARIADB_HTTP_PORT_SETTING" "MARIADB_PORT=$MARIADB_DB_PORT_SETTING")
+    fi
+    for port_spec in ${port_specs[@]+"${port_specs[@]}"}; do
+        holder=$(lsof -nP -iTCP:"${port_spec#*=}" -sTCP:LISTEN 2>/dev/null | tail -n +2)
+        if [[ -n "$holder" ]]; then
+            echo "ERROR: port ${port_spec#*=} (${port_spec%%=*}) is already listening:"
+            echo "$holder"
+            busy=1
+        fi
+    done
+    if [[ $busy -ne 0 ]]; then
+        echo "Set the variables above to free ports (see e2e/README.md)."
+        exit 1
+    fi
+fi
+
 # Check binary
 BINARY="$PROJECT_ROOT/build/bin/mygramdb"
 if [[ ! -x "$BINARY" ]]; then
@@ -75,21 +119,25 @@ for target in "${TARGETS[@]}"; do
         export MARIADB_VERSION="$version"
         export DB_FLAVOR="mariadb"
         export MYSQL_VERSION="$version"
-        export MYSQL_PORT="${MARIADB_PORT:-13306}"
+        export MYSQL_PORT="$MARIADB_DB_PORT_SETTING"
         export MYGRAM_MYSQL_PORT="$MYSQL_PORT"
-        export MYGRAMDB_TCP_PORT=11017
-        export MYGRAMDB_HTTP_PORT=18081
-        export MYGRAMDB_CONFIG="$SCRIPT_DIR/docker/mygramdb-test-mariadb.yaml"
+        export MYGRAMDB_TCP_PORT="$MARIADB_TCP_PORT_SETTING"
+        export MYGRAMDB_HTTP_PORT="$MARIADB_HTTP_PORT_SETTING"
+        MYGRAMDB_CONFIG=$(e2e_api_port_config matrix-mariadb "$MARIADB_BASE_CONFIG" \
+            "$MARIADB_CONFIG_SETTING" "$MYGRAMDB_TCP_PORT" "$MYGRAMDB_HTTP_PORT")
+        export MYGRAMDB_CONFIG
         export MYGRAMDB_DUMP_DIR="$SCRIPT_DIR/results/dumps-mariadb"
     else
         compose_file="docker/docker-compose.yml"
         export MYSQL_VERSION="$version"
         export DB_FLAVOR="mysql"
-        export MYSQL_PORT="${MYSQL_HOST_PORT:-23306}"
+        export MYSQL_PORT="$MYSQL_DB_PORT_SETTING"
         export MYGRAM_MYSQL_PORT="$MYSQL_PORT"
-        export MYGRAMDB_TCP_PORT=11016
-        export MYGRAMDB_HTTP_PORT=20080
-        export MYGRAMDB_CONFIG="$SCRIPT_DIR/docker/mygramdb-test.yaml"
+        export MYGRAMDB_TCP_PORT="$MYSQL_TCP_PORT_SETTING"
+        export MYGRAMDB_HTTP_PORT="$MYSQL_HTTP_PORT_SETTING"
+        MYGRAMDB_CONFIG=$(e2e_api_port_config matrix-mysql "$MYSQL_BASE_CONFIG" \
+            "$MYSQL_CONFIG_SETTING" "$MYGRAMDB_TCP_PORT" "$MYGRAMDB_HTTP_PORT")
+        export MYGRAMDB_CONFIG
         export MYGRAMDB_DUMP_DIR="$SCRIPT_DIR/results/dumps"
         unset MARIADB_VERSION 2>/dev/null || true
     fi
@@ -121,6 +169,7 @@ for target in "${TARGETS[@]}"; do
     fi
     server_version="${server_version:-unknown}"
     echo "Server version: $server_version"
+    echo "MygramDB under test: $BINARY ($("$BINARY" --version 2>&1 | head -n 1)), TCP $MYGRAMDB_TCP_PORT, HTTP $MYGRAMDB_HTTP_PORT, config $MYGRAMDB_CONFIG"
 
     # Run pytest
     echo "Running tests..."
