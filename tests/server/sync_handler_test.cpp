@@ -691,7 +691,7 @@ TEST(SyncOperationManagerTest, ConcurrentStartSyncThreadSafe) {
       auto result = sync_mgr.StartSync("test_table");
       if (result && result->find("OK SYNC STARTED") != std::string::npos) {
         success_count.fetch_add(1);
-      } else if (!result && result.error().message().find("already in progress") != std::string::npos) {
+      } else if (!result && result.error().code() == mygram::utils::ErrorCode::kSyncAlreadyInProgress) {
         already_running_count.fetch_add(1);
       }
     });
@@ -703,8 +703,10 @@ TEST(SyncOperationManagerTest, ConcurrentStartSyncThreadSafe) {
 
   // With proper mutex protection:
   // - Exactly one thread should succeed in starting the sync
-  // - Other threads should get "already in progress" error
+  // - Every other thread is refused with 4011 by the long-operation slot
   EXPECT_LE(success_count.load(), 1) << "At most one StartSync should succeed";
+  EXPECT_EQ(success_count.load() + already_running_count.load(), num_threads)
+      << "every StartSync that did not start must be refused with kSyncAlreadyInProgress";
 
   // Clean up
   sync_mgr.RequestShutdown();

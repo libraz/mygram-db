@@ -232,13 +232,20 @@ TEST_F(SyncOperationManagerApiTest, ConcurrentStartSyncIsRaceFree) {
         return *config_;
       });
 
+  // Nothing listens here, so the released worker's connection is refused at once.
+  config_->mysql.host = "127.0.0.1";
+  config_->mysql.port = mygramdb::testing::FindAvailableLoopbackPort();
+
   std::atomic<int> success_count{0};
   std::atomic<int> already_running_count{0};
+  std::mutex loser_messages_mutex;
+  std::vector<std::string> loser_messages;
   std::vector<std::future<bool>> futures;
   futures.reserve(kThreadCount);
 
   for (int i = 0; i < kThreadCount; ++i) {
-    futures.push_back(std::async(std::launch::async, [this, &ready, &go, &success_count, &already_running_count]() {
+    futures.push_back(std::async(std::launch::async, [this, &ready, &go, &success_count, &already_running_count,
+                                                      &loser_messages_mutex, &loser_messages]() {
       ready.fetch_add(1, std::memory_order_release);
       while (!go.load(std::memory_order_acquire)) {
         std::this_thread::yield();
@@ -248,6 +255,8 @@ TEST_F(SyncOperationManagerApiTest, ConcurrentStartSyncIsRaceFree) {
         success_count.fetch_add(1, std::memory_order_relaxed);
       } else if (r.error().code() == mygram::utils::ErrorCode::kSyncAlreadyInProgress) {
         already_running_count.fetch_add(1, std::memory_order_relaxed);
+        std::lock_guard<std::mutex> lock(loser_messages_mutex);
+        loser_messages.push_back(r.error().message());
       }
       return r.has_value();
     }));
@@ -276,10 +285,67 @@ TEST_F(SyncOperationManagerApiTest, ConcurrentStartSyncIsRaceFree) {
   EXPECT_EQ(success_count.load(), 1) << "exactly one caller must start while its worker holds the slot";
   EXPECT_EQ(already_running_count.load(), kThreadCount - 1);
   EXPECT_EQ(completed, kThreadCount);
+  // The parked worker holds the slot, so every loser is refused by it.
+  for (const auto& message : loser_messages) {
+    EXPECT_EQ(message, "Cannot start SYNC while SYNC (users) is in progress");
+  }
 
   if (!release_sent) {
     release_worker_promise.set_value();
   }
+  manager_->RequestShutdown();
+  EXPECT_TRUE(manager_->WaitForCompletion(/*timeout_sec=*/30));
+}
+
+/// Two tables, so a running SYNC can be observed refusing a SYNC of another table.
+class SyncOperationManagerTwoTableTest : public SyncOperationManagerApiTest {
+ protected:
+  void SetUp() override {
+    SyncOperationManagerApiTest::SetUp();
+    auto ctx = std::make_unique<TableContext>();
+    ctx->name = "orders";
+    ctx->config.name = "orders";
+    ctx->config.primary_key = "id";
+    ctx->config.ngram_size = 2;
+    ctx->config.kanji_ngram_size = 1;
+    ctx->index = std::make_unique<index::Index>(2, 1);
+    ctx->doc_store = std::make_unique<storage::DocumentStore>();
+    table_ptrs_["orders"] = ctx.get();
+    table_owners_["orders"] = std::move(ctx);
+
+    // Nothing listens here, so a released worker's connection is refused at once.
+    config_->mysql.host = "127.0.0.1";
+    config_->mysql.port = mygramdb::testing::FindAvailableLoopbackPort();
+    manager_ = std::make_unique<SyncOperationManager>(table_ptrs_, config_.get(), nullptr);
+  }
+};
+
+TEST_F(SyncOperationManagerTwoTableTest, RunningSyncRefusesSyncOfAnotherTable) {
+  std::atomic<int> config_provider_calls{0};
+  std::promise<void> worker_entered_promise;
+  auto worker_entered = worker_entered_promise.get_future();
+  std::promise<void> release_worker_promise;
+  const auto release_worker = release_worker_promise.get_future().share();
+  manager_->SetCurrentConfigProvider([this, &config_provider_calls, &worker_entered_promise, &release_worker]() {
+    // Call 0 is StartSync's own log line; call 1 is the worker.
+    if (config_provider_calls.fetch_add(1, std::memory_order_relaxed) == 1) {
+      worker_entered_promise.set_value();
+      release_worker.wait();
+    }
+    return *config_;
+  });
+
+  ASSERT_TRUE(manager_->StartSync("users").has_value());
+  const bool worker_held = worker_entered.wait_for(std::chrono::seconds(2)) == std::future_status::ready;
+
+  auto refused = manager_->StartSync("orders");
+  release_worker_promise.set_value();
+
+  EXPECT_TRUE(worker_held) << "the users SYNC worker did not reach the test gate";
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code(), mygram::utils::ErrorCode::kSyncAlreadyInProgress);
+  EXPECT_EQ(refused.error().message(), "Cannot start SYNC while SYNC (users) is in progress");
+
   manager_->RequestShutdown();
   EXPECT_TRUE(manager_->WaitForCompletion(/*timeout_sec=*/30));
 }
