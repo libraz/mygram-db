@@ -50,8 +50,11 @@ For detailed development environment setup, see [Development Guide](https://mygr
 
 **Quick start:**
 ```bash
-# Install dependencies (macOS example)
-brew install cmake llvm@18 mysql-client icu4c
+# Install dependencies (macOS example; readline enables CLI tab completion)
+brew install cmake mysql-client@8.4 icu4c readline pkg-config
+# clang-format/clang-tidy at the version CI uses, for make format / make lint.
+# llvm@18 is keg-only: make format CLANG_FORMAT="$(brew --prefix llvm@18)/bin/clang-format"
+brew install llvm@18
 
 # Build project (fetches pinned dependencies; offline, point
 # MYBINLOG_SOURCE_DIR at a libmybinlog checkout)
