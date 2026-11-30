@@ -149,7 +149,7 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 | 4007 | `kTableNotFound` | Table not found in catalog | `TCP+`, `HTTP` (404) | `src/server/handlers/command_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` (8 sites total) |
 | 4008 | `kCatalogNotInitialized` | Table catalog not initialized | `TCP+` | `src/server/handlers/command_handler.cpp`, `src/server/handlers/admin_handler.cpp`, `src/server/handlers/cache_handler.cpp` (4 sites total) |
 | 4010 | `kSyncTableNotFound` | Table not found for SYNC | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |
-| 4011 | `kSyncAlreadyInProgress` | SYNC already in progress | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` (4 sites total) |
+| 4011 | `kSyncAlreadyInProgress` | SYNC already in progress | `TCP+` (`SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START`) | `src/server/sync_operation_manager.cpp`: the coordinator refusal in `StartSync` when another long operation, including a `SYNC` of any table, is running; `CheckNoSyncInProgress` when another command meets an in-flight `SYNC` |
 | 4012 | `kSyncMemoryCritical` | Memory critically low for SYNC | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |
 | 4013 | `kSyncThreadCreationFailed` | Failed to create sync thread | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |
 | 4014 | `kSyncManagerNull` | `SyncOperationManager` dependency is null | `internal` — construction-time guard in `SyncHandler::Create`, evaluated during server initialization | `src/server/handlers/sync_handler.h` |

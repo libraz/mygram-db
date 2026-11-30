@@ -862,18 +862,9 @@ conflict with `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or the long-operation coordin
 That 4011 comes from two different places. On the `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` and
 `REPLICATION START` rows the check is delegated to
 `SyncOperationManager::CheckNoSyncInProgress` (`src/server/sync_operation_manager.cpp`), whose
-message is `Cannot <operation> while SYNC is in progress for tables: <names>`. The `SYNC` row
-is served instead by three independent sites inside `SyncOperationManager::StartSync`
-(`src/server/sync_operation_manager.cpp`), each with its own message:
+message is `Cannot <operation> while SYNC is in progress for tables: <names>`.
 
-| Blocking condition | Message |
-|---|---|
-| The long-operation coordinator is held | `Cannot start SYNC while <operation> is in progress` |
-| A worker is already syncing the table | `SYNC already in progress for '<database>.<table>'` |
-| A concurrent `StartSync` is joining the previous worker for the table | `SYNC for '<database>.<table>' is being restarted; please retry shortly` |
-
-The third is transient: it lasts only for the `JOINING_PREVIOUS` window described in §10.5,
-and the same request succeeds once that window closes.
+The `SYNC` row is served by `SyncOperationManager::StartSync` (`src/server/sync_operation_manager.cpp`). One long operation runs at a time on the whole server, and an accepted `SYNC` holds that claim until its worker ends, so a second `SYNC` while one is running is refused whichever table it names. The message names the operation holding the claim: `Cannot start SYNC while SYNC (<database>.<table>) is in progress` for a running `SYNC` (the table is the running one's, not the requested one's), or the other operation's name when an automatic snapshot holds it. If the claim is released between the refusal and the message being built, the message reads `Cannot start SYNC while another long-running operation is in progress`; retrying succeeds.
 
 | Command | Blocked by | Code | Implementation |
 |---|---|---|---|
@@ -884,7 +875,7 @@ and the same request succeeds once that window closes.
 | `OPTIMIZE` | `DUMP LOAD`, another `OPTIMIZE`, any other long operation, critical memory, insufficient memory | 6030 | `src/server/handlers/debug_handler.cpp` |
 | `OPTIMIZE` | any in-flight `SYNC` | 4011 | `src/server/handlers/debug_handler.cpp` |
 | `SYNC` | `OPTIMIZE`, `DUMP SAVE`, `DUMP LOAD` | 6030 | `src/server/handlers/sync_handler.cpp` |
-| `SYNC` | another long operation, or a `SYNC` already claiming the table | 4011 | `src/server/sync_operation_manager.cpp` |
+| `SYNC` | another long operation, including a `SYNC` of any table | 4011 | `src/server/sync_operation_manager.cpp` |
 | `REPLICATION START` | replication paused for dump, `DUMP LOAD`, `DUMP SAVE` | 6030 | `src/server/handlers/replication_handler.cpp` |
 | `REPLICATION START` | any in-flight `SYNC` | 4011 | `src/server/handlers/replication_handler.cpp` |
 | `REPLICATION STOP` | replication paused for dump | 6030 | `src/server/handlers/replication_handler.cpp` |
@@ -980,7 +971,7 @@ case-insensitively before falling through to the table-name branch, a table lite
 | `SYNC STOP` (all) | `OK SYNC CANCELLATION REQUESTED count=<n>` (`src/server/sync_operation_manager.cpp`) |
 | `SYNC STOP <table>` | `OK SYNC CANCELLATION REQUESTED table=<resolved>` (`src/server/sync_operation_manager.cpp`) |
 
-Manual and automatic `SYNC` open separate source sessions with the configured TLS settings and the connect, read, write, and session timeouts used at startup. The snapshot is built for one table at a time. With replication enabled, the rebuilt table is initialized when its replay and catch-up succeed (`src/server/sync_operation_manager.cpp`).
+Manual and automatic `SYNC` open separate source sessions with the configured TLS settings and the connect, read, write, and session timeouts used at startup. The snapshot is built for one table at a time. Only one `SYNC` runs at a time across all tables; see §10.2, mutual-exclusion errors. With replication enabled, the rebuilt table is initialized when its replay and catch-up succeed (`src/server/sync_operation_manager.cpp`).
 
 `SYNC STATUS` response when at least one table has state
 (`src/server/sync_operation_manager.cpp`):
@@ -1027,7 +1018,7 @@ When `SYNC STOP` cancels an active automatic initial load, the automatic loader 
 | `OPTIMIZE`, `DUMP SAVE` or `DUMP LOAD` in progress | `ERROR 6030 Cannot start SYNC while <operation> is in progress` | `src/server/handlers/sync_handler.cpp` |
 | Shutdown already requested | `ERROR 6027 Cannot start SYNC for '<database>.<table>': server is shutting down` | `src/server/sync_operation_manager.cpp` |
 | Table absent from the sync manager's own table set | `ERROR 4010 Table '<database>.<table>' not found` | `src/server/sync_operation_manager.cpp` |
-| Another long operation holds the coordinator, or a `SYNC` already claims the table | `ERROR 4011 <detail>` | `src/server/sync_operation_manager.cpp` |
+| Another long operation, including a `SYNC` of any table, holds the coordinator | `ERROR 4011 <detail>` | `src/server/sync_operation_manager.cpp` |
 | Memory critically low | `ERROR 4012 Memory critically low. Cannot start SYNC.` | `src/server/sync_operation_manager.cpp` |
 | Worker thread could not be created | `ERROR 4013 Failed to create sync thread: <detail>` | `src/server/sync_operation_manager.cpp` |
 
@@ -1307,7 +1298,7 @@ ERROR <numeric-code> <message>
 | 4007 | `kTableNotFound` | unknown/ambiguous table; bare name under multi-database config; empty catalog on `OPTIMIZE` |
 | 4008 | `kCatalogNotInitialized` | catalog missing on `INFO`, `OPTIMIZE`, `CACHE CLEAR <table>`, `SYNC` |
 | 4010 | `kSyncTableNotFound` | `SYNC` for a table the sync manager does not track |
-| 4011 | `kSyncAlreadyInProgress` | `SYNC` while another long operation or `SYNC` claims the table; `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or `REPLICATION START` while any `SYNC` is in flight |
+| 4011 | `kSyncAlreadyInProgress` | `SYNC` while another long operation, including a `SYNC` of any table, is running; `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or `REPLICATION START` while any `SYNC` is in flight |
 | 4012 | `kSyncMemoryCritical` | `SYNC` refused because memory is critically low |
 | 4013 | `kSyncThreadCreationFailed` | `SYNC` worker thread could not be created |
 | 5001 / 5003 | `kStorageReadError` / `kStorageCorrupted` | `DUMP LOAD` document-store payload failure (propagated verbatim by the loader) |
