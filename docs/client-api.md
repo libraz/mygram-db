@@ -26,7 +26,7 @@ Use `Search` for literal user text. It quotes standalone reserved words such as 
 
 `FilterOp::kIsNull` / `kIsNotNull` (C: `MYGRAM_FILTER_IS_NULL` / `MYGRAM_FILTER_IS_NOT_NULL`) send `FILTER <col> IS NULL` / `IS NOT NULL` and take an empty `value` (C: `NULL` or `""`). `IS NULL` matches rows storing no value for the column, including values that could not be converted at ingest.
 
-`CountOptions` carries the COUNT clauses: `query_mode`, `and_terms`, `not_terms` and typed `filters`. Its default constructor is explicit, so `Count(table, query, {})` still selects the term-vector overload. The C counterpart is `MygramCountOptions_C` with `mygramclient_count_with_options`; zero-initialize it and set `struct_size`.
+`CountOptions` carries the COUNT clauses: `query_mode`, `and_terms`, `not_terms` and typed `filters`. The options overload accepts only a `CountOptions` argument, so `Count(table, query, {})` still selects the term-vector overload. The C counterpart is `MygramCountOptions_C` with `mygramclient_count_with_options`; zero-initialize it and set `struct_size`.
 
 ## Search semantics across surfaces
 

@@ -1858,9 +1858,8 @@ mygram::utils::Expected<CountResponse, mygram::utils::Error> MygramClient::Count
   return impl_->Count(table, query, and_terms, not_terms, filters);
 }
 
-mygram::utils::Expected<CountResponse, mygram::utils::Error> MygramClient::Count(const std::string& table,
-                                                                                 const std::string& query,
-                                                                                 const CountOptions& options) const {
+mygram::utils::Expected<CountResponse, mygram::utils::Error> MygramClient::CountWithOptions(
+    const std::string& table, const std::string& query, const CountOptions& options) const {
   return impl_->Count(table, query, options);
 }
 

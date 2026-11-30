@@ -26,7 +26,7 @@ CクライアントとC++クライアントは同じwire protocolを使用しま
 
 `FilterOp::kIsNull` / `kIsNotNull`（Cでは `MYGRAM_FILTER_IS_NULL` / `MYGRAM_FILTER_IS_NOT_NULL`）は `FILTER <col> IS NULL` / `IS NOT NULL` を送り、`value` は空にします（Cでは `NULL` または `""`）。`IS NULL` はその列に値を格納していない行に一致します。取り込み時に型変換できなかった値の行も含みます。
 
-`CountOptions` はCOUNTの節（`query_mode`、`and_terms`、`not_terms`、型付き `filters`）を持ちます。default constructorはexplicitなので、`Count(table, query, {})` は従来どおりterm vectorを取るoverloadに解決されます。Cでは `MygramCountOptions_C` と `mygramclient_count_with_options` を使用します。構造体をゼロ初期化し、`struct_size` を設定してください。
+`CountOptions` はCOUNTの節（`query_mode`、`and_terms`、`not_terms`、型付き `filters`）を持ちます。options overloadは `CountOptions` 型の引数だけを受け付けるので、`Count(table, query, {})` は従来どおりterm vectorを取るoverloadに解決されます。Cでは `MygramCountOptions_C` と `mygramclient_count_with_options` を使用します。構造体をゼロ初期化し、`struct_size` を設定してください。
 
 ## 各surfaceの検索semantics
 

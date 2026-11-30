@@ -14,6 +14,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <type_traits>
 #include <vector>
 
 #include "utils/error.h"
@@ -126,13 +127,8 @@ struct SearchOptions {
 
 /**
  * @brief Typed COUNT clauses
- *
- * The default constructor is explicit so that `{}` keeps selecting the
- * term-vector Count overload.
  */
 struct CountOptions {
-  explicit CountOptions() = default;
-
   QueryMode query_mode = QueryMode::kLiteral;
   std::vector<std::string> and_terms;
   std::vector<std::string> not_terms;
@@ -396,9 +392,14 @@ class MygramClient {
 
   /**
    * @brief Count with typed FILTER operators and an explicit query mode
+   *
+   * A template so that `{}` cannot bind to it and `Count(table, query, {})` keeps selecting the term-vector overload.
    */
+  template <typename Options, std::enable_if_t<std::is_same_v<std::decay_t<Options>, CountOptions>, int> = 0>
   mygram::utils::Expected<CountResponse, mygram::utils::Error> Count(const std::string& table, const std::string& query,
-                                                                     const CountOptions& options) const;
+                                                                     const Options& options) const {
+    return CountWithOptions(table, query, options);
+  }
 
   /**
    * @brief Count matching documents by facet column value
@@ -514,6 +515,10 @@ class MygramClient {
   mygram::utils::Expected<std::string, mygram::utils::Error> SendCommand(const std::string& command) const;
 
  private:
+  mygram::utils::Expected<CountResponse, mygram::utils::Error> CountWithOptions(const std::string& table,
+                                                                                const std::string& query,
+                                                                                const CountOptions& options) const;
+
   class Impl;  // Forward declaration for PIMPL
   mutable std::unique_ptr<Impl> impl_;
 };
