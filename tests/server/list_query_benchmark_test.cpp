@@ -82,7 +82,7 @@ constexpr int kMinColumn = 9;
 constexpr int kEqualityColumn = 18;
 constexpr int kRangeColumn = 22;
 constexpr int kCandidatesColumn = 11;
-constexpr int kBitmapMsColumn = 15;
+constexpr int kBitmapMsColumn = 21;
 constexpr int kMsColumn = 16;
 
 uint64_t Mix(uint64_t value) {
@@ -384,7 +384,8 @@ TEST_F(ListQueryBenchmarkTest, ReportsARangeAtTheMiddleOfAUniqueColumn) {
 }
 
 /**
- * @brief Reported only: per-document and bitmap evaluation of a range on either side of 4096 candidates.
+ * @brief Reported only: the per-document, bitmap-entry and selecting paths for a range on either side of
+ * kRangeBitmapMinCandidates candidates.
  */
 TEST_F(ListQueryBenchmarkTest, ReportsBothFilterPathsAroundTheCandidateThreshold) {
   BuildCorpus(kOneInAThousand);
@@ -392,8 +393,8 @@ TEST_F(ListQueryBenchmarkTest, ReportsBothFilterPathsAroundTheCandidateThreshold
   constexpr std::array<size_t, 6> kCandidateCounts = {1024, 2048, 4095, 4096, 8192, 16384};
 
   std::cout << "  " << std::left << std::setw(kRangeColumn) << "range" << std::right << std::setw(kCandidatesColumn)
-            << "candidates" << std::setw(kMsColumn) << "per-doc min ms" << std::setw(kBitmapMsColumn) << "bitmap min ms"
-            << std::setw(kMsColumn) << "selected min ms" << std::endl;
+            << "candidates" << std::setw(kMsColumn) << "per-doc min ms" << std::setw(kBitmapMsColumn)
+            << "bitmap entry min ms" << std::setw(kMsColumn) << "selected min ms" << std::endl;
   for (const auto& [label, boundary] : {std::pair<const char*, std::string>{"created_at < 99%", kBoundary99},
                                         std::pair<const char*, std::string>{"created_at < middle", kBoundaryMiddle}}) {
     const std::vector<query::FilterCondition> filters = {Condition("created_at", query::FilterOp::LT, boundary)};
@@ -434,15 +435,14 @@ TEST_F(ListQueryBenchmarkTest, ReportsBothFilterPathsAroundTheCandidateThreshold
 /**
  * @brief Reported only: a selective equality then a unique-column range, bitmap entry point vs per document.
  *
- * The bitmap entry point has no candidate threshold, so the range is built over
- * the whole column even when the equality has already narrowed the candidates
- * to a few hundred rows.
+ * The bitmap entry point applies the non-range conditions first and evaluates a
+ * range per document when fewer than kRangeBitmapMinCandidates candidates remain.
  */
 TEST_F(ListQueryBenchmarkTest, ReportsSelectiveEqualityThenRangeThroughTheBitmapEntryPoint) {
   BuildCorpus(kOneInAThousand);
   std::cout << "  " << std::left << std::setw(kEqualityColumn) << "equality" << std::setw(kRangeColumn) << "range"
             << std::right << std::setw(kCandidatesColumn) << "candidates" << std::setw(kBitmapMsColumn)
-            << "bitmap min ms" << std::setw(kMsColumn) << "per-doc min ms" << std::endl;
+            << "bitmap entry min ms" << std::setw(kMsColumn) << "per-doc min ms" << std::endl;
   for (const auto& equality :
        {Condition("author_id", query::FilterOp::EQ, "1234"), Condition("team_id", query::FilterOp::EQ, "77")}) {
     for (const auto& [label, boundary] :
