@@ -138,7 +138,8 @@ if [ -z "$CLANG_TIDY" ]; then
   echo "    brew install llvm@18" >&2
   echo "" >&2
   echo "  Ubuntu/Debian:" >&2
-  echo "    sudo apt-get install clang-tidy" >&2
+  echo "    sudo apt-get install clang-tidy-18" >&2
+  echo "    export PATH=/usr/lib/llvm-18/bin:\$PATH" >&2
   echo "" >&2
   echo "  Red Hat/CentOS:" >&2
   echo "    sudo yum install clang-tools-extra" >&2
