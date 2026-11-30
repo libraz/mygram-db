@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -1456,11 +1457,6 @@ std::optional<storage::RangeOp> ToRangeOp(query::FilterOp op) {
   }
 }
 
-bool HasRangeFilter(const std::vector<query::FilterCondition>& filters) {
-  return std::any_of(filters.begin(), filters.end(),
-                     [](const query::FilterCondition& filter) { return ToRangeOp(filter.op).has_value(); });
-}
-
 std::vector<query::FilterCondition> ResolveFilterColumns(const std::vector<query::FilterCondition>& filters,
                                                          storage::DocumentStore* doc_store) {
   if (doc_store == nullptr) {
@@ -1709,6 +1705,46 @@ std::vector<storage::DocId> ApplyFilters(const std::vector<storage::DocId>& resu
   return filtered_results;
 }
 
+namespace {
+
+/// Narrow @p candidates in place to the rows matching every filter. Non-range conditions run on
+/// bitmaps first; range conditions then run per document when fewer than kRangeBitmapMinCandidates
+/// rows survive, and on bitmaps otherwise.
+/// On failure @p candidates still holds every matching row.
+Expected<void, Error> NarrowCandidatesByFilters(roaring_bitmap_t* candidates,
+                                                const std::vector<query::FilterCondition>& filters,
+                                                const storage::FilterIndex& filter_index,
+                                                storage::DocumentStore* doc_store) {
+  std::vector<query::FilterCondition> point_filters;
+  std::vector<query::FilterCondition> range_filters;
+  for (const auto& filter : filters) {
+    (ToRangeOp(filter.op).has_value() ? range_filters : point_filters).push_back(filter);
+  }
+  if (auto narrowed = IntersectFiltersInto(candidates, point_filters, filter_index); !narrowed) {
+    return narrowed;
+  }
+  if (range_filters.empty()) {
+    return {};
+  }
+  // A range bitmap costs the stored values in the range, so a few survivors are cheaper to probe.
+  if (roaring_bitmap_get_cardinality(candidates) >= kRangeBitmapMinCandidates) {
+    return IntersectFiltersInto(candidates, range_filters, filter_index);
+  }
+  try {
+    const auto survivors = RoaringToVector(*candidates);
+    const auto kept = ApplyFilters(survivors, range_filters, doc_store);
+    std::vector<storage::DocId> rejected;
+    rejected.reserve(survivors.size() - kept.size());
+    std::set_difference(survivors.begin(), survivors.end(), kept.begin(), kept.end(), std::back_inserter(rejected));
+    roaring_bitmap_remove_many(candidates, rejected.size(), rejected.data());
+  } catch (const std::bad_alloc&) {
+    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Insufficient memory to evaluate filters"));
+  }
+  return {};
+}
+
+}  // namespace
+
 std::vector<storage::DocId> ApplyFiltersWithBitmap(const std::vector<storage::DocId>& results,
                                                    const std::vector<query::FilterCondition>& filters,
                                                    storage::DocumentStore* doc_store) {
@@ -1716,15 +1752,13 @@ std::vector<storage::DocId> ApplyFiltersWithBitmap(const std::vector<storage::Do
   // Take a shared_ptr snapshot of filter_index -- keeps it alive even if
   // a concurrent writer replaces doc_store's filter_index_ pointer.
   auto filter_index = doc_store->GetFilterIndex();
-
-  // A range bitmap over a high-cardinality column costs more than probing a few candidates.
-  if (filter_index == nullptr || (HasRangeFilter(resolved_filters) && results.size() < kRangeBitmapMinCandidates)) {
+  if (filter_index == nullptr) {
     return ApplyFilters(results, resolved_filters, doc_store);
   }
 
   // Both paths decide every row by the same rule, so an allocation failure falls back without changing rows.
   RoaringBitmapPtr result_bm = MakeRoaringFromVector(results);
-  if (result_bm == nullptr || !IntersectFiltersInto(result_bm.get(), resolved_filters, *filter_index)) {
+  if (result_bm == nullptr || !NarrowCandidatesByFilters(result_bm.get(), resolved_filters, *filter_index, doc_store)) {
     return ApplyFilters(results, resolved_filters, doc_store);
   }
 
@@ -1737,7 +1771,8 @@ Expected<RoaringBitmapPtr, Error> FilterBitmapCandidates(RoaringBitmapPtr candid
   assert(candidates != nullptr);
   const auto resolved_filters = ResolveFilterColumns(filters, doc_store);
   auto filter_index = doc_store->GetFilterIndex();
-  if (filter_index != nullptr && IntersectFiltersInto(candidates.get(), resolved_filters, *filter_index)) {
+  if (filter_index != nullptr &&
+      NarrowCandidatesByFilters(candidates.get(), resolved_filters, *filter_index, doc_store)) {
     return candidates;
   }
 

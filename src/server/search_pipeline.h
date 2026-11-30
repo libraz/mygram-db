@@ -150,16 +150,16 @@ std::vector<storage::DocId> ApplyNotFilter(
     const query::SynonymDictionary* synonym_dict = nullptr,
     const std::unordered_map<std::string, SearchTermInfo>* precomputed_infos = nullptr, bool verify_exclusions = false);
 
-/// Below this many candidates, a filter set with an ordering operator is evaluated per document.
-/// 4096 is the Roaring array-container limit; under it, probing each candidate is cheaper than
-/// building a range bitmap over the whole column.
+/// Below this many candidates left after the non-range conditions, ordering conditions are evaluated
+/// per document. 4096 is the Roaring array-container limit; under it, probing each survivor is cheaper
+/// than a range bitmap, whose cost follows the stored values in the range.
 inline constexpr size_t kRangeBitmapMinCandidates = 4096;
 
 /// @brief Apply filter conditions using the filter index's bitmaps, with a per-document fallback
 ///
-/// Every operator is answered from bitmaps, except that a filter set containing an ordering
-/// operator is evaluated per document when there are fewer than kRangeBitmapMinCandidates
-/// candidates. An allocation failure falls back to ApplyFilters, which decides every row the same way.
+/// Non-range conditions are answered from bitmaps first. Ordering conditions are then evaluated per
+/// document when fewer than kRangeBitmapMinCandidates candidates survive, and from bitmaps otherwise.
+/// An allocation failure falls back to ApplyFilters, which decides every row the same way.
 ///
 /// @param results Current result set
 /// @param filters Filter conditions to apply
@@ -171,8 +171,8 @@ std::vector<storage::DocId> ApplyFiltersWithBitmap(const std::vector<storage::Do
 
 /// @brief Narrow a candidate bitmap to the rows matching every filter
 ///
-/// Evaluated on bitmaps; on an allocation failure the remaining candidates are evaluated per
-/// document with ApplyFilters, which gives the same rows.
+/// Evaluated as ApplyFiltersWithBitmap evaluates its candidates; on an allocation failure the
+/// remaining candidates are evaluated per document with ApplyFilters, which gives the same rows.
 ///
 /// @param candidates Candidate set, consumed (must not be null)
 /// @return The matching rows, or kInternalError when the per-document retry cannot allocate either

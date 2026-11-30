@@ -39,20 +39,20 @@ and in the evaluator (`src/mysql/binlog_filter_evaluator.cpp`).
 ### 2.1 The two paths and how one is chosen
 
 Every call site routes through `ApplyFiltersWithBitmap` or, for a query without search text,
-`FilterBitmapCandidates` (`src/server/search_pipeline.cpp`). Both choose between two
-evaluation strategies that decide every row by the same rule:
+`FilterBitmapCandidates` (`src/server/search_pipeline.cpp`). Both evaluate each condition by
+one of two strategies that decide every row by the same rule:
 
 | Path | Mechanism |
 |---|---|
 | **Bitmap** | Each condition selects a bitmap from the filter index, which is then intersected with the candidate set (`=`, `>`, `>=`, `<`, `<=`, `IS NOT NULL`) or subtracted from it (`!=`, `IS NULL`). `=`/`!=` OR the per-value bitmaps of every type interpretation of the value; the ordering operators OR the bitmaps of the stored values satisfying the operator, solved per stored type (`FilterIndex::OrRangeBitmapInto`, `src/storage/filter_index.cpp`); the presence operators use the column's presence bitmap (`FilterIndex::OrPresentBitmapInto`) |
 | **Per document** | Fetches each candidate's stored values and compares them with the filter value, dispatching on the stored type (`ApplyFilters`, `src/server/search_pipeline.cpp`). Ordering operators go through `FilterValueMatchesRange` (`src/storage/filter_index.cpp`), the rule the bitmap path's range solver applies |
 
-`ApplyFiltersWithBitmap` takes the bitmap path unless the request carries an ordering operator
-and the candidate set holds fewer than `kRangeBitmapMinCandidates` (4096) documents
-(`src/server/search_pipeline.h`); one ordering operator anywhere moves every condition of that
-request onto the per-document path. `FilterBitmapCandidates` always tries the bitmap path
-first. Either function falls back to the per-document path when a bitmap cannot be allocated,
-which changes no row.
+Both functions choose the same way. Every `=`, `!=`, `IS NULL` and `IS NOT NULL` condition
+takes the bitmap path first. The ordering operators follow on the candidates that survive: per
+document when fewer than `kRangeBitmapMinCandidates` (4096) remain
+(`src/server/search_pipeline.h`), on the bitmap path otherwise, since a range bitmap costs the
+stored values in the range rather than the candidates. Either function falls back to the
+per-document path for every condition when a bitmap cannot be allocated, which changes no row.
 
 A null filter index also selects the per-document path, but is not reachable: `DocumentStore`
 constructs a `FilterIndex` eagerly (`src/storage/document_store.cpp`) and replaces it

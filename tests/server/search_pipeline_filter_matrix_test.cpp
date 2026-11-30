@@ -14,6 +14,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "server/search_pipeline.h"
@@ -251,6 +252,30 @@ TEST_P(SearchPipelineFilterMatrixTest, BitmapPathMatchesPerDocumentPath) {
   }
 }
 
+/// Ordering conditions after point conditions that leave fewer than, and at least, kRangeBitmapMinCandidates rows.
+TEST_P(SearchPipelineFilterMatrixTest, RangeAfterPointConditionsMatchesPerDocumentPath) {
+  const StoredType& type = GetParam();
+  Corpus corpus = BuildCorpus(type.values, NullPresence::kSome);
+  auto* doc_store = corpus.doc_store.get();
+  const query::FilterCondition below{"other", query::FilterOp::EQ, "1"};
+  const query::FilterCondition above{"other", query::FilterOp::NE, "9"};
+  ASSERT_LT(ApplyFilters(corpus.large, {below}, doc_store).size(), kRangeBitmapMinCandidates);
+  ASSERT_GE(ApplyFilters(corpus.large, {above}, doc_store).size(), kRangeBitmapMinCandidates);
+
+  for (const auto& [shape, point] :
+       {std::pair{"survivors below threshold", below}, std::pair{"survivors above threshold", above}}) {
+    SCOPED_TRACE(shape);
+    for (query::FilterOp op : {query::FilterOp::GT, query::FilterOp::GTE, query::FilterOp::LT, query::FilterOp::LTE}) {
+      for (const auto& [literal, label] : OperandLiterals(type.operands)) {
+        SCOPED_TRACE(std::string(query::FilterOpToString(op)) + " '" + literal + "'" + label);
+        const query::FilterCondition range{kColumn, op, literal};
+        ExpectAllShapesMatchPerDocument(corpus, {range, point});
+        ExpectAllShapesMatchPerDocument(corpus, {point, range});
+      }
+    }
+  }
+}
+
 INSTANTIATE_TEST_SUITE_P(EveryStoredType, SearchPipelineFilterMatrixTest, ::testing::ValuesIn(AllStoredTypes()),
                          [](const ::testing::TestParamInfo<StoredType>& info) { return info.param.name; });
 
@@ -302,20 +327,60 @@ bool IsBitmapAllocation(size_t size) {
   return size == sizeof(roaring_bitmap_t);
 }
 
+/// One filter set, the bitmap allocations its evaluation makes in order, and which of them
+/// CRoaring reports. roaring_bitmap_andnot dereferences its own failed result, so that
+/// position is never failed.
+struct FallbackCase {
+  const char* name;
+  NullPresence presence;
+  std::vector<query::FilterCondition> filters;
+  int64_t allocation_count;
+  std::vector<int64_t> reported;
+};
+
+// Range on bitmaps: every candidate survives IS NOT NULL, so `> 0` then reads a range bitmap.
+enum RangeBitmapAllocation : int64_t {
+  kBitmapPresenceSelection,  // IntersectFiltersInto: empty bitmap for IS NOT NULL
+  kBitmapRangeSelection,     // IntersectFiltersInto: empty bitmap for `> 0`
+  kBitmapRangeExcludedCopy,  // OrRangeBitmapInto: or_many of the one excluded value bitmap
+  kBitmapRangeAndNot,        // OrRangeBitmapInto: present minus excluded (not reported)
+  kRangeBitmapAllocationCount,
+};
+
+// Range per document: fewer than kRangeBitmapMinCandidates rows survive IS NOT NULL and
+// `other != 1`, so `> 0` is probed per row and allocates no bitmap.
+enum PerDocumentRangeAllocation : int64_t {
+  kPerDocumentPresenceSelection,  // IntersectFiltersInto: empty bitmap for IS NOT NULL
+  kPerDocumentEqualityUnion,      // BuildTypeUnionBitmap for `other != 1`
+  kPerDocumentRangeAllocationCount,
+};
+
+/// Over one int32 column holding -3, 4 and 9, `> 0` selects two values and leaves one, so the
+/// range bitmap copies the single excluded bitmap and subtracts it from presence.
+FallbackCase RangeOnBitmapCase() {
+  return {"range on bitmaps",
+          NullPresence::kNone,
+          {{kColumn, query::FilterOp::GT, "0"}, {kColumn, query::FilterOp::IS_NOT_NULL, ""}},
+          kRangeBitmapAllocationCount,
+          {kBitmapPresenceSelection, kBitmapRangeSelection, kBitmapRangeExcludedCopy}};
+}
+
+FallbackCase RangePerDocumentCase() {
+  return {"range per document",
+          NullPresence::kSome,
+          {{kColumn, query::FilterOp::GT, "0"},
+           {kColumn, query::FilterOp::IS_NOT_NULL, ""},
+           {"other", query::FilterOp::NE, "1"}},
+          kPerDocumentRangeAllocationCount,
+          {kPerDocumentPresenceSelection, kPerDocumentEqualityUnion}};
+}
+
 class SearchPipelineFilterMatrixFallbackTest : public ::testing::Test {
  protected:
   static void SetUpTestSuite() { RoaringAllocationHook::Install(IsBitmapAllocation); }
 
-  /// Range, presence and equality filters over one int32 column holding -3, 4 and 9.
-  /// `> 0` selects two values and leaves one, so the range read copies the single
-  /// excluded bitmap (roaring_bitmap_or_many of one input) and subtracts it from presence.
-  const std::vector<query::FilterCondition> filters_ = {{kColumn, query::FilterOp::GT, "0"},
-                                                        {kColumn, query::FilterOp::IS_NOT_NULL, ""},
-                                                        {"other", query::FilterOp::NE, "1"}};
-
-  static Corpus BuildFallbackCorpus() {
-    return BuildCorpus({FilterValue{int32_t{-3}}, FilterValue{int32_t{4}}, FilterValue{int32_t{9}}},
-                       NullPresence::kSome);
+  static Corpus BuildFallbackCorpus(NullPresence presence) {
+    return BuildCorpus({FilterValue{int32_t{-3}}, FilterValue{int32_t{4}}, FilterValue{int32_t{9}}}, presence);
   }
 
   /// Bitmap allocations one call makes when nothing fails.
@@ -328,76 +393,74 @@ class SearchPipelineFilterMatrixFallbackTest : public ::testing::Test {
   }
 };
 
-/// Bitmap allocations of the filter evaluation, in order. CRoaring reports a failure of
-/// roaring_bitmap_create / roaring_bitmap_copy; roaring_bitmap_andnot dereferences its own
-/// failed result, so that position is never failed.
-enum FilterBitmapAllocation : int64_t {
-  kRangeSelection,     // IntersectFiltersInto: empty bitmap for `> 0`
-  kRangeExcludedCopy,  // OrRangeBitmapInto: or_many of the one excluded value bitmap
-  kRangeAndNot,        // OrRangeBitmapInto: present minus excluded (not reported)
-  kPresenceSelection,  // IntersectFiltersInto: empty bitmap for IS NOT NULL
-  kEqualityUnion,      // BuildTypeUnionBitmap for `other != 1`
-  kFilterBitmapAllocationCount,
-};
-constexpr FilterBitmapAllocation kReportedFilterAllocations[] = {kRangeSelection, kRangeExcludedCopy,
-                                                                 kPresenceSelection, kEqualityUnion};
-
-/// A reported bitmap allocation failure at any filter call site, inside or outside
-/// Or*BitmapInto, leaves the rows identical to the per-document path.
+/// Each entry takes the range path the surviving candidate count selects, and a reported
+/// bitmap allocation failure at any filter call site leaves the rows identical to the
+/// per-document path.
 TEST_F(SearchPipelineFilterMatrixFallbackTest, ReportedAllocationFailureFallsBackToIdenticalRows) {
-  Corpus corpus = BuildFallbackCorpus();
-  auto* doc_store = corpus.doc_store.get();
-  const auto reference = ApplyFilters(corpus.large, filters_, doc_store);
-  ASSERT_FALSE(reference.empty());
+  for (const FallbackCase& fallback : {RangeOnBitmapCase(), RangePerDocumentCase()}) {
+    SCOPED_TRACE(fallback.name);
+    Corpus corpus = BuildFallbackCorpus(fallback.presence);
+    auto* doc_store = corpus.doc_store.get();
+    const auto& filters = fallback.filters;
+    const auto reference = ApplyFilters(corpus.large, filters, doc_store);
+    ASSERT_FALSE(reference.empty());
 
-  // The vector entry point first builds the candidate bitmap, which is reported as well.
-  ASSERT_EQ(CountBitmapAllocations([&] { ApplyFiltersWithBitmap(corpus.large, filters_, doc_store); }),
-            1 + kFilterBitmapAllocationCount);
-  std::vector<int64_t> vector_positions = {0};
-  for (auto site : kReportedFilterAllocations) {
-    vector_positions.push_back(1 + site);
-  }
-  for (int64_t position : vector_positions) {
-    SCOPED_TRACE("vector candidates, failed bitmap allocation " + std::to_string(position));
-    std::vector<DocId> filtered;
-    {
-      FailingRoaringAllocations failing(position, 1);
-      filtered = ApplyFiltersWithBitmap(corpus.large, filters_, doc_store);
-      EXPECT_EQ(FailingRoaringAllocations::Injected(), 1);
+    // The vector entry point first builds the candidate bitmap, which is reported as well.
+    ASSERT_EQ(CountBitmapAllocations([&] { ApplyFiltersWithBitmap(corpus.large, filters, doc_store); }),
+              1 + fallback.allocation_count);
+    ASSERT_EQ(
+        CountBitmapAllocations([&] {
+          EXPECT_TRUE(FilterBitmapCandidates(mygram::utils::MakeRoaringFromVector(corpus.large), filters, doc_store));
+        }),
+        1 + fallback.allocation_count);
+
+    std::vector<int64_t> vector_positions = {0};
+    for (int64_t site : fallback.reported) {
+      vector_positions.push_back(1 + site);
     }
-    EXPECT_EQ(filtered, reference);
-  }
-
-  for (auto site : kReportedFilterAllocations) {
-    SCOPED_TRACE("roaring candidates, failed bitmap allocation " + std::to_string(site));
-    auto candidates = mygram::utils::MakeRoaringFromVector(corpus.large);
-    ASSERT_NE(candidates, nullptr);
-    bool succeeded = false;
-    std::vector<DocId> filtered;
-    {
-      // One failure: the per-document retry can still allocate its result.
-      FailingRoaringAllocations failing(site, 1);
-      auto result = FilterBitmapCandidates(std::move(candidates), filters_, doc_store);
-      EXPECT_EQ(FailingRoaringAllocations::Injected(), 1);
-      succeeded = result.has_value();
-      if (succeeded) {
-        filtered = RoaringToVector(**result);
+    for (int64_t position : vector_positions) {
+      SCOPED_TRACE("vector candidates, failed bitmap allocation " + std::to_string(position));
+      std::vector<DocId> filtered;
+      {
+        FailingRoaringAllocations failing(position, 1);
+        filtered = ApplyFiltersWithBitmap(corpus.large, filters, doc_store);
+        EXPECT_EQ(FailingRoaringAllocations::Injected(), 1);
       }
+      EXPECT_EQ(filtered, reference);
     }
-    ASSERT_TRUE(succeeded);
-    EXPECT_EQ(filtered, reference);
+
+    for (int64_t site : fallback.reported) {
+      SCOPED_TRACE("roaring candidates, failed bitmap allocation " + std::to_string(site));
+      auto candidates = mygram::utils::MakeRoaringFromVector(corpus.large);
+      ASSERT_NE(candidates, nullptr);
+      bool succeeded = false;
+      std::vector<DocId> filtered;
+      {
+        // One failure: the per-document retry can still allocate its result.
+        FailingRoaringAllocations failing(site, 1);
+        auto result = FilterBitmapCandidates(std::move(candidates), filters, doc_store);
+        EXPECT_EQ(FailingRoaringAllocations::Injected(), 1);
+        succeeded = result.has_value();
+        if (succeeded) {
+          filtered = RoaringToVector(**result);
+        }
+      }
+      ASSERT_TRUE(succeeded);
+      EXPECT_EQ(filtered, reference);
+    }
   }
 }
 
 TEST_F(SearchPipelineFilterMatrixFallbackTest, RetryThatCannotAllocateReportsInternalError) {
-  Corpus corpus = BuildFallbackCorpus();
+  const FallbackCase fallback = RangeOnBitmapCase();
+  Corpus corpus = BuildFallbackCorpus(fallback.presence);
   auto candidates = mygram::utils::MakeRoaringFromVector(corpus.large);
   ASSERT_NE(candidates, nullptr);
   bool failed_with_internal_error = false;
   {
     // The range selection fails first, then the retry's result bitmap.
-    FailingRoaringAllocations failing(kRangeSelection);
-    auto result = FilterBitmapCandidates(std::move(candidates), filters_, corpus.doc_store.get());
+    FailingRoaringAllocations failing(kBitmapRangeSelection);
+    auto result = FilterBitmapCandidates(std::move(candidates), fallback.filters, corpus.doc_store.get());
     EXPECT_EQ(FailingRoaringAllocations::Injected(), 2);
     failed_with_internal_error =
         !result.has_value() && result.error().code() == mygram::utils::ErrorCode::kInternalError;
