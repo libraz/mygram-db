@@ -189,32 +189,27 @@ SyncOperationManager::~SyncOperationManager() {
 // in sync_threads_ while never holding sync_mutex_ across a thread join.
 //
 // Step 1 (under sync_mutex_):
-//   - Validate table existence and that no sync is currently is_running.
-//   - If a stale, non-joined std::thread is parked in sync_threads_ for this
-//     table (e.g. a previous SYNC ran to completion but its slot was never
-//     reaped), MOVE it out under the lock and tag the state as
-//     "JOINING_PREVIOUS". Concurrent StartSync/StopSync that look up this
-//     table observe is_running=false but a transitional status, which lets
-//     them give a clean error rather than racing into a partially-modified
-//     map state.
+//   - Validate table existence.
+//   - Claim the server-wide long-operation slot; the worker keeps it until it
+//     ends, so any concurrent StartSync, for any table, is refused here.
+//   - Set is_running=true and status "JOINING_PREVIOUS", and MOVE any stale,
+//     non-joined std::thread parked in sync_threads_ for this table out under
+//     the lock. SYNC STATUS observes the transitional status meanwhile.
 //
 // Step 2 (lock released): join the moved-out thread. This is purely a
 //   resource-cleanup step; no other locks are held.
 //
-// Step 3 (under sync_mutex_ again): re-validate that no concurrent caller
-//   has flipped is_running back to true (e.g. another StartSync that ran the
-//   same dance), initialize sync_states_[table_name], publish the new thread
-//   into sync_threads_ via std::thread, and mark syncing_tables_.
+// Step 3 (under sync_mutex_ again): check memory health, initialize
+//   sync_states_[table_name] to STARTING, mark syncing_tables_, and publish
+//   the new thread, which takes over the slot, into sync_threads_.
 //
 // Why we cannot hold sync_mutex_ across the previous_thread.join(): the
 // background BuildSnapshotAsync's terminal update_state lambda acquires
 // sync_mutex_ to publish "COMPLETED"/"FAILED". Holding sync_mutex_ here would
 // deadlock against that.
 //
-// Why JOINING_PREVIOUS: it ensures concurrent StartSync calls observe a
-// distinct, non-IDLE state during the join window and refuse to start a new
-// sync rather than seeing is_running=false and racing into a duplicate
-// thread launch.
+// Why JOINING_PREVIOUS: it gives the join window a distinct, non-IDLE status
+// for SYNC STATUS. Exclusion against a duplicate launch comes from the slot.
 mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager::StartSync(
     const std::string& table_name, SyncOrigin origin) {
   using mygram::utils::ErrorCode;
@@ -258,10 +253,12 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
 
     // Check if already running. is_running is true while a worker thread is
     // active OR while another StartSync is in its JOINING_PREVIOUS window.
+    // Unreachable outside InstallSyncThreadForTest: both states hold the slot claimed above.
     if (sync_states_[table_name].is_running) {
       return MakeUnexpected(
           MakeError(ErrorCode::kSyncAlreadyInProgress, "SYNC already in progress for '" + table_name + "'"));
     }
+    // Unreachable: JOINING_PREVIOUS lives only while its StartSync holds the slot claimed above.
     if (sync_states_[table_name].status == "JOINING_PREVIOUS") {
       return MakeUnexpected(MakeError(ErrorCode::kSyncAlreadyInProgress,
                                       "SYNC for '" + table_name + "' is being restarted; please retry shortly"));
