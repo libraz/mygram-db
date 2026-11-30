@@ -3393,6 +3393,15 @@ TEST(QueryParserTextlessTest, BoundaryInputsKeepTheirMeaning) {
                    "COUNT does not support SORT clause. Use SEARCH if you need sorted results.");
 }
 
+// Search text runs to the first clause keyword; once clauses start, any token
+// that is not one (quoted or not) is an unknown keyword.
+TEST(QueryParserTest, TokensOutsideClauseSyntaxFollowTheClauseOrderRule) {
+  EXPECT_EQ(ParseOk("SEARCH t term BOGUS 3").search_text, "term BOGUS 3");
+  ExpectParseError("SEARCH t term LIMIT 5 BOGUS", ErrorCode::kQuerySyntaxError, "Unknown keyword: BOGUS");
+  ExpectParseError("SEARCH t term LIMIT 5 \"FILTER\" c = 1", ErrorCode::kQuerySyntaxError, "Unknown keyword: FILTER");
+  ExpectParseError("SEARCH t alpha AND beta \"FILTER\" c = 1", ErrorCode::kQuerySyntaxError, "Unknown keyword: FILTER");
+}
+
 TEST(QueryParserTextlessTest, ClausesNeedingSearchTextAreRefusedInOrder) {
   const std::string highlight = "HIGHLIGHT requires search text";
   const std::string fuzzy = "FUZZY requires search text";
