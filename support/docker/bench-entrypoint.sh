@@ -9,10 +9,10 @@ MINOR=$(echo "$VERSION" | cut -d. -f2)
 
 echo "MygramDB version: ${VERSION:-unknown}"
 
-# v1.5+: enable verify_text post-filter to eliminate n-gram false positives
+# v1.5+: verify_text defaults to all, eliminating n-gram false positives
 if [ "${MAJOR:-0}" -gt 1 ] || { [ "${MAJOR:-0}" -eq 1 ] && [ "${MINOR:-0}" -ge 5 ]; }; then
     export MEMORY_VERIFY_TEXT="${MEMORY_VERIFY_TEXT:-all}"
-    echo "  verify_text: enabled (v1.5+)"
+    echo "  verify_text: ${MEMORY_VERIFY_TEXT}"
 fi
 
 exec /usr/local/bin/entrypoint.sh "$@"
