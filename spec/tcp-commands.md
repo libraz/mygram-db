@@ -317,10 +317,16 @@ SEARCH <table> [<search_text>] [AND <term>]... [NOT <term>]...
 - Minimum 2 tokens (`SEARCH` + table). Fewer → `ERROR 3000 SEARCH requires a table name`
   (`src/query/query_parser_commands.cpp`).
 - **Search text is optional.** See "Queries without search text" below.
-- **Clause order is not enforced.** After search text, the parser loops over remaining tokens
-  and dispatches on whichever clause keyword appears
-  (`src/query/query_parser_commands.cpp`). An unrecognized token in that position →
-  `ERROR 3000 Unknown keyword: <token>` (`src/query/query_parser_commands.cpp`).
+- **The search text ends at the first clause keyword.** It runs until an unquoted `FILTER`,
+  `SORT`, `LIMIT`, `OFFSET`, `HIGHLIGHT`, `FUZZY` or `FACET` outside parentheses, or an `AND` /
+  `NOT` when the text is not parsed as a boolean expression. Any other token before that point
+  is search text, so `SEARCH t term BOGUS 3` searches for `term BOGUS 3`
+  (`src/query/query_parser_commands.cpp`).
+- **Clause order is not enforced.** After the search text, the parser loops over the remaining
+  tokens and dispatches on whichever clause keyword appears. A token there that is not a
+  SEARCH clause — a word after a clause's arguments (`SEARCH t term LIMIT 5 BOGUS`), a quoted
+  token, or `FACET` → `ERROR 3000 Unknown keyword: <token>`
+  (`src/query/query_parser_commands.cpp`).
 - `AND` / `NOT` / `FILTER` accumulate. `SORT`, `HIGHLIGHT` and `FUZZY` may repeat; the last
   occurrence wins. `LIMIT` and `OFFSET` may appear **once only**.
 - `ORDER` anywhere in the command →
