@@ -4,6 +4,8 @@ FROM ubuntu:26.04 AS builder
 
 # Build argument for version (pass with --build-arg MYGRAMDB_VERSION=x.y.z)
 ARG MYGRAMDB_VERSION
+# Parallel compile jobs (pass with --build-arg BUILD_JOBS=n); defaults to every CPU the build sees
+ARG BUILD_JOBS
 
 # Set version as environment variable for CMake
 # If not provided, CMake will use git tag or default to 0.0.0
@@ -45,7 +47,7 @@ RUN mkdir -p build && cd build && \
           -DMYGRAMDB_PORTABLE_BUILD=ON \
           -DCMAKE_INSTALL_PREFIX=/usr/local \
           .. && \
-    make -j$(nproc) && \
+    make -j${BUILD_JOBS:-$(nproc)} && \
     make install DESTDIR=/install
 
 # Stage 2: Runtime - Minimal runtime image
