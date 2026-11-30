@@ -10,6 +10,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.14.0] - 2026-11-30
+
+`SEARCH` and `COUNT` work without search text, filters gain `IS NULL` and
+`IS NOT NULL`, and every filter operator can be evaluated on bitmaps. Under the
+early-stage SemVer policy the error-response changes ship in a minor release;
+well-formed queries return the same results.
+
+### Added
+
+- **Queries without search text** — TCP `SEARCH <table> [<search_text>] [clauses]` and `COUNT` cover every indexed row, narrowed by `FILTER`, with `NOT` rows removed. HTTP `q` is optional on `/search` and `/count`. These queries neither consult nor fill the query cache.
+- **`IS NULL` / `IS NOT NULL` filters** on TCP (`FILTER <col> IS NULL`) and HTTP (`{"col": {"op": "IS NULL"}}`). A value that could not be converted at ingest is not stored and matches `IS NULL`.
+- **Client library 2.1.0** — match-all query mode (`QueryMode::kMatchAll`, `MYGRAM_QUERY_MATCH_ALL`), the presence operators, C++ `Count(table, query, options)` accepting only `CountOptions` (`Count(table, query, {})` keeps selecting the term-vector overload) and C `mygramclient_count_with_options`. Additions only; the soname stays `libmygramclient.so.2`.
+- **`primary_key_order_exceptions_high` log event**, emitted once when more than 65,536 documents are out of primary-key order; `SYNC` reassigns document IDs in primary-key order.
+
+### Changed
+
+- **`HIGHLIGHT`, `FUZZY` and `SORT _score` without search text** return `3000`, `3000` and `3007` on both surfaces.
+- **Missing table name** — `SEARCH` and `COUNT` without a table return `<command> requires a table name`.
+- **HTTP `q` that is empty or only Unicode whitespace** returns 400 `3000` `Field 'q' must be non-empty` on `/search`, `/count` and `/facet`. An absent `q` succeeds.
+- **HTTP filter object without `value`** returns `3006 Missing filter value for column: <col>` instead of `Invalid filter value type for column: <col>`.
+- **The client library refuses an empty or Unicode-whitespace-only query** in literal and boolean mode with `7009` before sending.
+- **Filter evaluation** — `=`, `!=`, `IS NULL` and `IS NOT NULL` run on bitmaps first; ordering operators run per document when fewer than 4096 candidates remain and on bitmaps otherwise. Results are unchanged.
+
+### Performance
+
+- Release build, 2,000,000 rows, one machine: `COUNT` without conditions 0.02 ms; primary-key-order `SEARCH` pages 0.1–0.5 ms at any offset for the three measured shapes; an equality condition narrowing to a few thousand rows or fewer, followed by a range condition, about 0.1 ms or less (0.006–0.1 ms at 211 and 3,870 candidates). A range covering about half of a high-cardinality column still costs about 25 ms when 4096 or more candidates remain.
+- Pages in primary-key order sort only the matches whose document IDs are out of primary-key order.
+
+### Documentation
+
+- `spec/tcp-commands.md` states that `SEARCH` search text ends at the first unquoted clause keyword, and that a token after a clause has begun is `ERROR 3000 Unknown keyword`.
+- `spec/tcp-commands.md` and `spec/error-codes.md` state that only one `SYNC` runs at a time across all tables; a second one gets `4011` naming the running table.
+
+### Build
+
+- Docker `BUILD_JOBS` build argument caps the compile step's parallel jobs.
+- Benchmark: InnoDB buffer pool figures cover the run only, and the JSON key `environment.mysql_buffer_pool_after_run` is renamed to `environment.mysql_buffer_pool_run`; `BENCH_MYGRAMDB_IMAGE`, `BENCH_MYSQL_PORT` and `BENCH_MYGRAMDB_PORT` override the benchmark stack's image and host ports.
+
+**Detailed Release Notes**: [docs/releases/v1.14.0.md](docs/releases/v1.14.0.md)
+
 ## [1.13.0] - 2026-11-29
 
 The server opens its listeners before the initial load and loads tables in the
@@ -1118,7 +1158,8 @@ Initial release with core search engine functionality and MySQL replication supp
 
 ---
 
-[Unreleased]: https://github.com/libraz/mygram-db/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/libraz/mygram-db/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/libraz/mygram-db/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/libraz/mygram-db/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/libraz/mygram-db/compare/v1.11.1...v1.12.0
 [1.11.1]: https://github.com/libraz/mygram-db/compare/v1.11.0...v1.11.1
