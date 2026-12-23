@@ -240,7 +240,8 @@ else
       grep -E "^$PROJECT_DIR/src/.*warning:" >> "$WARNINGS_FILE" || true
 
     # Count warnings for this file
-    FILE_WARNINGS=$(grep -c "$RELATIVE_FILE.*warning:" "$WARNINGS_FILE" 2>/dev/null || echo "0")
+    # grep -c prints its own 0 when nothing matches.
+    FILE_WARNINGS=$(grep -c "$RELATIVE_FILE.*warning:" "$WARNINGS_FILE" || true)
 
     if [ "$FILE_WARNINGS" = "0" ]; then
       echo -e "${GREEN}OK${NC}"
