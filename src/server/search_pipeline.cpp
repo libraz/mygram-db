@@ -648,6 +648,9 @@ bool IntersectSorted(std::vector<storage::DocId>& accumulator, std::vector<stora
 
 std::vector<storage::DocId> SearchTermDocuments(const SearchTermInfo& term_info, index::Index* current_index,
                                                 storage::DocumentStore* current_doc_store) {
+  if (term_info.scanned_docs != nullptr) {
+    return *term_info.scanned_docs;
+  }
   if (term_info.ngrams.empty()) {
     return current_doc_store != nullptr
                ? query::SearchNormalizedSubstring(term_info.normalized_term, *current_doc_store)
@@ -787,8 +790,10 @@ void PopulateTermDocumentFrequency(SearchTermInfo& term_info, index::Index* curr
     return;
   }
   if (term_info.ngrams.empty()) {
-    // The same scan that answers such a term, so its frequency counts the documents it matched.
-    term_info.term_doc_freq = query::SearchNormalizedSubstring(term_info.normalized_term, *current_doc_store).size();
+    // The same scan answers such a term, so its frequency counts the documents it matched.
+    term_info.scanned_docs = std::make_shared<const std::vector<storage::DocId>>(
+        query::SearchNormalizedSubstring(term_info.normalized_term, *current_doc_store));
+    term_info.term_doc_freq = term_info.scanned_docs->size();
     return;
   }
   if (term_info.estimated_size == 0 || term_info.estimated_size == std::numeric_limits<size_t>::max()) {

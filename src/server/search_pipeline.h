@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <set>
 #include <string>
@@ -54,6 +55,9 @@ struct SearchTermInfo {
   /// matches it), so it must be excluded from empty-posting caching guards
   /// while its n-grams are still registered for future invalidation.
   bool is_not_term = false;
+  /// Documents containing a term too short for n-grams, kept when its frequency was counted so that
+  /// the search does not scan the texts again.
+  std::shared_ptr<const std::vector<storage::DocId>> scanned_docs = nullptr;
 };
 
 /// @brief Result of search pipeline execution (before pagination)

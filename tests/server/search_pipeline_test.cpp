@@ -540,6 +540,8 @@ TEST(SearchPipelineBM25Test, TermShorterThanNgramSizeCountsTheDocumentsItMatches
   ASSERT_TRUE(term_infos[0].ngrams.empty());
   EXPECT_EQ(term_infos[0].term_doc_freq, 2U);
   EXPECT_TRUE(term_infos[0].term_doc_freq_computed);
+  ASSERT_NE(term_infos[0].scanned_docs, nullptr) << "the search would scan the texts a second time";
+  EXPECT_EQ(term_infos[0].scanned_docs->size(), 2U);
 }
 
 TEST(SearchPipelineBM25Test, SynonymExpansionDoesNotComputeUnusedVariantDocumentFrequency) {
