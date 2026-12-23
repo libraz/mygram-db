@@ -403,6 +403,8 @@ if(USE_MYSQL AND MYSQL_FOUND)
     binlog_apply_allocation_failure_test.cpp
   )
 
+  target_compile_definitions(binlog_apply_allocation_failure_test PRIVATE MYGRAMDB_SYNC_TEST_HOOKS)
+
   target_link_libraries(binlog_apply_allocation_failure_test
     mygramdb_server
     GTest::gtest_main

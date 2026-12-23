@@ -1,6 +1,6 @@
 /**
  * @file binlog_apply_allocation_failure_test.cpp
- * @brief Applying a row while memory runs out stops replication, not the process
+ * @brief Running out of memory while a row is applied or a snapshot is built leaves the table whole
  *
  * Built as its own binary because it replaces the global operator new.
  */
@@ -29,6 +29,9 @@ std::atomic<size_t> g_first_size{0};
 std::atomic<int64_t> g_allowance{-1};
 /// Whether every allocation of any size fails once the counted one did.
 std::atomic<bool> g_memory_stays_exhausted{false};
+/// Only this thread's allocations count; null counts every thread's.
+std::atomic<const char*> g_failing_thread{nullptr};
+thread_local const char t_thread_mark = 0;
 
 struct SizeRange {
   size_t smallest;
@@ -47,6 +50,10 @@ void FailAllocation(SizeRange sizes, int64_t allowance) {
 }
 
 bool ShouldFail(size_t size) noexcept {
+  const char* failing_thread = g_failing_thread.load();
+  if (failing_thread != nullptr && failing_thread != &t_thread_mark) {
+    return false;
+  }
   size_t unset = 0;
   g_first_size.compare_exchange_strong(unset, size);
   if (g_memory_stays_exhausted.load() && g_allowance.load() == -1) {
@@ -86,15 +93,27 @@ void operator delete(void* ptr, size_t) noexcept {
 #include <mutex>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
+#include "fake_mysql_server.h"
 #include "index/posting_list.h"
 #include "mysql/binlog_event_processor.h"
+#include "server/sync_operation_manager.h"
 
 using namespace binlog_test;
 
 namespace {
+
+/// Exactly what the index allocates for a term it has not seen. A wider range
+/// would also hit hash tables, which cannot be destroyed after a failed growth.
+SizeRange NewPostingList() {
+  g_first_size = 0;
+  const auto posting = std::make_shared<index::PostingList>();
+  const size_t size = g_first_size.load();
+  return {size, size};
+}
 
 constexpr const char* kAppliedGtid = "ffffffff-0000-0000-0000-000000000001:1";
 
@@ -211,15 +230,6 @@ class BinlogApplyReplayTest : public BinlogReaderFixture {
     doc_store_.Clear();
     stats_.Reset();
     ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "neighbour", 1, kNeighbourText)));
-  }
-
-  /// Exactly what the index allocates for a term it has not seen. A wider range
-  /// would also hit hash tables, which cannot be destroyed after a failed growth.
-  static SizeRange NewPostingList() {
-    g_first_size = 0;
-    const auto posting = std::make_shared<index::PostingList>();
-    const size_t size = g_first_size.load();
-    return {size, size};
   }
 
   bool Apply(const BinlogEvent& event) {
@@ -387,6 +397,83 @@ TEST_F(BinlogApplyReplayDeathTest, AnUndoThatFailsEndsTheProcess) {
   EXPECT_EXIT(ApplyWithMemoryGone(posting_list, insert), aborts, "");
   EXPECT_EXIT(ApplyWithMemoryGone(posting_list, update), aborts, "");
   EXPECT_EXIT(ApplyWithMemoryGone(StringOfLength(kPrimaryKeyLength), remove), aborts, "");
+}
+
+/**
+ * @brief A SYNC whose snapshot build runs out of memory fails and leaves the live table as it was
+ */
+TEST(SnapshotBuildAllocationFailureTest, ASyncCutShortInTheIndexLeavesTheLiveTableUntouched) {
+  using Row = std::vector<std::optional<std::string>>;
+  constexpr size_t kSnapshotTerms = 10;
+  constexpr const char* kLiveText = "live";
+  mygramdb::mysql::testing::FakeMysqlServer::Session session;
+  session.answers = {{"@@GLOBAL.gtid_mode", {Row{"ON"}}},
+                     {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                     {"IS_NULLABLE", {Row{"NO"}}},
+                     {"@@GLOBAL.gtid_executed", {Row{kAppliedGtid}}},
+                     {"ORDER BY", {Row{"1", "abcdef"}, Row{"2", "uvwxyz"}}, {"id", "content"}}};
+  mygramdb::mysql::testing::FakeMysqlServer source({session});
+
+  config::Config config;
+  config.mysql.host = "127.0.0.1";
+  config.mysql.port = source.port();
+  config.mysql.user = "test";
+  config.mysql.database = "app";
+  config.replication.enable = false;
+
+  server::TableContext table;
+  table.name = "articles";
+  table.config.name = "articles";
+  table.config.database = "app";
+  table.config.primary_key = "id";
+  table.config.text_source.column = "content";
+  table.index = std::make_unique<index::Index>(2);
+  table.doc_store = std::make_unique<storage::DocumentStore>();
+  ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(BinlogEvent::CreateInsert("articles", "1", kLiveText, kAppliedGtid),
+                                                 *table.index, *table.doc_store, table.config, config.mysql, nullptr,
+                                                 nullptr, &table.bm25_stats));
+  const std::vector<DocId> live_result = table.index->SearchAnd({"li", "iv", "ve"});
+  ASSERT_EQ(live_result.size(), 1U);
+
+  const std::unordered_map<std::string, server::TableContext*> tables = {{"articles", &table}};
+  server::SyncOperationManager manager(tables, &config, nullptr);
+  const SizeRange posting_list = NewPostingList();
+
+  constexpr int64_t kMaxFailures = 500;
+  size_t memory_failures = 0;
+  int64_t failures = 0;
+  for (; failures < kMaxFailures; ++failures) {
+    SCOPED_TRACE("allocation " + std::to_string(failures));
+    manager.SetBeforeWorkerStartHookForTest([posting_list, failures] {
+      g_failing_thread = &t_thread_mark;
+      FailAllocation(posting_list, failures);
+    });
+    ASSERT_TRUE(manager.StartSync("articles"));
+    ASSERT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+    const bool reached = g_allowance.exchange(-1) == -1;
+    g_failing_thread = nullptr;
+    const std::string status = manager.GetSyncStatus();
+    if (!reached) {
+      EXPECT_NE(status.find("status=COMPLETED rows=2"), std::string::npos) << status;
+      break;
+    }
+    ASSERT_NE(status.find("status=FAILED"), std::string::npos) << status;
+    memory_failures += status.find("bad_alloc") != std::string::npos ? 1 : 0;
+
+    EXPECT_EQ(table.index->SearchAnd({"li", "iv", "ve"}), live_result);
+    EXPECT_TRUE(table.index->SearchOr({"ab", "bc", "cd", "de", "ef", "uv", "vw", "wx", "xy", "yz"}).empty());
+    EXPECT_EQ(table.index->TermCount(), 3U);
+    EXPECT_EQ(table.doc_store->Size(), 1U);
+    EXPECT_EQ(table.doc_store->GetNormalizedText(live_result.front()), kLiveText);
+    EXPECT_EQ(table.bm25_stats.doc_count.load(), 1U);
+    EXPECT_EQ(table.bm25_stats.total_doc_length.load(), std::string(kLiveText).size());
+  }
+  EXPECT_LT(failures, kMaxFailures);
+  EXPECT_GE(memory_failures, kSnapshotTerms) << "the index step was not cut short at every term";
+
+  // The control: the same SYNC with memory to spare replaces the table.
+  EXPECT_EQ(table.doc_store->Size(), 2U);
+  EXPECT_TRUE(table.index->SearchOr({"li", "iv", "ve"}).empty());
 }
 
 }  // namespace

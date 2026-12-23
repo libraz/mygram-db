@@ -34,6 +34,7 @@ class FakeMysqlServer {
   struct Answer {
     std::string match;
     std::vector<std::vector<std::optional<std::string>>> rows;
+    std::vector<std::string> columns = {};  ///< Column names; every column is "value" without them
   };
 
   /// How one accepted connection treats statements containing `match`.
@@ -183,7 +184,8 @@ class FakeMysqlServer {
     WritePacket(fd, std::string(1, static_cast<char>(columns)), sequence++);
     for (size_t i = 0; i < columns; ++i) {
       std::string definition;
-      for (const char* text : {"def", "", "", "", "value", ""}) {
+      const char* name = answer.columns.empty() ? "value" : answer.columns.at(i).c_str();
+      for (const char* text : {"def", "", "", "", name, ""}) {
         AppendText(definition, text);
       }
       // Fixed part: utf8mb4, length 255, VAR_STRING, no flags, no decimals
