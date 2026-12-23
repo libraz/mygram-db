@@ -29,12 +29,14 @@
 #include "config/config_help.h"
 #include "query/query_normalizer.h"
 #include "query/query_parser.h"
+#include "support/cache_insert.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/structured_log.h"
 
 using namespace mygramdb::config;
 using namespace mygram::utils;
+using mygramdb::testing::InsertCacheEntry;
 
 namespace {
 
@@ -1698,7 +1700,7 @@ TEST(RuntimeVariableManagerTest, InvalidBatchLeavesCachePayloadAndRuntimeStateUn
   ngram_configs.emplace("docs", ngram_config);
   mygramdb::cache::CacheManager cache_manager(config.cache, std::move(ngram_configs));
   const auto query = CreateCacheTestQuery();
-  ASSERT_TRUE(cache_manager.Insert(query, {1, 2}, {"sam", "amp", "mpl", "ple"}, 15.0));
+  ASSERT_TRUE(InsertCacheEntry(cache_manager, query, {1, 2}, {"sam", "amp", "mpl", "ple"}, 15.0));
   ASSERT_TRUE(cache_manager.Lookup(query).has_value());
 
   auto manager = std::move(

@@ -31,10 +31,13 @@
 #include "config/config.h"
 #include "query/query_normalizer.h"
 #include "query/query_parser.h"
+#include "support/cache_insert.h"
 #include "support/deterministic_gate.h"
 #include "utils/fd_guard.h"
 
 namespace mygramdb::cache {
+
+using mygramdb::testing::InsertCacheEntry;
 
 namespace {
 
@@ -145,7 +148,7 @@ TEST(CacheManagerTest, BasicWorkflow) {
   std::vector<std::string> ngrams = {"ang", "gol", "lan", "ola"};
 
   // Insert
-  EXPECT_TRUE(mgr.Insert(query, result, ngrams, 15.0));
+  EXPECT_TRUE(InsertCacheEntry(mgr, query, result, ngrams, 15.0));
 
   // Lookup - should hit
   auto cached = mgr.Lookup(query);
@@ -173,13 +176,13 @@ TEST(CacheManagerTest, FacetAndSearchShareUnderlyingDocIdEntry) {
   facet.facet_column = "category";
 
   const std::vector<DocId> result = {1, 2, 3};
-  ASSERT_TRUE(mgr.Insert(search, result, {"gol", "ola", "lan", "ang"}, 1.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, search, result, {"gol", "ola", "lan", "ang"}, 1.0));
   auto facet_hit = mgr.Lookup(facet);
   ASSERT_TRUE(facet_hit.has_value());
   EXPECT_EQ(*facet_hit, result);
 
   mgr.Clear();
-  ASSERT_TRUE(mgr.Insert(facet, result, {"gol", "ola", "lan", "ang"}, 1.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, facet, result, {"gol", "ola", "lan", "ang"}, 1.0));
   auto search_hit = mgr.Lookup(search);
   ASSERT_TRUE(search_hit.has_value());
   EXPECT_EQ(*search_hit, result);
@@ -193,7 +196,7 @@ TEST(CacheManagerTest, ConditionalEraseDoesNotRemoveReinsertedGeneration) {
   CacheManager mgr(config, CreateTestNgramConfigs(3, 2));
 
   const auto query = CreateQuery("posts", "stale");
-  ASSERT_TRUE(mgr.Insert(query, {1}, {"sta", "tal", "ale"}, 1.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, query, {1}, {"sta", "tal", "ale"}, 1.0));
   auto old = mgr.LookupWithMetadata(query);
   ASSERT_TRUE(old.has_value());
   ASSERT_NE(old->entry_generation, 0U);
@@ -202,7 +205,7 @@ TEST(CacheManagerTest, ConditionalEraseDoesNotRemoveReinsertedGeneration) {
   const auto after_stale_erase = mgr.GetStatistics();
   EXPECT_EQ(after_stale_erase.stale_entry_removals, 1U);
   EXPECT_EQ(after_stale_erase.invalidations_deferred, 0U);
-  ASSERT_TRUE(mgr.Insert(query, {2}, {"sta", "tal", "ale"}, 1.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, query, {2}, {"sta", "tal", "ale"}, 1.0));
   EXPECT_FALSE(mgr.Erase(query, old->entry_generation));
 
   auto current = mgr.Lookup(query);
@@ -224,7 +227,7 @@ TEST(CacheManagerTest, WorkerStartFailureKeepsCacheDisabledAtConstructionAndEnab
   EXPECT_FALSE(mgr.IsEnabled());
 
   auto query = CreateQuery("posts", "golang");
-  EXPECT_FALSE(mgr.Insert(query, {1, 2, 3}, {"gol", "ola", "lan", "ang"}, 15.0));
+  EXPECT_FALSE(InsertCacheEntry(mgr, query, {1, 2, 3}, {"gol", "ola", "lan", "ang"}, 15.0));
 }
 
 TEST(CacheManagerTest, ConcurrentEnableDisableSerializesWholeLifecycleTransition) {
@@ -558,7 +561,7 @@ TEST(CacheManagerTest, EmptyTextMutationInvalidatesTopLevelNotResidentAndPending
   auto query = CreateQuery("posts", "positive search");
   query.not_terms = {"excluded"};
   RefreshCanonicalCacheKey(query);
-  ASSERT_TRUE(mgr.Insert(query, {1, 2}, {"pos", "osi"}, 15.0, 3, 2, true));
+  ASSERT_TRUE(InsertCacheEntry(mgr, query, {1, 2}, {"pos", "osi"}, 15.0, 3, 2, true));
   auto pending = mgr.BeginInsert(query, {"pos", "osi"}, 3, 2, true);
   ASSERT_TRUE(pending.has_value());
 
@@ -575,7 +578,7 @@ TEST(CacheManagerTest, EmptyTextMutationInvalidatesTopLevelNotResidentAndPending
   EXPECT_EQ(mgr.GetStatistics().invalidation_index_memory_bytes, 0U);
 }
 
-TEST(CacheManagerTest, ExpirationBeforeLegacyRegistrationDoesNotLeavePhantomMetadata) {
+TEST(CacheManagerTest, ExpirationBeforeRegistrationDoesNotLeavePhantomMetadata) {
   config::CacheConfig config;
   config.enabled = true;
   config.max_memory_bytes = 10 * 1024 * 1024;
@@ -585,11 +588,12 @@ TEST(CacheManagerTest, ExpirationBeforeLegacyRegistrationDoesNotLeavePhantomMeta
   const auto query = CreateQuery("posts", "ttl registration race");
   mygramdb::testing::DeterministicGate payload_inserted;
   mgr.SetAfterQueryCacheInsertHookForTest([&] { payload_inserted.ArriveAndWait(); });
-  auto insert = std::async(std::launch::async, [&] { return mgr.Insert(query, {1, 2}, {"ttl"}, 15.0, 3, 2, true); });
+  auto insert =
+      std::async(std::launch::async, [&] { return InsertCacheEntry(mgr, query, {1, 2}, {"ttl"}, 15.0, 3, 2, true); });
   auto release_gate_on_exit = mygramdb::utils::ScopeGuard([&] { payload_inserted.Release(); });
   ASSERT_TRUE(payload_inserted.WaitUntilArrived(std::chrono::seconds(2)));
 
-  // Keep the legacy insert between QueryCache::Insert and invalidation
+  // Keep the insert between the payload insert and the invalidation
   // registration until the real LRU worker expires the payload and fires its
   // callback while there is still no reverse-index entry to remove.
   std::this_thread::sleep_for(std::chrono::milliseconds(1200));
@@ -612,7 +616,7 @@ TEST(CacheManagerTest, PendingBudgetRejectionDoesNotEvictResidentAndCountsOnce) 
   config.max_memory_bytes = 16 * 1024;
   CacheManager mgr(config, CreateTestNgramConfigs(3, 2));
   const auto resident_query = CreateQuery("posts", "resident query");
-  ASSERT_TRUE(mgr.Insert(resident_query, {1, 2}, {"res"}, 15.0, 3, 2, true));
+  ASSERT_TRUE(InsertCacheEntry(mgr, resident_query, {1, 2}, {"res"}, 15.0, 3, 2, true));
 
   auto pending_query = CreateQuery("posts", "large pending query");
   std::vector<std::string> ngrams;
@@ -662,13 +666,13 @@ TEST(CacheManagerTest, PreciseInvalidation) {
   auto query1 = CreateQuery("posts", "golang");
   std::vector<DocId> result1 = {1, 2, 3};
   std::vector<std::string> ngrams1 = {"ang", "gol", "lan", "ola"};
-  mgr.Insert(query1, result1, ngrams1, 15.0);
+  InsertCacheEntry(mgr, query1, result1, ngrams1, 15.0);
 
   // Query 2: "python"
   auto query2 = CreateQuery("posts", "python");
   std::vector<DocId> result2 = {4, 5, 6};
   std::vector<std::string> ngrams2 = {"hon", "pyt", "tho", "yth"};
-  mgr.Insert(query2, result2, ngrams2, 15.0);
+  InsertCacheEntry(mgr, query2, result2, ngrams2, 15.0);
 
   // INSERT document with "golang" - should only invalidate query1
   mgr.Invalidate("posts", "", "golang tutorial");
@@ -693,16 +697,16 @@ TEST(CacheManagerTest, TableInvalidationStrategyClearsOnlyModifiedTable) {
   auto posts_query1 = CreateQuery("posts", "golang");
   std::vector<DocId> posts_result1 = {1, 2, 3};
   std::vector<std::string> posts_ngrams1 = {"ang", "gol", "lan", "ola"};
-  EXPECT_TRUE(mgr.Insert(posts_query1, posts_result1, posts_ngrams1, 15.0));
+  EXPECT_TRUE(InsertCacheEntry(mgr, posts_query1, posts_result1, posts_ngrams1, 15.0));
 
   auto posts_query2 = CreateQuery("posts", "python");
   std::vector<DocId> posts_result2 = {4, 5, 6};
   std::vector<std::string> posts_ngrams2 = {"hon", "pyt", "tho", "yth"};
-  EXPECT_TRUE(mgr.Insert(posts_query2, posts_result2, posts_ngrams2, 15.0));
+  EXPECT_TRUE(InsertCacheEntry(mgr, posts_query2, posts_result2, posts_ngrams2, 15.0));
 
   auto comments_query = CreateQuery("comments", "python");
   std::vector<DocId> comments_result = {7, 8};
-  EXPECT_TRUE(mgr.Insert(comments_query, comments_result, posts_ngrams2, 15.0));
+  EXPECT_TRUE(InsertCacheEntry(mgr, comments_query, comments_result, posts_ngrams2, 15.0));
 
   mgr.Invalidate("posts", "", "golang tutorial");
 
@@ -727,13 +731,13 @@ TEST(CacheManagerTest, UpdateInvalidation) {
   auto query1 = CreateQuery("posts", "rust");
   std::vector<DocId> result1 = {1, 2};
   std::vector<std::string> ngrams1 = {"rus", "ust"};
-  mgr.Insert(query1, result1, ngrams1, 15.0);
+  InsertCacheEntry(mgr, query1, result1, ngrams1, 15.0);
 
   // Query for "golang"
   auto query2 = CreateQuery("posts", "golang");
   std::vector<DocId> result2 = {3, 4};
   std::vector<std::string> ngrams2 = {"ang", "gol", "lan", "ola"};
-  mgr.Insert(query2, result2, ngrams2, 15.0);
+  InsertCacheEntry(mgr, query2, result2, ngrams2, 15.0);
 
   // UPDATE: change "rust" to "golang"
   mgr.Invalidate("posts", "rust tutorial", "golang tutorial");
@@ -759,13 +763,13 @@ TEST(CacheManagerTest, DeleteInvalidation) {
   auto query1 = CreateQuery("posts", "docker");
   std::vector<DocId> result1 = {1, 2};
   std::vector<std::string> ngrams1 = {"cke", "doc", "ker", "ock"};
-  mgr.Insert(query1, result1, ngrams1, 15.0);
+  InsertCacheEntry(mgr, query1, result1, ngrams1, 15.0);
 
   // Query for "kubernetes"
   auto query2 = CreateQuery("posts", "kubernetes");
   std::vector<DocId> result2 = {3, 4};
   std::vector<std::string> ngrams2 = {"ber", "ern", "ete", "kub", "net", "rne", "tes", "ube"};
-  mgr.Insert(query2, result2, ngrams2, 15.0);
+  InsertCacheEntry(mgr, query2, result2, ngrams2, 15.0);
 
   // DELETE document with "docker"
   mgr.Invalidate("posts", "docker container", "");
@@ -791,12 +795,12 @@ TEST(CacheManagerTest, TableIsolation) {
   auto query1 = CreateQuery("posts", "golang");
   std::vector<DocId> result1 = {1, 2};
   std::vector<std::string> ngrams = {"ang", "gol", "lan", "ola"};
-  mgr.Insert(query1, result1, ngrams, 15.0);
+  InsertCacheEntry(mgr, query1, result1, ngrams, 15.0);
 
   // Query for "comments" table with same search text
   auto query2 = CreateQuery("comments", "golang");
   std::vector<DocId> result2 = {3, 4};
-  mgr.Insert(query2, result2, ngrams, 15.0);
+  InsertCacheEntry(mgr, query2, result2, ngrams, 15.0);
 
   // INSERT into "posts" table only
   mgr.Invalidate("posts", "", "golang tips");
@@ -822,10 +826,10 @@ TEST(CacheManagerTest, ClearTable) {
 
   // Insert into multiple tables
   auto query1 = CreateQuery("posts", "test");
-  mgr.Insert(query1, {1, 2}, ngrams, 15.0);
+  InsertCacheEntry(mgr, query1, {1, 2}, ngrams, 15.0);
 
   auto query2 = CreateQuery("comments", "test");
-  mgr.Insert(query2, {3, 4}, ngrams, 15.0);
+  InsertCacheEntry(mgr, query2, {3, 4}, ngrams, 15.0);
 
   // Clear only "posts" table
   mgr.ClearTable("posts");
@@ -852,10 +856,10 @@ TEST(CacheManagerTest, ClearAll) {
   std::vector<std::string> ngrams = {"est", "tes"};
 
   auto query1 = CreateQuery("posts", "test");
-  mgr.Insert(query1, {1, 2}, ngrams, 15.0);
+  InsertCacheEntry(mgr, query1, {1, 2}, ngrams, 15.0);
 
   auto query2 = CreateQuery("comments", "test");
-  mgr.Insert(query2, {3, 4}, ngrams, 15.0);
+  InsertCacheEntry(mgr, query2, {3, 4}, ngrams, 15.0);
 
   // Clear all
   mgr.Clear();
@@ -885,7 +889,7 @@ TEST(CacheManagerTest, EnableDisable) {
   std::vector<std::string> ngrams = {"est", "tes"};
 
   // Insert while enabled
-  mgr.Insert(query, {1, 2}, ngrams, 15.0);
+  InsertCacheEntry(mgr, query, {1, 2}, ngrams, 15.0);
   EXPECT_TRUE(mgr.Lookup(query).has_value());
 
   // Disable
@@ -903,7 +907,7 @@ TEST(CacheManagerTest, EnableDisable) {
   EXPECT_FALSE(mgr.Lookup(query).has_value());
 
   // Re-inserting should succeed and be visible
-  mgr.Insert(query, {1, 2}, ngrams, 15.0);
+  InsertCacheEntry(mgr, query, {1, 2}, ngrams, 15.0);
   EXPECT_TRUE(mgr.Lookup(query).has_value());
 }
 
@@ -915,7 +919,7 @@ TEST(CacheManagerTest, DisableRetainsDiagnosticStatistics) {
   CacheManager mgr(config, CreateTestNgramConfigs(3, 2));
   const auto query = CreateQuery("posts", "test");
   const std::vector<std::string> ngrams = {"est", "tes"};
-  ASSERT_TRUE(mgr.Insert(query, {1, 2}, ngrams, 15.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, query, {1, 2}, ngrams, 15.0));
   ASSERT_TRUE(mgr.Lookup(query).has_value());
   const auto stats_before_disable = mgr.GetStatistics();
   ASSERT_GT(stats_before_disable.total_queries, 0U);
@@ -953,7 +957,7 @@ TEST(CacheManagerTest, DisableClearsCacheToAvoidStaleness) {
   std::vector<query::Query> queries;
   for (int i = 0; i < 5; ++i) {
     auto query = CreateQuery("posts", "test_" + std::to_string(i));
-    ASSERT_TRUE(mgr.Insert(query, {static_cast<DocId>(i)}, ngrams, 15.0));
+    ASSERT_TRUE(InsertCacheEntry(mgr, query, {static_cast<DocId>(i)}, ngrams, 15.0));
     queries.push_back(query);
   }
 
@@ -999,7 +1003,7 @@ TEST(CacheManagerTest, Statistics) {
   std::vector<std::string> ngrams = {"est", "tes"};
 
   // Insert
-  mgr.Insert(query, {1, 2, 3}, ngrams, 15.0);
+  InsertCacheEntry(mgr, query, {1, 2, 3}, ngrams, 15.0);
 
   // Hit
   EXPECT_TRUE(mgr.Lookup(query).has_value());
@@ -1032,10 +1036,10 @@ TEST(CacheManagerTest, MinQueryCostThreshold) {
   std::vector<std::string> ngrams = {"est", "tes"};
 
   // Try to insert query with cost < threshold (should fail)
-  EXPECT_FALSE(mgr.Insert(query, {1, 2, 3}, ngrams, 10.0));
+  EXPECT_FALSE(InsertCacheEntry(mgr, query, {1, 2, 3}, ngrams, 10.0));
 
   // Insert query with cost >= threshold (should succeed)
-  EXPECT_TRUE(mgr.Insert(query, {1, 2, 3}, ngrams, 25.0));
+  EXPECT_TRUE(InsertCacheEntry(mgr, query, {1, 2, 3}, ngrams, 25.0));
 }
 
 /**
@@ -1060,7 +1064,7 @@ TEST(CacheManagerTest, EnableWhenDisabledAtStartup) {
 
   auto query = CreateQuery("posts", "test");
   std::vector<std::string> ngrams = {"est", "tes"};
-  EXPECT_TRUE(mgr.Insert(query, {1, 2, 3}, ngrams, 25.0));
+  EXPECT_TRUE(InsertCacheEntry(mgr, query, {1, 2, 3}, ngrams, 25.0));
 
   auto result = mgr.Lookup(query);
   ASSERT_TRUE(result.has_value());
@@ -1090,14 +1094,14 @@ TEST(CacheManagerTest, PerTableNgramSettings) {
   std::vector<DocId> result1 = {1, 2, 3};
   // With ngram_size=3, "test" generates: "tes", "est"
   std::vector<std::string> ngrams1 = {"est", "tes"};
-  mgr.Insert(query1, result1, ngrams1, 15.0);
+  InsertCacheEntry(mgr, query1, result1, ngrams1, 15.0);
 
   // Cache query for "comments" table (ngram_size=2)
   auto query2 = CreateQuery("comments", "test");
   std::vector<DocId> result2 = {4, 5, 6};
   // With ngram_size=2, "test" generates: "te", "es", "st"
   std::vector<std::string> ngrams2 = {"es", "st", "te"};
-  mgr.Insert(query2, result2, ngrams2, 15.0);
+  InsertCacheEntry(mgr, query2, result2, ngrams2, 15.0);
 
   // Verify both queries are cached
   EXPECT_TRUE(mgr.Lookup(query1).has_value());
@@ -1155,7 +1159,7 @@ TEST(CacheManagerTest, LRUEvictionCleansUpMetadata) {
     }
 
     std::vector<std::string> ngrams = {"est", "tes", "test"};
-    cache_mgr.Insert(query, result, ngrams, 10.0);
+    InsertCacheEntry(cache_mgr, query, result, ngrams, 10.0);
     queries.push_back(query);
   }
 
@@ -1179,7 +1183,7 @@ TEST(CacheManagerTest, LRUEvictionCleansUpMetadata) {
     }
 
     std::vector<std::string> ngrams = {"est", "tes", "test"};
-    cache_mgr.Insert(query, result, ngrams, 10.0);
+    InsertCacheEntry(cache_mgr, query, result, ngrams, 10.0);
   }
 
   // Verify cache is still functional
@@ -1192,7 +1196,7 @@ TEST(CacheManagerTest, LRUEvictionCleansUpMetadata) {
   std::vector<DocId> new_result = {999};
   std::vector<std::string> new_ngrams = {"ate", "lat", "test"};
 
-  ASSERT_TRUE(cache_mgr.Insert(new_query, new_result, new_ngrams, 10.0));
+  ASSERT_TRUE(InsertCacheEntry(cache_mgr, new_query, new_result, new_ngrams, 10.0));
 
   // Lookup should work
   auto cached = cache_mgr.Lookup(new_query);
@@ -1235,7 +1239,7 @@ TEST(CacheManagerTest, DestructorSafeWithShortTTLEntries) {
         result.push_back(static_cast<DocId>(i * 100 + j));
       }
       std::vector<std::string> ngrams = {"des", "est", "str", "tru"};
-      mgr.Insert(query, result, ngrams, 15.0);
+      InsertCacheEntry(mgr, query, result, ngrams, 15.0);
     }
 
     // Wait for some entries to expire via TTL
@@ -1283,7 +1287,7 @@ TEST(CacheManagerTest, ClearDoesNotLeavePhantomInvalidationMetadata) {
         auto query = CreateQuery("posts", "phantom_" + std::to_string(t) + "_" + std::to_string(counter));
         std::vector<DocId> result = {static_cast<DocId>(counter)};
         std::vector<std::string> ngrams = {"pha", "han", "ant"};
-        mgr.Insert(query, result, ngrams, 15.0);
+        InsertCacheEntry(mgr, query, result, ngrams, 15.0);
         ++counter;
       }
     });
@@ -1326,7 +1330,7 @@ TEST(CacheManagerTest, ClearWaitsForAtomicInsertRegistrationBoundary) {
     mgr.SetAfterQueryCacheInsertHookForTest([&]() { insert_gate.ArriveAndWait(); });
 
     const auto query = CreateQuery("posts", "deterministic_clear_insert_" + std::to_string(repetition));
-    auto insert = std::async(std::launch::async, [&]() { return mgr.Insert(query, {1}, {"det"}, 1.0); });
+    auto insert = std::async(std::launch::async, [&]() { return InsertCacheEntry(mgr, query, {1}, {"det"}, 1.0); });
     auto release_gate_on_exit = mygramdb::utils::ScopeGuard([&] { insert_gate.Release(); });
     ASSERT_TRUE(insert_gate.WaitUntilArrived(std::chrono::seconds(2))) << repetition;
 
@@ -1368,7 +1372,7 @@ TEST(CacheManagerTest, DestructorSafeWithActiveEvictions) {
         result.push_back(static_cast<DocId>(i * 1000 + j));
       }
       std::vector<std::string> ngrams = {"evi", "ict", "vic"};
-      mgr.Insert(query, result, ngrams, 10.0);
+      InsertCacheEntry(mgr, query, result, ngrams, 10.0);
     }
 
     // Destructor runs here with eviction callbacks potentially still active
@@ -1394,10 +1398,10 @@ TEST(CacheManagerTest, RejectsNonCanonicalPrecomputedCacheKey) {
 
   std::vector<DocId> results = {1, 2, 3};
   std::vector<std::string> ngrams = {"tes", "est"};
-  EXPECT_FALSE(mgr.Insert(query, results, ngrams, 15.0, 3, 2, true));
+  EXPECT_FALSE(InsertCacheEntry(mgr, query, results, ngrams, 15.0, 3, 2, true));
   EXPECT_FALSE(mgr.Lookup(query).has_value());
 
-  ASSERT_TRUE(mgr.Insert(canonical_query, results, ngrams, 15.0, 3, 2, true));
+  ASSERT_TRUE(InsertCacheEntry(mgr, canonical_query, results, ngrams, 15.0, 3, 2, true));
   ASSERT_TRUE(mgr.Lookup(canonical_query).has_value());
   EXPECT_EQ(*mgr.Lookup(canonical_query), results);
 }
@@ -1415,7 +1419,7 @@ TEST(CacheManagerTest, ExactCaseTableIdentitiesDoNotShareEntries) {
 
   auto upper = CreateQuery("Db.Users", "alice");
   auto lower = CreateQuery("db.users", "alice");
-  ASSERT_TRUE(mgr.Insert(upper, {1, 2}, {"ali", "lic", "ice"}, 1.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, upper, {1, 2}, {"ali", "lic", "ice"}, 1.0));
 
   EXPECT_FALSE(mgr.Lookup(lower).has_value());
   ASSERT_TRUE(mgr.Lookup(upper).has_value());
@@ -1453,7 +1457,7 @@ TEST(CacheManagerTest, DisableConcurrentInsertNoResidualEntries) {
     auto query = CreateQuery("posts", "warm_" + std::to_string(i));
     std::vector<DocId> result = {static_cast<DocId>(i)};
     std::vector<std::string> ngrams = {"war", "arm"};
-    ASSERT_TRUE(mgr.Insert(query, result, ngrams, 15.0));
+    ASSERT_TRUE(InsertCacheEntry(mgr, query, result, ngrams, 15.0));
     queries.push_back(query);
   }
 
@@ -1468,7 +1472,7 @@ TEST(CacheManagerTest, DisableConcurrentInsertNoResidualEntries) {
       auto query = CreateQuery("posts", "race_" + std::to_string(counter));
       std::vector<DocId> result = {static_cast<DocId>(counter)};
       std::vector<std::string> ngrams = {"rac", "ace"};
-      const bool ok = mgr.Insert(query, result, ngrams, 15.0);
+      const bool ok = InsertCacheEntry(mgr, query, result, ngrams, 15.0);
       insert_attempts.fetch_add(1, std::memory_order_relaxed);
       if (ok) {
         insert_successes.fetch_add(1, std::memory_order_relaxed);
@@ -1539,7 +1543,7 @@ TEST(CacheManagerTest, EnableThenImmediateInvalidateDelivers) {
   ASSERT_TRUE(mgr.IsEnabled());
 
   // Insert AFTER the Disable/Enable cycle.
-  ASSERT_TRUE(mgr.Insert(query, result, ngrams, 15.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, query, result, ngrams, 15.0));
   ASSERT_TRUE(mgr.Lookup(query).has_value());
 
   // Immediately invalidate; it must not be dropped by a stale stopped_
@@ -1571,7 +1575,7 @@ TEST(CacheManagerTest, DisableEnableCycleInvalidationStillWorks) {
     auto query = CreateQuery("posts", "cycle_" + std::to_string(cycle));
     std::vector<DocId> result = {static_cast<DocId>(cycle)};
     std::vector<std::string> ngrams = {"cyc", "ycl"};
-    ASSERT_TRUE(mgr.Insert(query, result, ngrams, 15.0));
+    ASSERT_TRUE(InsertCacheEntry(mgr, query, result, ngrams, 15.0));
     ASSERT_TRUE(mgr.Lookup(query).has_value());
 
     mgr.Invalidate("posts", "", "cycle invalidation text " + std::to_string(cycle));
@@ -1599,7 +1603,7 @@ TEST(CacheManagerTest, SharedMemoryBudgetIncludesInvalidationAndContainerOverhea
       ngrams.push_back("ngram_" + std::to_string(i) + "_" + std::to_string(n));
     }
     const std::vector<DocId> result = {static_cast<DocId>(i)};
-    if (mgr.Insert(query, result, ngrams, 1.0, 3, 2, true)) {
+    if (InsertCacheEntry(mgr, query, result, ngrams, 1.0, 3, 2, true)) {
       ++successful_inserts;
       EXPECT_EQ(mgr.Lookup(query), result) << "successful insertion was not retained at iteration " << i;
     }
@@ -1639,9 +1643,9 @@ TEST(CacheManagerTest, SharedBudgetEvictionPreservesEachFittingLatestInsert) {
   const std::vector<DocId> second_result = {200, 201};
 
   CacheManager reference(reference_config, CreateTestNgramConfigs(3, 2));
-  ASSERT_TRUE(reference.Insert(first_query, first_result, first_ngrams, 1.0, 3, 2, true));
+  ASSERT_TRUE(InsertCacheEntry(reference, first_query, first_result, first_ngrams, 1.0, 3, 2, true));
   const auto one_entry_stats = reference.GetStatistics();
-  ASSERT_TRUE(reference.Insert(second_query, second_result, second_ngrams, 1.0, 3, 2, true));
+  ASSERT_TRUE(InsertCacheEntry(reference, second_query, second_result, second_ngrams, 1.0, 3, 2, true));
   const auto two_entry_stats = reference.GetStatistics();
 
   const size_t cache_only_two_entry_bytes = two_entry_stats.accounted_memory_bytes -
@@ -1662,7 +1666,7 @@ TEST(CacheManagerTest, SharedBudgetEvictionPreservesEachFittingLatestInsert) {
     const auto query = CreateQuery("posts", "small_budget_" + std::to_string(i));
     const auto result = std::vector<DocId>{static_cast<DocId>(i * 10), static_cast<DocId>(i * 10 + 1)};
     const auto ngrams = CreateBudgetTestNgrams(i);
-    ASSERT_TRUE(mgr.Insert(query, result, ngrams, 1.0, 3, 2, true)) << "entry " << i;
+    ASSERT_TRUE(InsertCacheEntry(mgr, query, result, ngrams, 1.0, 3, 2, true)) << "entry " << i;
     EXPECT_EQ(mgr.Lookup(query), result) << "latest fitting insertion was lost at iteration " << i;
     const auto stats = mgr.GetStatistics();
     EXPECT_LE(stats.accounted_memory_bytes, stats.max_memory_bytes);
@@ -1680,7 +1684,7 @@ TEST(CacheManagerTest, SharedBudgetRejectionRollsBackInvalidationRegistration) {
   const auto result = std::vector<DocId>{1, 2, 3};
   const auto ngrams = CreateBudgetTestNgrams(42);
   CacheManager reference(reference_config, CreateTestNgramConfigs(3, 2));
-  ASSERT_TRUE(reference.Insert(query, result, ngrams, 1.0, 3, 2, true));
+  ASSERT_TRUE(InsertCacheEntry(reference, query, result, ngrams, 1.0, 3, 2, true));
   const auto reference_stats = reference.GetStatistics();
   const size_t cache_only_bytes = reference_stats.accounted_memory_bytes -
                                   reference_stats.invalidation_index_memory_bytes -
@@ -1695,7 +1699,7 @@ TEST(CacheManagerTest, SharedBudgetRejectionRollsBackInvalidationRegistration) {
   ASSERT_LT(constrained_config.max_memory_bytes, reference_stats.accounted_memory_bytes);
 
   CacheManager mgr(constrained_config, CreateTestNgramConfigs(3, 2));
-  EXPECT_FALSE(mgr.Insert(query, result, ngrams, 1.0, 3, 2, true));
+  EXPECT_FALSE(InsertCacheEntry(mgr, query, result, ngrams, 1.0, 3, 2, true));
   EXPECT_FALSE(mgr.Lookup(query).has_value());
   const auto stats = mgr.GetStatistics();
   EXPECT_EQ(stats.current_entries, 0U);
@@ -1729,7 +1733,7 @@ TEST(CacheManagerTest, PendingBudgetRollbackDoesNotCountAsDeferredInvalidation) 
   const size_t pending_accounted_bytes = pending_stats.accounted_memory_bytes;
   reference_pending.reset();
 
-  ASSERT_TRUE(reference.Insert(query, result, ngrams, 1.0, 3, 2, true));
+  ASSERT_TRUE(InsertCacheEntry(reference, query, result, ngrams, 1.0, 3, 2, true));
   const auto resident_stats = reference.GetStatistics();
   const size_t cache_only_bytes = resident_stats.accounted_memory_bytes -
                                   resident_stats.invalidation_index_memory_bytes -
@@ -1781,7 +1785,7 @@ TEST(CacheManagerTest, MemoryPressureEvictsAtLeastEvictionBatchSizeEntriesPerPas
   int i = 0;
   while (stats.evictions == 0 && i < 10000) {
     auto query = CreateQuery("posts", "batch_evict_" + std::to_string(i));
-    mgr.Insert(query, {static_cast<DocId>(i)}, small_ngrams, 1.0, 3, 2, true);
+    InsertCacheEntry(mgr, query, {static_cast<DocId>(i)}, small_ngrams, 1.0, 3, 2, true);
     stats = mgr.GetStatistics();
     ++i;
   }
@@ -1802,7 +1806,7 @@ TEST(CacheManagerTest, StaleLookupIsCountedAsAMissAndErasesTheEntry) {
   CacheManager mgr(config, CreateTestNgramConfigs(3, 2));
 
   const auto query = CreateQuery("posts", "stale");
-  ASSERT_TRUE(mgr.Insert(query, {1}, {"sta", "tal", "ale"}, 5.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, query, {1}, {"sta", "tal", "ale"}, 5.0));
 
   QueryCache::LookupOutcome outcome = QueryCache::LookupOutcome::kHit;
   auto looked_up = mgr.LookupWithMetadata(query, [](const std::vector<DocId>& /*payload*/) { return true; }, &outcome);
@@ -1816,7 +1820,7 @@ TEST(CacheManagerTest, StaleLookupIsCountedAsAMissAndErasesTheEntry) {
   EXPECT_DOUBLE_EQ(stats.total_query_saved_time_ms, 0.0);
   EXPECT_EQ(stats.stale_entry_removals, 1U);
   EXPECT_EQ(stats.current_entries, 0U);
-  EXPECT_TRUE(mgr.Insert(query, {2}, {"sta", "tal", "ale"}, 5.0));
+  EXPECT_TRUE(InsertCacheEntry(mgr, query, {2}, {"sta", "tal", "ale"}, 5.0));
 }
 
 // An entry a data change already marked invalidated reports that outcome, so
@@ -1832,7 +1836,7 @@ TEST(CacheManagerTest, InvalidatedLookupReportsTheInvalidatedOutcome) {
   CacheManager mgr(config, CreateTestNgramConfigs(3, 2));
 
   const auto query = CreateQuery("posts", "golang");
-  ASSERT_TRUE(mgr.Insert(query, {1, 2}, {"ang", "gol", "lan", "ola"}, 5.0));
+  ASSERT_TRUE(InsertCacheEntry(mgr, query, {1, 2}, {"ang", "gol", "lan", "ola"}, 5.0));
   mgr.Invalidate("posts", "", "new golang post");
 
   QueryCache::LookupOutcome outcome = QueryCache::LookupOutcome::kHit;

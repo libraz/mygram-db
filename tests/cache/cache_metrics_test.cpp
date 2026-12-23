@@ -16,8 +16,11 @@
 #include "cache/query_cache.h"
 #include "config/config.h"
 #include "query/query_normalizer.h"
+#include "support/cache_insert.h"
 
 namespace mygramdb::cache {
+
+using mygramdb::testing::InsertCacheEntry;
 
 class CacheMetricsTest : public ::testing::Test {
  protected:
@@ -201,7 +204,7 @@ TEST_F(CacheMetricsTest, InvalidationIndexMemoryInStatistics) {
   std::vector<DocId> result = {1, 2, 3};
   std::vector<std::string> ngrams = {"ang", "gol", "lan", "ola"};
 
-  manager.Insert(query, result, ngrams, 10.0);
+  InsertCacheEntry(manager, query, result, ngrams, 10.0);
 
   auto stats = manager.GetStatistics();
   // InvalidationManager should report non-zero memory usage after tracking an entry
@@ -223,7 +226,7 @@ TEST_F(CacheMetricsTest, PendingInvalidationQueueMemoryIsIncludedInAccountedTota
   query.cache_key = std::make_pair(key.hash_high, key.hash_low);
   query.cache_key_discriminator = normalized;
   query.cache_key_is_canonical = true;
-  ASSERT_TRUE(manager.Insert(query, {1, 2, 3}, {"go", "ol"}, 1.0));
+  ASSERT_TRUE(InsertCacheEntry(manager, query, {1, 2, 3}, {"go", "ol"}, 1.0));
 
   manager.Invalidate("test_table", "", "golang");
   const auto stats = manager.GetStatistics();

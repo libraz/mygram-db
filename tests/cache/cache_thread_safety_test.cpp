@@ -20,8 +20,11 @@
 #include "config/config.h"
 #include "query/query_normalizer.h"
 #include "query/query_parser.h"
+#include "support/cache_insert.h"
 
 namespace mygramdb::cache {
+
+using mygramdb::testing::InsertCacheEntry;
 
 namespace {
 
@@ -125,7 +128,7 @@ TEST(CacheThreadSafetyTest, CacheManagerLookupWithEnableDisable) {
   auto query = CreateQuery("posts", "thread safety test");
   std::vector<DocId> result = {1, 2, 3};
   std::vector<std::string> ngrams = {"ead", "hre", "rea", "thr"};
-  mgr.Insert(query, result, ngrams, 10.0);
+  InsertCacheEntry(mgr, query, result, ngrams, 10.0);
 
   std::atomic<bool> done{false};
   std::atomic<int> lookup_count{0};
