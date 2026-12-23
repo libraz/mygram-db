@@ -31,7 +31,7 @@ struct ColumnMetadata {
   uint16_t metadata = 0;  // Type-specific metadata
   bool is_nullable = false;
   bool is_unsigned = false;
-  std::vector<std::string> enum_set_values;  // ENUM labels or SET members in declaration order
+  std::vector<std::string> enum_set_values{};  // ENUM labels or SET members in declaration order
 };
 
 /**

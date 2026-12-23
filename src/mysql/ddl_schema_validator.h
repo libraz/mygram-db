@@ -24,8 +24,8 @@ struct DDLColumnMetadata {
   std::string collation;
   bool nullable = false;
   std::string key;
-  std::string generation_kind;        ///< "STORED", "VIRTUAL", or empty for an ordinary column
-  std::string generation_expression;  ///< information_schema GENERATION_EXPRESSION, empty if not generated
+  std::string generation_kind{};        ///< "STORED", "VIRTUAL", or empty for an ordinary column
+  std::string generation_expression{};  ///< information_schema GENERATION_EXPRESSION, empty if not generated
 };
 
 struct ConfiguredTableSchema {

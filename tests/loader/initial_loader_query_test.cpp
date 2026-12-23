@@ -363,7 +363,7 @@ TEST_F(BatchProcessingTest, FinalBatchIsIndexed) {
 
   size_t processed = 0;
   for (const auto& [pk, text] : test_data) {
-    doc_batch.push_back({pk, {}});
+    doc_batch.push_back({pk, {}, {}, {}});
     index_batch.push_back({0, text});
 
     // Process batch when full
@@ -500,10 +500,10 @@ TEST_F(BatchProcessingTest, SizeAssertionCatchesMismatch) {
   std::vector<index::Index::DocumentItem> index_batch;
 
   // Simulate a scenario where sizes could mismatch
-  doc_batch.push_back({"pk1", {}});
+  doc_batch.push_back({"pk1", {}, {}, {}});
   index_batch.push_back({0, "text1"});
 
-  doc_batch.push_back({"pk2", {}});
+  doc_batch.push_back({"pk2", {}, {}, {}});
   index_batch.push_back({0, "text2"});
 
   auto doc_ids_result = doc_store_->AddDocumentBatch(doc_batch);
@@ -539,7 +539,7 @@ TEST_F(BatchProcessingTest, SingleItemBatch) {
   std::vector<storage::DocumentStore::DocumentItem> doc_batch;
   std::vector<index::Index::DocumentItem> index_batch;
 
-  doc_batch.push_back({"single_pk", {}});
+  doc_batch.push_back({"single_pk", {}, {}, {}});
   index_batch.push_back({0, "single text"});
 
   auto doc_ids_result = doc_store_->AddDocumentBatch(doc_batch);
@@ -574,7 +574,7 @@ TEST_F(BatchProcessingTest, PreSnapshotGtidAllowsIdempotentReplay) {
   std::vector<storage::DocumentStore::DocumentItem> doc_batch;
   std::vector<index::Index::DocumentItem> index_batch;
 
-  doc_batch.push_back({"pk1", {}});
+  doc_batch.push_back({"pk1", {}, {}, {}});
   index_batch.push_back({0, "text one"});
 
   auto doc_ids_result = doc_store_->AddDocumentBatch(doc_batch);
