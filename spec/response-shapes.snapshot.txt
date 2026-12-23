@@ -156,6 +156,7 @@
 < cache_current_entries: <INT>\r
 < cache_memory_bytes: <INT>\r
 < cache_memory_human: <INT>\r
+< cache_invalidation_index_memory_bytes: <INT>\r
 < cache_invalidation_queue_memory_bytes: <INT>\r
 < cache_accounted_memory_bytes: <INT>\r
 < cache_accounted_memory_human: <INT>\r
@@ -1422,6 +1423,7 @@
 < cache_current_entries: <INT>\r
 < cache_memory_bytes: <INT>\r
 < cache_memory_human: <INT>\r
+< cache_invalidation_index_memory_bytes: <INT>\r
 < cache_invalidation_queue_memory_bytes: <INT>\r
 < cache_accounted_memory_bytes: <INT>\r
 < cache_accounted_memory_human: <INT>\r

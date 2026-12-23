@@ -666,6 +666,7 @@ std::string ResponseFormatter::FormatInfoResponse(const AggregatedMetrics& metri
     oss << "cache_current_entries: " << cache_stats.current_entries << "\r\n";
     oss << "cache_memory_bytes: " << cache_stats.current_memory_bytes << "\r\n";
     oss << "cache_memory_human: " << mygram::utils::FormatBytes(cache_stats.current_memory_bytes) << "\r\n";
+    oss << "cache_invalidation_index_memory_bytes: " << cache_stats.invalidation_index_memory_bytes << "\r\n";
     oss << "cache_invalidation_queue_memory_bytes: " << cache_stats.invalidation_queue_memory_bytes << "\r\n";
     oss << "cache_accounted_memory_bytes: " << cache_stats.accounted_memory_bytes << "\r\n";
     oss << "cache_accounted_memory_human: " << mygram::utils::FormatBytes(cache_stats.accounted_memory_bytes) << "\r\n";

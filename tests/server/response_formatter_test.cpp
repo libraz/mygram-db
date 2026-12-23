@@ -193,6 +193,7 @@ TEST_F(ResponseFormatterTest, FormatInfoResponseWithCacheManager) {
   EXPECT_TRUE(response.find("cache_memory_human: ") != std::string::npos);
   EXPECT_TRUE(response.find("cache_accounted_memory_bytes: ") != std::string::npos);
   EXPECT_TRUE(response.find("cache_invalidation_queue_memory_bytes: ") != std::string::npos);
+  EXPECT_TRUE(response.find("cache_invalidation_index_memory_bytes: ") != std::string::npos);
   EXPECT_TRUE(response.find("cache_rejection_oversize: ") != std::string::npos);
   EXPECT_TRUE(response.find("cache_rejection_duplicate: ") != std::string::npos);
   EXPECT_TRUE(response.find("cache_decompression_failures: ") != std::string::npos);
