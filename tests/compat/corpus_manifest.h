@@ -71,6 +71,11 @@ inline constexpr std::string_view kReleaseV132File = "release_v1_3_2.dmp";
 inline constexpr std::string_view kReleaseV154File = "release_v1_5_4.dmp";
 inline constexpr std::string_view kReleaseV161File = "release_v1_6_1.dmp";
 inline constexpr std::string_view kReleaseV190File = "release_v1_9_0.dmp";
+/// Written by the released v1.14.0 server from a MySQL table.
+inline constexpr std::string_view kReleaseV1140File = "release_v1_14_0.dmp";
+/// Tables only a restore from an older dump leaves in v1.14.0: normalized texts alone, and no text at all.
+inline constexpr std::string_view kReleaseV1140NormalizedOnlyFile = "release_v1_14_0_normalized_only.dmp";
+inline constexpr std::string_view kReleaseV1140NoTextFile = "release_v1_14_0_no_text.dmp";
 
 // ============================================================================
 // Tokenizer and normalization settings recorded by every fixture

@@ -32,6 +32,11 @@ of the same binary therefore differ. That is expected; do not commit such a diff
 unless you meant to replace the fixture, and do not use a byte comparison
 against a fresh run to decide whether the writers changed.
 
+`dump_v1_meta_v1.dmp` and `dump_v2_legacy_payloads.dmp` also differ from a fresh
+run, and stay frozen. Their config section holds an empty database name for the
+table, where the generator now writes one. Replacing them would leave no
+synthetic dump that covers the empty name.
+
 ## What to do when a fixture stops loading
 
 Treat it as a compatibility break, not as a broken test.
@@ -84,12 +89,49 @@ may actually be holding has become unreadable.
 | `release_v1_5_4.dmp` | v1.5.4 | 1 | 2 | 2 | none |
 | `release_v1_6_1.dmp` | v1.6.1 | 2 | 2 | 2 | none |
 | `release_v1_9_0.dmp` | v1.9.0 | 2 | 4 | 3 | 1 |
+| `release_v1_14_0.dmp` | v1.14.0 | 2 | 4 | 3 | 2 |
+| `release_v1_14_0_normalized_only.dmp` | v1.14.0 | 2 | 4 | 3 | 2 |
+| `release_v1_14_0_no_text.dmp` | v1.14.0 | 2 | 4 | 3 | 2 |
 
 `release_v1_3_2.dmp` does not load. Its header and config section decode, but
 that release wrote its posting lists with the octets in the reverse order and
 the artifact does not record which order was used, so the index payload cannot
 be decoded. The test asserts the refusal explicitly and explains it; see
 `ReleaseDumpCorpusRejectionTest`.
+
+### The v1.14.0 dumps
+
+These hold text in the normalization form of that release, which split a voiced
+kana in two characters. The tests compare each loaded table with one built now
+from the same rows; see `ReleaseTextNormalizationTest`.
+
+`release_v1_14_0.dmp` came out of the released server, not only its writer. To
+make it again by hand:
+
+1. Install the v1.14.0 package and start MySQL 8.4 with GTIDs, row-based binlog
+   and `utf8mb4`.
+2. Create `corpus.articles (id INT NOT NULL PRIMARY KEY, body TEXT NULL)` over a
+   `utf8mb4` connection, with these rows:
+
+   | id | body |
+   |---|---|
+   | 1 | `ガラス` |
+   | 2 | `カラス` |
+   | 3 | `ｶﾞﾗｽ ﾊﾟﾝ` (halfwidth) |
+   | 4 | `ＡＢＣ１２３` (fullwidth) |
+   | 5 | `plain text` |
+   | 6 | `ガ` |
+   | 7 | an empty string |
+   | 8 | NULL |
+
+3. Configure the table with `primary_key: id` and `text_source.column: body`, set
+   `memory.normalize.width: narrow`, and leave every other index setting at its
+   default.
+4. Once the server is ready, run `DUMP SAVE` and copy the file.
+
+The other two are tables that only a restore from an older dump leaves behind.
+They were written by the v1.14.0 dump writer, built from that release's source
+tree: one holds the normalized texts alone, the other is ASCII and holds no text.
 
 ## Adding a fixture for a new format version
 

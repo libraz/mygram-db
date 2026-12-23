@@ -26,13 +26,16 @@
 #include "compat/corpus_manifest.h"
 #include "config/config.h"
 #include "index/index.h"
+#include "query/substring_search.h"
 #include "server/dump_config_validator.h"
 #include "storage/document_store.h"
 #include "storage/dump_format.h"
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v2.h"
 #include "storage/dump_source_identity.h"
+#include "support/log_capture.h"
 #include "utils/error.h"
+#include "utils/string_utils.h"
 
 namespace {
 
@@ -529,7 +532,7 @@ TEST(DumpConfigCompatibilityTest, DivergingNormalizationIsRefusedByTheSharedChec
 // ============================================================================
 // Dumps written by earlier releases
 //
-// These four files came out of the release trees named in their file names,
+// These files came out of the release trees named in their file names,
 // through that release's own dump writer, so they carry that release's
 // defaults rather than the manifest's settings. They are the only fixtures in
 // the corpus whose bytes no current code path can reproduce.
@@ -609,6 +612,131 @@ INSTANTIATE_TEST_SUITE_P(EarlierReleases, ReleaseDumpCorpusTest,
                            }
                            return name;
                          });
+
+// ============================================================================
+// Dumps whose text was normalized by v1.14.0
+//
+// Its width "narrow" split a voiced kana in two halfwidth characters. Loading
+// has to leave the table a current server would build from the same rows.
+// ============================================================================
+
+struct ReleaseRow {
+  std::string primary_key;
+  std::string text;
+};
+
+/// The MySQL rows of release_v1_14_0.dmp. An empty value and a NULL both reach the index as an empty text.
+std::vector<ReleaseRow> ReleaseServerRows() {
+  return {{"1", "ガラス"},     {"2", "カラス"}, {"3", "ｶﾞﾗｽ ﾊﾟﾝ"}, {"4", "ＡＢＣ１２３"},
+          {"5", "plain text"}, {"6", "ガ"},     {"7", ""},         {"8", ""}};
+}
+
+/// An index with the settings a server uses when its configuration sets none.
+std::unique_ptr<Index> MakeDefaultConfigurationIndex() {
+  const mygramdb::config::TableConfig table;
+  const mygramdb::config::MemoryConfig memory;
+  return std::make_unique<Index>(table.ngram_size, table.kanji_ngram_size, memory.roaring_threshold,
+                                 table.cross_boundary_ngrams, memory.normalize.nfkc, memory.normalize.width,
+                                 memory.normalize.lower);
+}
+
+size_t CountOccurrences(const std::string& text, std::string_view wanted) {
+  size_t count = 0;
+  for (size_t at = text.find(wanted); at != std::string::npos; at = text.find(wanted, at + wanted.size())) {
+    ++count;
+  }
+  return count;
+}
+
+class ReleaseTextNormalizationTest : public ::testing::Test {
+ protected:
+  /// Restore a dump of @p table into a fresh one and keep what the load logged and the configuration it recorded.
+  void Load(const std::string& path, std::string_view table = corpus::kTableName) {
+    loaded_ = RestoreTargets{MakeDefaultConfigurationIndex(), std::make_unique<DocumentStore>()};
+    auto contexts = loaded_.Contexts(table);
+    const mygramdb::testing::LogCapture log;
+    auto result = mygramdb::storage::dump_v2::ReadDump(path, gtid_, config_, contexts);
+    ASSERT_TRUE(result.has_value()) << result.error().message();
+    log_ = log.Text();
+  }
+
+  void ExpectConversionLogged(size_t documents) const {
+    EXPECT_EQ(CountOccurrences(log_, kConvertedEvent), 1U) << log_;
+    EXPECT_NE(log_.find("\"documents\":" + std::to_string(documents) + ","), std::string::npos) << log_;
+  }
+
+  /// The loaded table must equal one built now from @p rows, whose document IDs count from 1.
+  void ExpectLikeATableBuiltNow(const std::vector<ReleaseRow>& rows, bool stores_texts) const {
+    auto built = MakeDefaultConfigurationIndex();
+    for (size_t i = 0; i < rows.size(); ++i) {
+      built->AddDocument(static_cast<mygramdb::DocId>(i + 1), built->NormalizeText(rows[i].text));
+    }
+    ASSERT_EQ(loaded_.doc_store->Size(), rows.size());
+    EXPECT_EQ(loaded_.index->TermCount(), built->TermCount());
+    for (size_t i = 0; i < rows.size(); ++i) {
+      SCOPED_TRACE(rows[i].primary_key);
+      const auto doc_id = static_cast<mygramdb::DocId>(i + 1);
+      const std::string text = built->NormalizeText(rows[i].text);
+      EXPECT_EQ(loaded_.doc_store->GetDocId(rows[i].primary_key), std::optional<mygramdb::DocId>(doc_id));
+      EXPECT_EQ(loaded_.doc_store->GetNormalizedText(doc_id),
+                stores_texts && !text.empty() ? std::optional<std::string>(text) : std::nullopt);
+      for (const auto& term :
+           mygramdb::utils::GenerateHybridNgrams(text, built->GetNgramSize(), built->GetKanjiNgramSize())) {
+        EXPECT_EQ(loaded_.index->SearchAnd({term}), built->SearchAnd({term})) << term;
+      }
+    }
+  }
+
+  /// Search the stored texts, as a query shorter than an n-gram does.
+  std::vector<mygramdb::DocId> DocumentsContaining(std::string_view text) const {
+    return mygramdb::query::SearchNormalizedSubstring(loaded_.index->NormalizeText(text), *loaded_.doc_store);
+  }
+
+  /// A server names a table with its database.
+  static constexpr std::string_view kServerTable = "corpus.articles";
+  static constexpr std::string_view kConvertedEvent = "dump_text_normalization_converted";
+
+  RestoreTargets loaded_;
+  mygramdb::config::Config config_;
+  std::string gtid_;
+  std::string log_;
+};
+
+TEST_F(ReleaseTextNormalizationTest, ServerDumpLoadsLikeATableBuiltNow) {
+  ASSERT_NO_FATAL_FAILURE(Load(FixturePath(corpus::kReleaseV1140File), kServerTable));
+  ExpectConversionLogged(ReleaseServerRows().size());
+  ExpectLikeATableBuiltNow(ReleaseServerRows(), true);
+
+  // The older form began a voiced kana with the unvoiced one, so カ also found rows 1, 3 and 6.
+  EXPECT_EQ(DocumentsContaining("カ"), std::vector<mygramdb::DocId>({2}));
+  EXPECT_EQ(DocumentsContaining("ガ"), std::vector<mygramdb::DocId>({1, 3, 6}));
+}
+
+TEST_F(ReleaseTextNormalizationTest, ServerDumpIsNotConvertedAgainAfterASave) {
+  ASSERT_NO_FATAL_FAILURE(Load(FixturePath(corpus::kReleaseV1140File), kServerTable));
+  const auto path = std::filesystem::temp_directory_path() / "mygramdb_corpus_saved_again.dmp";
+  auto saved = mygramdb::storage::dump_v2::WriteDump(path.string(), gtid_, config_, loaded_.Contexts(kServerTable));
+  ASSERT_TRUE(saved.has_value()) << saved.error().message();
+
+  Load(path.string(), kServerTable);
+  std::filesystem::remove(path);
+  EXPECT_EQ(CountOccurrences(log_, kConvertedEvent), 0U) << log_;
+  ExpectLikeATableBuiltNow(ReleaseServerRows(), true);
+}
+
+TEST_F(ReleaseTextNormalizationTest, NormalizedTextsAloneAreEnoughToConvert) {
+  const std::vector<ReleaseRow> rows = {{"voiced", "ガラス"}, {"unvoiced", "カメラ"}, {"short", "ガ"},
+                                        {"ascii", "Glass"},   {"empty", ""},          {"null", ""}};
+  ASSERT_NO_FATAL_FAILURE(Load(FixturePath(corpus::kReleaseV1140NormalizedOnlyFile)));
+  ExpectConversionLogged(rows.size());
+  ExpectLikeATableBuiltNow(rows, true);
+}
+
+TEST_F(ReleaseTextNormalizationTest, AsciiTableWithoutTextsLoadsAsItIs) {
+  ASSERT_NO_FATAL_FAILURE(Load(FixturePath(corpus::kReleaseV1140NoTextFile)));
+  EXPECT_EQ(CountOccurrences(log_, kConvertedEvent), 0U) << log_;
+  ExpectLikeATableBuiltNow({{"alpha", "hello"}, {"beta", "hello world"}, {"empty", ""}}, false);
+}
 
 /**
  * @brief A dump written by v1.3.2 stops inside its index payload.
