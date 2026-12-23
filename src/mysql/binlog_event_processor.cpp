@@ -87,6 +87,73 @@ bool FiltersEqual(const storage::FilterMap& lhs, const storage::FilterMap& rhs) 
   });
 }
 
+/// Validate and add a document to the store, the index and the statistics; nullopt with @p error_out set on failure.
+std::optional<storage::DocId> AddToIndex(const BinlogEvent& event, const std::string& normalized, index::Index& index,
+                                         storage::DocumentStore& doc_store, server::BM25Stats* bm25_stats,
+                                         const char* validation_event_type, const char* store_event_type,
+                                         mygram::utils::Error* error_out) {
+  auto valid = storage::ValidateIncomingDocumentFields(event.primary_key, event.filters, normalized, event.text);
+  if (!valid) {
+    if (error_out != nullptr) {
+      *error_out = valid.error();
+    }
+    mygram::utils::StructuredLog()
+        .Event("mysql_binlog_error")
+        .Field("type", "incoming_document_field_invalid")
+        .Field("event_type", validation_event_type)
+        .Field("error", valid.error().message())
+        .Error();
+    return std::nullopt;
+  }
+
+  auto doc_id_result = doc_store.AddDocument(event.primary_key, event.filters, normalized, event.text);
+  if (!doc_id_result) {
+    mygram::utils::StructuredLog()
+        .Event("mysql_binlog_error")
+        .Field("type", "add_document_failed")
+        .Field("event_type", store_event_type)
+        .Field("primary_key", event.primary_key)
+        .Field("error", doc_id_result.error().message())
+        .Error();
+    if (error_out != nullptr) {
+      *error_out = doc_id_result.error();
+    }
+    return std::nullopt;
+  }
+  storage::DocId doc_id = *doc_id_result;
+
+  index.AddDocument(doc_id, normalized);
+
+  if (bm25_stats != nullptr && !normalized.empty()) {
+    bm25_stats->AddDocument(mygram::utils::CountCodePoints(normalized));
+  }
+  return doc_id;
+}
+
+/// Remove a document from the index, the statistics and the store. Returns the text its postings were built from.
+std::optional<std::string> RemoveIndexedDocument(const std::string& primary_key, storage::DocId doc_id,
+                                                 index::Index& index, storage::DocumentStore& doc_store,
+                                                 server::BM25Stats* bm25_stats, const char* event_type) {
+  // The store is the exact materialized text currently represented by
+  // postings; it is safer than inferring availability from empty strings.
+  const std::optional<std::string> old_normalized = IndexedText(index, doc_store, doc_id);
+  RemoveFromIndex(index, doc_id, old_normalized);
+  if (bm25_stats != nullptr && old_normalized.has_value() && !old_normalized->empty()) {
+    bm25_stats->RemoveDocument(mygram::utils::CountCodePoints(*old_normalized));
+  }
+
+  if (!doc_store.RemoveDocument(doc_id)) {
+    mygram::utils::StructuredLog()
+        .Event("mysql_binlog_warning")
+        .Field("type", "document_store_remove_not_found")
+        .Field("event_type", event_type)
+        .Field("primary_key", primary_key)
+        .Field("doc_id", static_cast<uint64_t>(doc_id))
+        .Warn();
+  }
+  return old_normalized;
+}
+
 }  // namespace
 
 static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, storage::DocumentStore& doc_store,
@@ -201,41 +268,11 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         // Condition satisfied -> add to index
         std::string normalized =
             precomputed_normalized_text != nullptr ? *precomputed_normalized_text : index.NormalizeText(event.text);
-        auto valid = storage::ValidateIncomingDocumentFields(event.primary_key, event.filters, normalized, event.text);
-        if (!valid) {
-          if (error_out != nullptr) {
-            *error_out = valid.error();
-          }
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_error")
-              .Field("type", "incoming_document_field_invalid")
-              .Field("event_type", "insert")
-              .Field("error", valid.error().message())
-              .Error();
+        const auto added = AddToIndex(event, normalized, index, doc_store, bm25_stats, "insert", "insert", error_out);
+        if (!added.has_value()) {
           return false;
         }
-
-        auto doc_id_result = doc_store.AddDocument(event.primary_key, event.filters, normalized, event.text);
-        if (!doc_id_result) {
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_error")
-              .Field("type", "add_document_failed")
-              .Field("event_type", "insert")
-              .Field("primary_key", event.primary_key)
-              .Field("error", doc_id_result.error().message())
-              .Error();
-          if (error_out != nullptr) {
-            *error_out = doc_id_result.error();
-          }
-          return false;
-        }
-        storage::DocId doc_id = *doc_id_result;
-
-        index.AddDocument(doc_id, normalized);
-
-        if (bm25_stats != nullptr && !normalized.empty()) {
-          bm25_stats->AddDocument(mygram::utils::CountCodePoints(normalized));
-        }
+        const storage::DocId doc_id = *added;
 
         mygram::utils::StructuredLog()
             .Event("binlog_insert")
@@ -269,23 +306,8 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         // Transitioned out of required conditions -> DELETE from index
         storage::DocId doc_id = doc_id_opt.value();
 
-        // The store is the exact materialized text currently represented by
-        // postings; it is safer than inferring availability from empty strings.
-        const std::optional<std::string> old_normalized = IndexedText(index, doc_store, doc_id);
-        RemoveFromIndex(index, doc_id, old_normalized);
-        if (bm25_stats != nullptr && old_normalized.has_value() && !old_normalized->empty()) {
-          bm25_stats->RemoveDocument(mygram::utils::CountCodePoints(*old_normalized));
-        }
-
-        if (!doc_store.RemoveDocument(doc_id)) {
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_warning")
-              .Field("type", "document_store_remove_not_found")
-              .Field("event_type", "update_remove")
-              .Field("primary_key", event.primary_key)
-              .Field("doc_id", static_cast<uint64_t>(doc_id))
-              .Warn();
-        }
+        const std::optional<std::string> old_normalized =
+            RemoveIndexedDocument(event.primary_key, doc_id, index, doc_store, bm25_stats, "update_remove");
 
         mygram::utils::StructuredLog()
             .Event("binlog_update_removed")
@@ -301,41 +323,12 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         // Transitioned into required conditions -> INSERT into index
         std::string normalized =
             precomputed_normalized_text != nullptr ? *precomputed_normalized_text : index.NormalizeText(event.text);
-        auto valid = storage::ValidateIncomingDocumentFields(event.primary_key, event.filters, normalized, event.text);
-        if (!valid) {
-          if (error_out != nullptr) {
-            *error_out = valid.error();
-          }
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_error")
-              .Field("type", "incoming_document_field_invalid")
-              .Field("event_type", "update_add")
-              .Field("error", valid.error().message())
-              .Error();
+        const auto added =
+            AddToIndex(event, normalized, index, doc_store, bm25_stats, "update_add", "update", error_out);
+        if (!added.has_value()) {
           return false;
         }
-
-        auto doc_id_result = doc_store.AddDocument(event.primary_key, event.filters, normalized, event.text);
-        if (!doc_id_result) {
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_error")
-              .Field("type", "add_document_failed")
-              .Field("event_type", "update")
-              .Field("primary_key", event.primary_key)
-              .Field("error", doc_id_result.error().message())
-              .Error();
-          if (error_out != nullptr) {
-            *error_out = doc_id_result.error();
-          }
-          return false;
-        }
-        storage::DocId doc_id = *doc_id_result;
-
-        index.AddDocument(doc_id, normalized);
-
-        if (bm25_stats != nullptr && !normalized.empty()) {
-          bm25_stats->AddDocument(mygram::utils::CountCodePoints(normalized));
-        }
+        const storage::DocId doc_id = *added;
 
         mygram::utils::StructuredLog()
             .Event("binlog_update_added")
@@ -479,22 +472,8 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
       if (exists) {
         // Remove document from index
         storage::DocId doc_id = doc_id_opt.value();
-        const std::optional<std::string> old_normalized = IndexedText(index, doc_store, doc_id);
-        RemoveFromIndex(index, doc_id, old_normalized);
-        if (bm25_stats != nullptr && old_normalized.has_value() && !old_normalized->empty()) {
-          bm25_stats->RemoveDocument(mygram::utils::CountCodePoints(*old_normalized));
-        }
-
-        // Remove from document store
-        if (!doc_store.RemoveDocument(doc_id)) {
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_warning")
-              .Field("type", "document_store_remove_not_found")
-              .Field("event_type", "delete")
-              .Field("primary_key", event.primary_key)
-              .Field("doc_id", static_cast<uint64_t>(doc_id))
-              .Warn();
-        }
+        const std::optional<std::string> old_normalized =
+            RemoveIndexedDocument(event.primary_key, doc_id, index, doc_store, bm25_stats, "delete");
 
         mygram::utils::StructuredLog()
             .Event("binlog_delete")
