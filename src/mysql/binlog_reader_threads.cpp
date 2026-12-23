@@ -545,14 +545,13 @@ bool BinlogReader::ObserveConfiguredTableDdl(const BinlogEvent& event) {
           .Field("table", event.table_name)
           .Field("query", event.text)
           .Debug();
-      FailClosedOnUnreplayableEvent(mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent,
-                                    "Received DDL that removes, replaces or moves rows of configured table " +
-                                        event.table_name +
-                                        " without row events (partition or tablespace maintenance, CREATE OR REPLACE "
-                                        "TABLE, or ALTER IGNORE that adds a "
-                                        "unique key)" +
-                                        kUnreplayableEventRecovery,
-                                    "rows_replaced_by_ddl", "QUERY_EVENT");
+      FailClosedOnUnreplayableEvent(
+          mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent,
+          "Received DDL that removes, replaces or moves rows of configured table " + event.table_name +
+              " without row events, or may do so (partition or tablespace maintenance, CREATE "
+              "OR REPLACE TABLE, or ALTER IGNORE with a clause not known to keep every row)" +
+              kUnreplayableEventRecovery,
+          "rows_replaced_by_ddl", "QUERY_EVENT");
       return false;
     }
     case DDLType::kUnknown:

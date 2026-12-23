@@ -153,8 +153,12 @@ class StatementCursor {
     return true;
   }
 
+  [[nodiscard]] bool IsPunct(char punct) const {
+    return !AtEnd() && tokens_[pos_].kind == SqlToken::Kind::kPunct && tokens_[pos_].text[0] == punct;
+  }
+
   bool AcceptPunct(char punct) {
-    if (AtEnd() || tokens_[pos_].kind != SqlToken::Kind::kPunct || tokens_[pos_].text[0] != punct) {
+    if (!IsPunct(punct)) {
       return false;
     }
     ++pos_;
@@ -184,6 +188,26 @@ class StatementCursor {
   }
 
   void Skip(size_t count) { pos_ += count; }
+
+  /// Skip one token, or a whole parenthesized group.
+  void SkipItem() {
+    int depth = 0;
+    do {
+      if (IsPunct('(')) {
+        ++depth;
+      } else if (IsPunct(')')) {
+        --depth;
+      }
+      ++pos_;
+    } while (depth > 0 && !AtEnd());
+  }
+
+  /// Skip to the next comma outside parentheses, or to the end.
+  void SkipToComma() {
+    while (!AtEnd() && !IsPunct(',')) {
+      SkipItem();
+    }
+  }
 
   /// Whether `START TRANSACTION` appears outside any parentheses in the rest of the statement.
   [[nodiscard]] bool HasTopLevelStartTransaction() const {
@@ -301,7 +325,112 @@ std::optional<std::string> ReadRenamedColumn(StatementCursor& cursor) {
   return from;
 }
 
-DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor, bool ignore_duplicates) {
+/// `name type ...` of ADD COLUMN: whether existing rows stay valid, with no new key, check or reference and with a
+/// value for every row.
+bool AddedColumnKeepsRows(StatementCursor& cursor) {
+  // JSON and SERIAL are absent on purpose: they imply a CHECK and a unique key.
+  static constexpr std::array<std::string_view, 60> kTypes = {
+      "BIGINT",   "BINARY",     "BIT",          "BLOB",       "BOOL",      "BOOLEAN",    "CHAR",  "CHARACTER",
+      "CLOB",     "DATE",       "DATETIME",     "DEC",        "DECIMAL",   "DOUBLE",     "ENUM",  "FIXED",
+      "FLOAT",    "FLOAT4",     "FLOAT8",       "GEOMETRY",   "INET4",     "INET6",      "INT",   "INT1",
+      "INT2",     "INT3",       "INT4",         "INT8",       "INTEGER",   "LINESTRING", "LONG",  "LONGBLOB",
+      "LONGTEXT", "MEDIUMBLOB", "MEDIUMINT",    "MEDIUMTEXT", "MIDDLEINT", "NATIONAL",   "NCHAR", "NUMBER",
+      "NUMERIC",  "NVARCHAR",   "POINT",        "POLYGON",    "RAW",       "REAL",       "SET",   "SMALLINT",
+      "TEXT",     "TIME",       "TIMESTAMP",    "TINYBLOB",   "TINYINT",   "TINYTEXT",   "UUID",  "VARBINARY",
+      "VARCHAR",  "VARCHAR2",   "VARCHARACTER", "YEAR"};
+  static constexpr std::array<std::string_view, 5> kConstraints = {"CHECK", "KEY", "PRIMARY", "REFERENCES", "UNIQUE"};
+  const auto is_keyword = [&cursor](std::string_view keyword) { return cursor.IsKeyword(0, keyword); };
+
+  cursor.AcceptIfNotExists();
+  if (!cursor.ReadIdentifier() || std::none_of(kTypes.begin(), kTypes.end(), is_keyword)) {
+    return false;
+  }
+  cursor.Skip(1);
+  bool not_null = false;
+  bool has_default = false;
+  while (!cursor.AtEnd() && !cursor.IsPunct(',') && !cursor.IsPunct(')')) {
+    if (std::any_of(kConstraints.begin(), kConstraints.end(), is_keyword)) {
+      return false;
+    }
+    not_null = not_null || (cursor.IsKeyword(0, "NOT") && cursor.IsKeyword(1, "NULL"));
+    has_default = has_default || cursor.IsKeyword(0, "DEFAULT");
+    cursor.SkipItem();
+  }
+  return !not_null || has_default;
+}
+
+/// Whether one ALTER TABLE specification is known to remove no row under IGNORE. Leaves the cursor at its end when so.
+bool SpecificationKeepsRows(StatementCursor& cursor) {
+  if (cursor.Accept("RENAME")) {
+    cursor.SkipToComma();
+    return true;
+  }
+  if (cursor.Accept("ADD")) {
+    if (cursor.Accept("INDEX") || cursor.Accept("KEY") || cursor.Accept("PARTITION")) {
+      cursor.SkipToComma();
+      return true;
+    }
+    cursor.Accept("COLUMN");
+    if (!cursor.AcceptPunct('(')) {
+      return AddedColumnKeepsRows(cursor);
+    }
+    do {
+      if (!AddedColumnKeepsRows(cursor)) {
+        return false;
+      }
+    } while (cursor.AcceptPunct(','));
+    return cursor.AcceptPunct(')');
+  }
+  if (cursor.Accept("DROP")) {
+    if (cursor.Accept("INDEX") || cursor.Accept("KEY")) {
+      cursor.SkipToComma();
+      return true;
+    }
+    if (!ReadDroppedColumn(cursor)) {
+      return false;
+    }
+    if (!cursor.Accept("RESTRICT")) {
+      cursor.Accept("CASCADE");
+    }
+    return true;
+  }
+  if (cursor.Accept("ALTER")) {
+    cursor.Accept("COLUMN");
+    cursor.AcceptIfExists();
+    if (!cursor.ReadIdentifier() || !(cursor.Accept("SET") || cursor.Accept("DROP")) || !cursor.Accept("DEFAULT")) {
+      return false;
+    }
+    cursor.SkipToComma();
+    return true;
+  }
+  bool any_option = false;
+  while (cursor.Accept("COMMENT") || cursor.Accept("AUTO_INCREMENT")) {
+    cursor.AcceptPunct('=');
+    cursor.Skip(1);
+    any_option = true;
+  }
+  return any_option;
+}
+
+/**
+ * @brief Whether every specification of an ALTER IGNORE TABLE, from the cursor on, is known to remove no row
+ *
+ * IGNORE deletes each row the new definition rejects and logs no row event for it. The specifications that cannot
+ * do so are listed, not the ones that can, so an unknown one counts as removing rows.
+ */
+bool EverySpecificationKeepsRows(StatementCursor cursor) {
+  if (cursor.AtEnd()) {
+    return true;
+  }
+  do {
+    if (!SpecificationKeepsRows(cursor)) {
+      return false;
+    }
+  } while (cursor.AcceptPunct(','));
+  return cursor.AtEnd();
+}
+
+DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor, bool ignore) {
   cursor.AcceptIfExists();
   auto table = cursor.ReadTableName();
   if (!table) {
@@ -309,7 +438,7 @@ DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor,
   }
   std::vector<DdlTableName> names{std::move(*table)};
   bool renamed = false;
-  bool rows_replaced = false;
+  bool rows_replaced = ignore && !EverySpecificationKeepsRows(cursor);
   bool complete = true;
 
   // Alter specifications are comma-separated and order-free, so scan them all.
@@ -387,11 +516,6 @@ DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor,
         statement.removed_columns.push_back(std::move(*column));
       }
       continue;
-    }
-    // ALTER IGNORE deletes the rows that collide on a new unique key, without row events.
-    if (ignore_duplicates &&
-        (cursor.IsKeyword(0, "UNIQUE") || (cursor.IsKeyword(0, "PRIMARY") && cursor.IsKeyword(1, "KEY")))) {
-      rows_replaced = true;
     }
     cursor.Skip(1);
   }
@@ -597,10 +721,10 @@ DdlStatement ClassifyStatement(const std::vector<SqlToken>& tokens) {
 
   if (cursor.Accept("ALTER")) {
     // MariaDB takes these in any order and any number of times.
-    bool ignore_duplicates = false;
+    bool ignore = false;
     while (true) {
       if (cursor.Accept("IGNORE")) {
-        ignore_duplicates = true;
+        ignore = true;
       } else if (!cursor.Accept("ONLINE")) {
         break;
       }
@@ -608,7 +732,7 @@ DdlStatement ClassifyStatement(const std::vector<SqlToken>& tokens) {
     if (!cursor.Accept("TABLE")) {
       return statement;
     }
-    return ClassifyAlterTable(std::move(statement), cursor, ignore_duplicates);
+    return ClassifyAlterTable(std::move(statement), cursor, ignore);
   }
 
   if (cursor.Accept("RENAME")) {

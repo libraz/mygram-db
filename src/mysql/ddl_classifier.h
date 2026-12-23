@@ -39,7 +39,7 @@ enum class DDLType : uint8_t {
   kRename,         ///< RENAME TABLE|TABLES a TO b [, ...], or ALTER TABLE a RENAME b
   kDropDatabase,   ///< DROP DATABASE|SCHEMA db
   kRowsReplaced,   ///< Removes, replaces or moves rows without row events (partition and tablespace
-                   ///< maintenance, CREATE OR REPLACE TABLE, ALTER IGNORE that adds a unique key)
+                   ///< maintenance, CREATE OR REPLACE TABLE, ALTER IGNORE not known to keep every row)
   kColumnRemoved,  ///< ALTER TABLE t that drops or renames a configured column, even if it adds one of that name
 };
 

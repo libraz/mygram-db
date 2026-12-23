@@ -198,27 +198,96 @@ TEST(DdlClassifierTest, CommentFormsDoNotHideConfiguredTableDdl) {
   ExpectNoDDL("ALTER TABLE t COMMENT 'TRUNCATE articles; DROP TABLE articles'", config);
 }
 
-TEST(DdlClassifierTest, AlterIgnoreThatAddsAUniqueKeyIsRowsReplaced) {
+TEST(DdlClassifierTest, AlterIgnoreIsRowsReplacedUnlessEverySpecificationKeepsRows) {
   const TableConfig config = MakeTableConfig("articles");
 
-  for (const char* query : {
-           "ALTER IGNORE TABLE articles ADD UNIQUE (code)",
-           "ALTER IGNORE TABLE articles ADD UNIQUE KEY uk (code)",
-           "alter online ignore table articles add constraint uk unique (code)",
-           "ALTER IGNORE TABLE articles ADD PRIMARY KEY (code)",
-           "ALTER IGNORE TABLE articles DROP PRIMARY KEY, ADD PRIMARY KEY (code)",
-           "ALTER IGNORE TABLE articles ADD COLUMN code INT UNIQUE",
-           "ALTER IGNORE TABLE articles MODIFY code INT PRIMARY KEY",
+  for (const char* specification : {
+           // Unique and primary keys
+           "ADD UNIQUE (code)",
+           "ADD UNIQUE KEY uk (code)",
+           "add constraint uk unique (code)",
+           "ADD PRIMARY KEY (code)",
+           "DROP PRIMARY KEY, ADD PRIMARY KEY (code)",
+           "DROP PRIMARY KEY",
+           "ADD COLUMN code INT UNIQUE",
+           "ADD COLUMN code INT KEY",
+           "ADD COLUMN code SERIAL",
+           "ADD (note TEXT, code INT UNIQUE)",
+           // Changed column definitions
+           "MODIFY code VARCHAR(4)",
+           "MODIFY COLUMN IF EXISTS code VARCHAR(4)",
+           "CHANGE code code VARCHAR(4)",
+           "CHANGE COLUMN code short_code VARCHAR(4)",
+           // Character sets
+           "CONVERT TO CHARACTER SET utf8mb4",
+           "CONVERT TO CHARSET utf8mb4 COLLATE utf8mb4_general_ci",
+           "DEFAULT CHARACTER SET = utf8mb4",
+           "COMMENT='x' DEFAULT CHARSET=utf8mb4",
+           "COLLATE utf8mb4_bin",
+           // Checks and references
+           "ADD CHECK (code > 0)",
+           "ADD CONSTRAINT positive CHECK (code > 0)",
+           "ADD COLUMN code INT CHECK (code > 0)",
+           "ADD COLUMN doc JSON DEFAULT 'x'",
+           "ADD FOREIGN KEY (code) REFERENCES codes (id)",
+           "ADD COLUMN code INT REFERENCES codes (id)",
+           // Partitioning
+           "PARTITION BY RANGE (id) (PARTITION p0 VALUES LESS THAN (10))",
+           "REORGANIZE PARTITION p0 INTO (PARTITION p1 VALUES LESS THAN (5))",
+           // No value for existing rows
+           "ADD COLUMN code INT NOT NULL",
+           "ADD (note TEXT, code INT NOT NULL)",
+           // Not on the list, or not a specification at all
+           "ENGINE=InnoDB",
+           "FORCE",
+           "ORDER BY code",
+           "ADD FULLTEXT KEY (note)",
+           "ADD SYSTEM VERSIONING",
+           "ADD PERIOD FOR SYSTEM_TIME (a, b)",
+           "ALTER INDEX uk NOT IGNORED",
+           "FROBNICATE code",
+           "ADD COLUMN code FROBTYPE",
+           "ADD COLUMN note TEXT,",
+           // One such specification is enough, wherever it stands.
+           "ADD COLUMN note ENUM('a', 'b'), ADD KEY (note), MODIFY code VARCHAR(4)",
+           "ADD (note TEXT, size DECIMAL(4, 2)), COLLATE = utf8mb4_bin",
+           "DROP COLUMN note, CHANGE code code INT, COMMENT = 'x'",
        }) {
-    ExpectDDL(query, DDLType::kRowsReplaced, config);
+    ExpectDDL(std::string("ALTER IGNORE TABLE articles ") + specification, DDLType::kRowsReplaced, config);
   }
+  ExpectDDL("alter online ignore table articles add unique (code)", DDLType::kRowsReplaced, config);
 
-  // Without IGNORE a collision fails the statement, and without a new key nothing can collide.
-  ExpectDDL("ALTER TABLE articles ADD UNIQUE (code)", DDLType::kAlter, config);
-  ExpectDDL("ALTER IGNORE TABLE articles ADD KEY (code)", DDLType::kAlter, config);
-  ExpectDDL("ALTER IGNORE TABLE articles DROP PRIMARY KEY", DDLType::kAlter, config);
-  ExpectDDL("ALTER IGNORE TABLE articles ADD COLUMN `unique` INT COMMENT 'UNIQUE'", DDLType::kAlter, config);
-  ExpectNoDDL("ALTER IGNORE TABLE staging ADD UNIQUE (code)", config);
+  for (const char* specification : {
+           "",
+           "ADD COLUMN note TEXT",
+           "ADD note TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NULL AFTER id",
+           "ADD COLUMN IF NOT EXISTS size DECIMAL(4, 2) NOT NULL DEFAULT 0",
+           "ADD COLUMN (note TEXT COLLATE utf8mb4_bin, modify INT, `unique` INT COMMENT 'UNIQUE')",
+           "DROP COLUMN note",
+           "DROP COLUMN IF EXISTS note RESTRICT",
+           "DROP `modify`",
+           "ADD INDEX note_key (note(10), size)",
+           "ADD KEY (note)",
+           "DROP INDEX uk",
+           "DROP KEY uk",
+           "RENAME INDEX a TO b",
+           "RENAME COLUMN collation TO charset",
+           "ALTER COLUMN charset SET DEFAULT (1 + 2)",
+           "ALTER size DROP DEFAULT",
+           "ADD PARTITION (PARTITION p1 VALUES LESS THAN (20), PARTITION p2 VALUES LESS THAN (30))",
+           "COMMENT='MODIFY code INT, COLLATE x' AUTO_INCREMENT 5",
+           "ADD COLUMN note TEXT, DROP COLUMN size, ADD KEY (note), COMMENT = 'x'",
+       }) {
+    ExpectDDL(std::string("ALTER IGNORE TABLE articles ") + specification, DDLType::kAlter, config);
+  }
+  ExpectDDL("ALTER IGNORE TABLE articles RENAME TO old, ADD COLUMN note TEXT", DDLType::kRename, config);
+
+  // Without IGNORE a rejected row fails the statement.
+  for (const char* specification :
+       {"ADD UNIQUE (code)", "MODIFY code VARCHAR(4)", "CONVERT TO CHARACTER SET utf8mb4", "ADD CHECK (code > 0)"}) {
+    ExpectDDL(std::string("ALTER TABLE articles ") + specification, DDLType::kAlter, config);
+  }
+  ExpectNoDDL("ALTER IGNORE TABLE staging MODIFY code VARCHAR(4)", config);
 }
 
 TEST(DdlClassifierTest, AlterThatDropsOrRenamesAConfiguredColumnIsColumnRemoved) {
@@ -233,6 +302,7 @@ TEST(DdlClassifierTest, AlterThatDropsOrRenamesAConfiguredColumnIsColumnRemoved)
            "ALTER TABLE articles DROP COLUMN content, ADD COLUMN content TEXT",
            "ALTER TABLE articles ADD COLUMN fresh TEXT, DROP content, RENAME COLUMN fresh TO content",
            "ALTER TABLE articles DROP COLUMN IF EXISTS `status`, ADD status INT",
+           "ALTER IGNORE TABLE articles DROP COLUMN content",
            "ALTER TABLE articles CHANGE content body TEXT, ADD content TEXT",
            "ALTER TABLE articles CHANGE COLUMN content body TEXT, CHANGE COLUMN body content TEXT",
            "ALTER TABLE articles RENAME COLUMN content TO body, RENAME COLUMN body TO content",
