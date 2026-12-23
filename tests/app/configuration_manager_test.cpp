@@ -789,6 +789,40 @@ TEST_F(ConfigTestFailureKind, MissingEnabledSynonymFileIsAConfigurationFailure) 
   std::filesystem::remove(config_path);
 }
 
+/// The container entrypoint parses these lines, so their wording is fixed.
+TEST_F(ConfigurationManagerTestFixture, PrintConfigTestNamesTheListeningApiEndpoint) {
+  struct Row {
+    const char* api_section;
+    const char* endpoint_line;
+  };
+  for (const Row& row : {Row{"{tcp: {bind: 127.0.0.1, port: 12016}}", "  API TCP: 127.0.0.1:12016\n"},
+                         Row{"{tcp: {bind: 127.0.0.1, port: 12016}, unix_socket: {path: /run/mygramdb/api.sock}}",
+                             "  API Unix socket: /run/mygramdb/api.sock\n"}}) {
+    SCOPED_TRACE(row.api_section);
+    const auto path = std::filesystem::temp_directory_path() / ("endpoint_" + std::to_string(::getpid()) + ".yaml");
+    std::ofstream(path) << "mysql: {user: u, database: d}\n"
+                           "replication: {enable: false}\n"
+                           "tables: [{name: posts, text_source: {column: body}}]\n"
+                           "api: "
+                        << row.api_section << "\n";
+    auto manager = ConfigurationManager::Create(path.string(), "");
+    std::filesystem::remove(path);
+    ASSERT_TRUE(manager) << manager.error().to_string();
+
+    testing::internal::CaptureStdout();
+    const auto printed = (*manager)->PrintConfigTest();
+    const std::string output = testing::internal::GetCapturedStdout();
+
+    ASSERT_TRUE(printed);
+    EXPECT_NE(output.find(row.endpoint_line), std::string::npos) << output;
+    size_t endpoint_lines = 0;
+    for (size_t pos = output.find("  API "); pos != std::string::npos; pos = output.find("  API ", pos + 1)) {
+      ++endpoint_lines;
+    }
+    EXPECT_EQ(endpoint_lines, 1U) << output;
+  }
+}
+
 TEST_F(ConfigurationManagerTestFixture, PrintConfigTestAcceptsReadableTlsAndSynonymReferences) {
   const std::string ca_path = CreateTempTextFile("-ca.pem", "test CA\n");
   const std::string cert_path = CreateTempTextFile("-cert.pem", "test certificate\n");

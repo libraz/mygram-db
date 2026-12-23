@@ -131,7 +131,12 @@ mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::PrintC
     std::cout << "    - " << table.name << " (primary_key: " << table.primary_key
               << ", ngram_size: " << table.ngram_size << ")\n";
   }
-  std::cout << "  API TCP: " << config_.api.tcp.bind << ":" << config_.api.tcp.port << "\n";
+  // A configured Unix socket replaces the TCP listener.
+  if (config_.api.unix_socket.path.empty()) {
+    std::cout << "  API TCP: " << config_.api.tcp.bind << ":" << config_.api.tcp.port << "\n";
+  } else {
+    std::cout << "  API Unix socket: " << config_.api.unix_socket.path << "\n";
+  }
   std::cout << "  Replication: " << (config_.replication.enable ? "enabled" : "disabled") << "\n";
   std::cout << "  Logging level: " << config_.logging.level << "\n";
   return {};
