@@ -148,6 +148,21 @@ gtest_discover_tests(runtime_custom_schema_test
   DISCOVERY_TIMEOUT 30
 )
 
+# YAML and JSON configurations give the same scalar the same meaning
+add_executable(config_format_parity_test
+  config_format_parity_test.cpp
+)
+
+target_link_libraries(config_format_parity_test PRIVATE
+  mygramdb_config
+  GTest::gtest_main
+)
+
+gtest_discover_tests(config_format_parity_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Bind address validation test
 add_executable(bind_address_validation_test
   bind_address_validation_test.cpp

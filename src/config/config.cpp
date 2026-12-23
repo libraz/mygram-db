@@ -293,11 +293,27 @@ bool IsStrictIntegerLiteral(const std::string& value) {
   return true;
 }
 
+/// A number written with a decimal point, an exponent, or both.
 bool IsStrictDecimalLiteral(const std::string& value) {
+  const auto is_digit = [](char ch) { return ch >= '0' && ch <= '9'; };
+  const size_t exponent_pos = value.find_first_of("eE");
+  const bool has_exponent = exponent_pos != std::string::npos;
+  if (has_exponent) {
+    size_t first_digit = exponent_pos + 1;
+    if (first_digit < value.size() && (value[first_digit] == '+' || value[first_digit] == '-')) {
+      ++first_digit;
+    }
+    if (first_digit >= value.size() ||
+        !std::all_of(value.begin() + static_cast<std::ptrdiff_t>(first_digit), value.end(), is_digit)) {
+      return false;
+    }
+  }
+
+  const std::string mantissa = value.substr(0, exponent_pos);
   size_t dot_count = 0;
   size_t digit_count = 0;
-  for (size_t i = 0; i < value.size(); ++i) {
-    const char ch = value[i];
+  for (size_t i = 0; i < mantissa.size(); ++i) {
+    const char ch = mantissa[i];
     if (i == 0 && ch == '-') {
       continue;
     }
@@ -305,12 +321,12 @@ bool IsStrictDecimalLiteral(const std::string& value) {
       ++dot_count;
       continue;
     }
-    if (ch < '0' || ch > '9') {
+    if (!is_digit(ch)) {
       return false;
     }
     ++digit_count;
   }
-  return dot_count == 1 && digit_count > 0;
+  return digit_count > 0 && (dot_count == 1 || (has_exponent && dot_count == 0));
 }
 
 json ParseYamlScalar(const YAML::Node& node, bool preserve_scalar_string) {
@@ -319,7 +335,7 @@ json ParseYamlScalar(const YAML::Node& node, bool preserve_scalar_string) {
   // type from the contents (for example password: "12345").
   const std::string tag = node.Tag();
   const bool explicitly_tagged_string = tag == "!" || tag == "tag:yaml.org,2002:str" || tag == "!!str";
-  if (preserve_scalar_string || explicitly_tagged_string) {
+  if (explicitly_tagged_string) {
     return value;
   }
   if (value == "true") {
@@ -327,6 +343,10 @@ json ParseYamlScalar(const YAML::Node& node, bool preserve_scalar_string) {
   }
   if (value == "false") {
     return false;
+  }
+  // Numbers keep their spelling; a boolean must reach the filter as it does from JSON.
+  if (preserve_scalar_string) {
+    return value;
   }
   if (IsStrictIntegerLiteral(value)) {
     if (!value.empty() && value[0] == '-') {
@@ -707,6 +727,13 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
     } else if (json_obj["value"].is_number_float()) {
       config.value = json_obj["value"].dump();
     } else if (json_obj["value"].is_boolean()) {
+      if (config.type == "string" || config.type == "varchar" || config.type == "text") {
+        const std::string literal = json_obj["value"].dump();
+        return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue,
+                                        "Required filter error: 'value' for filter '" + config.name + "' of type '" +
+                                            config.type + "' is the boolean " + literal + "; write \"" + literal +
+                                            "\" in quotes to compare against that text"));
+      }
       config.value = json_obj["value"].get<bool>() ? "1" : "0";
     } else {
       return MakeUnexpected(
