@@ -6,12 +6,9 @@
 #include "server/request_dispatcher.h"
 
 #include <gtest/gtest.h>
-#include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 
 #include <atomic>
 #include <optional>
-#include <sstream>
 #include <thread>
 #include <vector>
 
@@ -23,6 +20,7 @@
 #include "server/server_stats.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/log_capture.h"
 #include "utils/structured_log.h"
 
 using namespace mygramdb::server;
@@ -628,21 +626,8 @@ TEST_F(RequestDispatcherTest, DispatchWhitespaceQuery) {
  * byte length in a separate numeric field.
  */
 TEST_F(RequestDispatcherTest, LongRequestLogIsTruncated) {
-  // Capture spdlog output via an ostream sink. Save the previous default
-  // logger and restore it before returning to avoid bleed-through between
-  // tests. set_level/flush_on are needed because Dispatch() uses Debug() and
-  // the default test logger may have a higher level.
-  auto previous_logger = spdlog::default_logger();
-  auto previous_level = spdlog::get_level();
-
-  std::ostringstream log_stream;
-  auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(log_stream);
-  auto capture_logger = std::make_shared<spdlog::logger>("dispatch_capture", sink);
-  capture_logger->set_pattern("%v");
-  capture_logger->set_level(spdlog::level::debug);
-  capture_logger->flush_on(spdlog::level::debug);
-  spdlog::set_default_logger(capture_logger);
-  spdlog::set_level(spdlog::level::debug);
+  // Dispatch() writes this record at debug level.
+  const mygramdb::testing::LogCapture capture(spdlog::level::debug);
 
   // Build a request of 10000 characters. The dispatcher's max_query_length is
   // 10000 in this fixture, so the parser will reject it with an error, but the
@@ -656,12 +641,7 @@ TEST_F(RequestDispatcherTest, LongRequestLogIsTruncated) {
 
   (void)dispatcher_->Dispatch(long_request, conn_ctx);
 
-  capture_logger->flush();
-  std::string output = log_stream.str();
-
-  // Restore logger before assertions so a failure does not break later tests.
-  spdlog::set_default_logger(previous_logger);
-  spdlog::set_level(previous_level);
+  const std::string output = capture.Text();
 
   // The log line should contain the request_dispatching event.
   ASSERT_NE(output.find("request_dispatching"), std::string::npos)
@@ -691,17 +671,7 @@ TEST_F(RequestDispatcherTest, LongRequestLogIsTruncated) {
 }
 
 TEST_F(RequestDispatcherTest, RequestLogTruncationDoesNotSplitUtf8) {
-  auto previous_logger = spdlog::default_logger();
-  auto previous_level = spdlog::get_level();
-
-  std::ostringstream log_stream;
-  auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(log_stream);
-  auto capture_logger = std::make_shared<spdlog::logger>("dispatch_utf8_capture", sink);
-  capture_logger->set_pattern("%v");
-  capture_logger->set_level(spdlog::level::debug);
-  capture_logger->flush_on(spdlog::level::debug);
-  spdlog::set_default_logger(capture_logger);
-  spdlog::set_level(spdlog::level::debug);
+  const mygramdb::testing::LogCapture capture(spdlog::level::debug);
 
   std::string request(mygram::utils::kMaxQueryLogLength - 1, 'a');
   request += "\xE3\x81\x82";  // U+3042, which must not be split at 200 bytes.
@@ -709,10 +679,7 @@ TEST_F(RequestDispatcherTest, RequestLogTruncationDoesNotSplitUtf8) {
   ConnectionContext conn_ctx;
   (void)dispatcher_->Dispatch(request, conn_ctx);
 
-  capture_logger->flush();
-  const std::string output = log_stream.str();
-  spdlog::set_default_logger(previous_logger);
-  spdlog::set_level(previous_level);
+  const std::string output = capture.Text();
 
   const std::string expected_request = std::string(mygram::utils::kMaxQueryLogLength - 1, 'a') + "...";
   EXPECT_NE(output.find("\"request\":\"" + expected_request + "\""), std::string::npos) << output;
@@ -821,17 +788,7 @@ TEST_F(RequestDispatcherTest, AuthenticationAttemptsAreCountedWhetherOrNotTheySu
 }
 
 TEST_F(RequestDispatcherTest, AuthenticationTokenIsRedactedFromRequestLogs) {
-  auto previous_logger = spdlog::default_logger();
-  auto previous_level = spdlog::get_level();
-
-  std::ostringstream log_stream;
-  auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(log_stream);
-  auto capture_logger = std::make_shared<spdlog::logger>("auth_redaction_capture", sink);
-  capture_logger->set_pattern("%v");
-  capture_logger->set_level(spdlog::level::debug);
-  capture_logger->flush_on(spdlog::level::debug);
-  spdlog::set_default_logger(capture_logger);
-  spdlog::set_level(spdlog::level::debug);
+  const mygramdb::testing::LogCapture capture(spdlog::level::debug);
 
   ServerConfig config;
   config.admin_token = "top-secret-admin-token";
@@ -839,10 +796,7 @@ TEST_F(RequestDispatcherTest, AuthenticationTokenIsRedactedFromRequestLogs) {
   ConnectionContext conn_ctx;
   const std::string response = dispatcher.Dispatch("AUTH top-secret-admin-token", conn_ctx);
 
-  capture_logger->flush();
-  const std::string output = log_stream.str();
-  spdlog::set_default_logger(previous_logger);
-  spdlog::set_level(previous_level);
+  const std::string output = capture.Text();
 
   EXPECT_TRUE(response.find("OK AUTHENTICATED") == 0) << response;
   EXPECT_EQ(output.find("top-secret-admin-token"), std::string::npos) << output;

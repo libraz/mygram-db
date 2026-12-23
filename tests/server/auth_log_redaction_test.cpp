@@ -11,12 +11,9 @@
  */
 
 #include <gtest/gtest.h>
-#include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 
 #include <atomic>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <unordered_map>
 
@@ -25,49 +22,13 @@
 #include "server/server_stats.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/log_capture.h"
 #include "utils/secure_compare.h"
 
 namespace mygramdb::server {
 namespace {
 
 constexpr const char* kAdminToken = "top-secret-admin-token";
-
-/**
- * @brief Capture everything written to the default logger at debug level.
- */
-class LogCapture {
- public:
-  LogCapture() : previous_logger_(spdlog::default_logger()), previous_level_(spdlog::get_level()) {
-    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(stream_);
-    logger_ = std::make_shared<spdlog::logger>("auth_redaction_capture", sink);
-    logger_->set_pattern("%v");
-    logger_->set_level(spdlog::level::trace);
-    logger_->flush_on(spdlog::level::trace);
-    spdlog::set_default_logger(logger_);
-    spdlog::set_level(spdlog::level::trace);
-  }
-
-  ~LogCapture() {
-    spdlog::set_default_logger(previous_logger_);
-    spdlog::set_level(previous_level_);
-  }
-
-  LogCapture(const LogCapture&) = delete;
-  LogCapture& operator=(const LogCapture&) = delete;
-  LogCapture(LogCapture&&) = delete;
-  LogCapture& operator=(LogCapture&&) = delete;
-
-  std::string Text() {
-    logger_->flush();
-    return stream_.str();
-  }
-
- private:
-  std::ostringstream stream_;
-  std::shared_ptr<spdlog::logger> previous_logger_;
-  spdlog::level::level_enum previous_level_;
-  std::shared_ptr<spdlog::logger> logger_;
-};
 
 }  // namespace
 
@@ -130,7 +91,7 @@ class AuthLogRedactionTest : public ::testing::Test {
 
   /** Dispatch one request and return everything it wrote to the log. */
   std::string DispatchAndCaptureLog(const std::string& request) {
-    LogCapture capture;
+    mygramdb::testing::LogCapture capture;
     ConnectionContext conn_ctx;
     last_response_ = dispatcher_->Dispatch(request, conn_ctx);
     return capture.Text();

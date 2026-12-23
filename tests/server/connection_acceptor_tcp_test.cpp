@@ -16,8 +16,6 @@
 #include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
-#include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 #include <sys/resource.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -26,53 +24,18 @@
 #include <chrono>
 #include <cstring>
 #include <memory>
-#include <sstream>
 #include <string>
 #include <thread>
 
 #include "server/connection_acceptor.h"
 #include "server/server_stats.h"
 #include "server/server_types.h"
+#include "support/log_capture.h"
 #include "utils/network_utils.h"
 
 namespace mygramdb::server {
 
 namespace {
-
-/// Capture everything written to the default logger.
-class LogCapture {
- public:
-  LogCapture() : previous_logger_(spdlog::default_logger()), previous_level_(spdlog::get_level()) {
-    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(stream_);
-    logger_ = std::make_shared<spdlog::logger>("acceptor_denial_capture", sink);
-    logger_->set_pattern("%v");
-    logger_->set_level(spdlog::level::trace);
-    logger_->flush_on(spdlog::level::trace);
-    spdlog::set_default_logger(logger_);
-    spdlog::set_level(spdlog::level::trace);
-  }
-
-  ~LogCapture() {
-    spdlog::set_default_logger(previous_logger_);
-    spdlog::set_level(previous_level_);
-  }
-
-  LogCapture(const LogCapture&) = delete;
-  LogCapture& operator=(const LogCapture&) = delete;
-  LogCapture(LogCapture&&) = delete;
-  LogCapture& operator=(LogCapture&&) = delete;
-
-  std::string Text() {
-    logger_->flush();
-    return stream_.str();
-  }
-
- private:
-  std::ostringstream stream_;
-  std::shared_ptr<spdlog::logger> previous_logger_;
-  spdlog::level::level_enum previous_level_;
-  std::shared_ptr<spdlog::logger> logger_;
-};
 
 size_t CountOccurrences(const std::string& text, const std::string& needle) {
   size_t count = 0;
@@ -692,7 +655,7 @@ TEST_F(ConnectionAcceptorTcpTest, RestartAfterStopWorks) {
 }
 
 TEST_F(ConnectionAcceptorTcpTest, ConnectionLimitDenialLogIsBounded) {
-  LogCapture capture;
+  mygramdb::testing::LogCapture capture;
   auto config = MakeConfig(0, /*max_connections=*/0);
   ServerStats stats;
   ConnectionAcceptor acceptor(config, &stats);
@@ -718,7 +681,7 @@ TEST_F(ConnectionAcceptorTcpTest, ConnectionLimitDenialLogIsBounded) {
 }
 
 TEST_F(ConnectionAcceptorTcpTest, PeerOutsideAllowListAtCapacityIsAnAclDenial) {
-  LogCapture capture;
+  mygramdb::testing::LogCapture capture;
   auto config = MakeConfig(0, /*max_connections=*/0);
   config.parsed_allow_cidrs.clear();
   auto cidr = mygram::utils::CIDR::Parse("10.0.0.0/8");
