@@ -114,7 +114,7 @@ TEST_F(ConnectionLimitTest, EnforcesConnectionLimit) {
     close(sock);
   }
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 // Test: Connections can be made after closing previous connections
@@ -149,7 +149,7 @@ TEST_F(ConnectionLimitTest, AllowsNewConnectionsAfterClose) {
 
   close(sock2);
   close(sock3);
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 // Test: Connection limit with concurrent connection attempts
@@ -230,7 +230,7 @@ TEST_F(ConnectionLimitTest, HandlesConcurrentConnections) {
     }
   }
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 // Test: Connection limit does not affect ACL rejection
@@ -258,7 +258,7 @@ TEST_F(ConnectionLimitTest, ACLRejectionTakesPrecedence) {
     close(sock);
   }
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 // Test: Default max_connections value
@@ -297,7 +297,7 @@ TEST_F(ConnectionLimitTest, GracefulShutdownWithActiveConnections) {
   std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
   // Stop server while connections are active
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 
   // Connections should be closed by server
   for (int sock : sockets) {
@@ -348,7 +348,7 @@ TEST_F(ConnectionLimitTest, AccurateConnectionCounting) {
   conn_count = server.GetConnectionCount();
   EXPECT_EQ(conn_count, 0);
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 }  // namespace mygramdb::server

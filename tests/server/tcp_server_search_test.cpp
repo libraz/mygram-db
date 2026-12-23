@@ -112,7 +112,7 @@ class TcpServerTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
   }
 
@@ -314,11 +314,11 @@ TEST_F(TcpServerTest, SearchWithDatabaseQualifiedTableName) {
   EXPECT_EQ(response.find("Bare table names are not supported"), std::string::npos);
 
   close(sock);
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
 }
 
 TEST_F(TcpServerTest, CrossDatabaseSameTableNameSearchAndGetRemainIndependent) {
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
 
   TableContext live_context;
   live_context.name = "articles";
@@ -383,7 +383,7 @@ TEST_F(TcpServerTest, CrossDatabaseSameTableNameSearchAndGetRemainIndependent) {
   EXPECT_NE(response.find("source=archive"), std::string::npos);
 
   close(sock);
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
 }
 
 TEST_F(TcpServerTest, CliSingleCommandUsesDatabaseQualifiedTableName) {
@@ -419,7 +419,7 @@ TEST_F(TcpServerTest, CliSingleCommandUsesDatabaseQualifiedTableName) {
   EXPECT_NE(bare.output.find("cli_1"), std::string::npos) << bare.output;
   EXPECT_EQ(bare.output.find("Bare table names are not supported"), std::string::npos) << bare.output;
 
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
 }
 
 /**
@@ -638,19 +638,19 @@ TEST_F(TcpServerTest, HybridNgramSearchWithKanjiNgramSize) {
 
   // Add test documents with Japanese text
   // Document 1: Contains kanji "東"
-  doc_store_->AddDocument("1", {});
+  ASSERT_TRUE(doc_store_->AddDocument("1", {}));
   index_->AddDocument(1, "東京タワー");  // Tokyo Tower (all kanji)
 
   // Document 2: Contains kanji "料"
-  doc_store_->AddDocument("2", {});
+  ASSERT_TRUE(doc_store_->AddDocument("2", {}));
   index_->AddDocument(2, "日本料理");  // Japanese cuisine (all kanji)
 
   // Document 3: Contains hiragana "ひまわり"
-  doc_store_->AddDocument("3", {});
+  ASSERT_TRUE(doc_store_->AddDocument("3", {}));
   index_->AddDocument(3, "ひまわり畑");  // sunflower field (hiragana + kanji)
 
   // Document 4: Contains same kanji as doc 1
-  doc_store_->AddDocument("4", {});
+  ASSERT_TRUE(doc_store_->AddDocument("4", {}));
   index_->AddDocument(4, "東北地方");  // Tohoku region (kanji only)
 
   // Start server

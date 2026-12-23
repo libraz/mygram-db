@@ -52,9 +52,9 @@ class RequestDispatcherTest : public ::testing::Test {
     doc_store_ = std::make_unique<DocumentStore>();
 
     // Add some test documents
-    doc_store_->AddDocument("1", {});
-    doc_store_->AddDocument("2", {});
-    doc_store_->AddDocument("3", {});
+    ASSERT_TRUE(doc_store_->AddDocument("1", {}));
+    ASSERT_TRUE(doc_store_->AddDocument("2", {}));
+    ASSERT_TRUE(doc_store_->AddDocument("3", {}));
 
     index_->AddDocument(1, "hello world");
     index_->AddDocument(2, "test message");
