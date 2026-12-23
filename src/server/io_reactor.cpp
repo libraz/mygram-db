@@ -1,6 +1,6 @@
 /**
  * @file io_reactor.cpp
- * @brief Step 2 IoReactor implementation — single-threaded event loop.
+ * @brief Single-threaded event loop over the platform's event multiplexer.
  */
 
 #include "server/io_reactor.h"
@@ -229,7 +229,7 @@ Expected<void, Error> IoReactor::Register(std::shared_ptr<ReactorConnection> con
     return MakeUnexpected(MakeError(ErrorCode::kNetworkServerNotStarted, "IoReactor::Register before Start"));
   }
 
-  // Step 1: pre-check for duplicate fd under the connections_ lock. We have
+  // Pre-check for a duplicate fd under the connections_ lock. We have
   // to do this before mux_->Add to keep the failure path side-effect free
   // (otherwise we'd Add then immediately Remove on duplicate detection).
   {
@@ -239,7 +239,7 @@ Expected<void, Error> IoReactor::Register(std::shared_ptr<ReactorConnection> con
     }
   }
 
-  // Step 2: register with the multiplexer. On failure return immediately
+  // Register with the multiplexer. On failure return immediately
   // without ever touching the connections_ map.
   reactor::RegistrationToken registration_token = next_registration_token_.fetch_add(1, std::memory_order_relaxed);
   while (registration_token == reactor::kInvalidRegistrationToken) {
@@ -254,9 +254,8 @@ Expected<void, Error> IoReactor::Register(std::shared_ptr<ReactorConnection> con
     register_after_add_hook_for_test_();
   }
 
-  // Step 3: publish into connections_. We re-check the duplicate guard in
-  // case another Register raced us between Step 1 and Step 3; if so, undo
-  // the mux_->Add we just performed so the kernel poll set stays clean.
+  // Publish into connections_. A concurrent Register may have won since the
+  // pre-check; if so, undo the Add so the kernel poll set stays clean.
   {
     std::unique_lock<std::shared_mutex> conn_lock(connections_mutex_);
     ConnectionEntry connection_entry{};

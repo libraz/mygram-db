@@ -2,48 +2,20 @@
  * @file reactor_connection.h
  * @brief Heap-allocated per-connection state for the reactor I/O model.
  *
- * This is the Step 2/3 implementation of the per-connection state object
- * described in docs/ja/design/reactor-io-refactor.md §4.3. An instance is
- * created per accepted client socket and lives on the heap as a
- * `std::shared_ptr`, jointly owned by:
- *   - `IoReactor`'s connection map (primary owner), and
- *   - any in-flight drain task captured by the thread pool.
+ * `IoReactor`'s connection map and any in-flight drain task own an instance
+ * jointly, so a worker can finish writing after the event loop has already
+ * unregistered the fd. `ConnectionContext` in `server_types.h` is the separate
+ * per-request struct handed to command handlers.
  *
- * The shared ownership is deliberate (design doc §7 R5): once a worker has
- * started draining a connection's frame queue we must keep the object alive
- * until the worker finishes writing, even if the event loop has already
- * observed EPOLLHUP and unregistered the fd.
- *
- * Naming note: the design document calls this class `ConnectionContext`, but
- * that name is already used by `mygramdb::server::ConnectionContext` in
- * `server_types.h` for the per-request dispatch struct passed to command
- * handlers. To avoid a disruptive rename across ~36 files, the reactor
- * per-connection state type is introduced here as `ReactorConnection`.
- * Semantically it is exactly the type described in §4.3 of the design doc.
- *
- * -----------------------------------------------------------------------
- * Thread-safety contract
- * -----------------------------------------------------------------------
- *   - `read_buf_` and the frame queue are protected by `frame_mutex_`.
- *     Normally the event loop appends/extracts frames, but a drain worker may
- *     extract an already-buffered suffix while reads are paused.
- *   - `pending_frames_` is shared between the event-loop thread (producer)
- *     and a worker thread (consumer) and is protected by `frame_mutex_`.
- *   - `write_queue_`, `write_queue_bytes_`, `front_offset_`, `write_armed_`,
- *     and `close_after_write_drain_`
- *     are shared between the worker thread (via `EnqueueResponse` → inline
- *     drain) and the event-loop thread (via `OnWritable`) and are protected
- *     by `write_mutex_`. The contract is: holders of `write_mutex_` may
- *     call `reactor_->ArmWrite/DisarmWrite` while the mutex is held. The
- *     reverse is never done (no IoReactor method acquires `write_mutex_`).
- *   - `closing_` and `drain_scheduled_` are atomics. Writers publish
- *     `closing_` while holding `write_mutex_`, so response enqueue and
- *     terminal-close decisions are serialized.
- *   - `fd_` is owned by this object after construction unless `ReleaseFd()`
- *     is called before reactor registration succeeds. The destructor closes
- *     owned fds exactly once via `closed_` guard.
- *   - `reactor_`, `dispatcher_`, `thread_pool_` are set once at construction
- *     and read-only thereafter.
+ * Thread safety:
+ *   - `frame_mutex_` guards `read_buf_` and the frame queue. The event loop
+ *     appends; a drain worker may extract a buffered suffix while reads are paused.
+ *   - `write_mutex_` guards the write queue and its flags. Interest updates on
+ *     `reactor_` may be made while it is held; no IoReactor method takes it.
+ *   - Lock order: `frame_mutex_` before `write_mutex_`.
+ *   - `closing_` is written only under `write_mutex_`, so response enqueue and
+ *     terminal close are serialized.
+ *   - The destructor closes `fd_` unless `ReleaseFd()` gave it back.
  */
 
 #pragma once
@@ -146,10 +118,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   static constexpr size_t kMaxReadBufferBytes = mygram::constants::kBytesPerMegabyte;  // 1 MiB
 
   /// Hard upper bound on unsent response bytes; once exceeded the reactor
-  /// forcibly closes the connection to protect against slow-reader OOM
-  /// (see design doc §7 R3). Step 3 enforces this cap in `EnqueueResponse`:
-  /// a push that would exceed the cap sets `closing_` and causes the drain
-  /// task to tear down the connection.
+  /// forcibly closes the connection to protect against slow-reader OOM.
   static constexpr size_t kDefaultMaxWriteQueueBytes = 16 * mygram::constants::kBytesPerMegabyte;  // 16 MiB
 
   /// Fairness budget for one level-triggered readable event. Remaining
@@ -232,7 +201,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   /**
    * @brief Handle `event::kWritable` for this connection.
    *
-   * Step 3: drain `write_queue_` via non-blocking `send()` until EAGAIN
+   * Drain `write_queue_` via non-blocking `send()` until EAGAIN
    * or empty. On full drain, call `reactor_->DisarmWrite(fd_)` and return
    * true (or false if `closing_` was also set, so the reactor tears down
    * the fd). On partial drain, leave the queue armed and return true. On
@@ -368,8 +337,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
    * @brief Enqueue a response for non-blocking send on this connection.
    *
    * The CRLF terminator is appended internally; callers should pass just
-   * the response body. This is the Step 3 write-path entry point used by
-   * `DrainTask`.
+   * the response body.
    *
    * The worker thread (drain task) owns the fast path: if the queue was
    * empty and `kWritable` was not armed, this call attempts an inline
@@ -379,7 +347,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
    *
    * Failure modes (returns false AND sets `closing_`):
    *   - enqueue would exceed `max_write_queue_bytes_` (slow reader
-   *     backpressure; see design doc §7 R3)
+   *     backpressure)
    *   - fatal send error during the inline drain (EPIPE / ECONNRESET)
    *   - `ArmWrite` failed (reactor was stopped mid-Enqueue)
    *   - Called with `reactor_` null AND the inline drain could not fully
@@ -458,10 +426,8 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
    *
    * Pops frames from `pending_frames_`, dispatches each through
    * `RequestDispatcher`, and enqueues each response for non-blocking send
-   * via `EnqueueResponse` (Step 3 write path). Implements the Netty/Vert.x
-   * "clear-then-recheck" idiom to guarantee progress when new frames arrive
-   * during the window between observing an empty queue and clearing
-   * `drain_scheduled_`.
+   * via `EnqueueResponse`. Rechecks the queue while clearing
+   * `drain_scheduled_`, so a frame that arrives in between is not stranded.
    */
   void DrainTask();
 

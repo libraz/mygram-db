@@ -1,10 +1,6 @@
 /**
  * @file reactor_connection.cpp
- * @brief Per-connection state + drain-task-per-connection pattern.
- *
- * Implements the Step 2 read side + Step 3 non-blocking write queue of
- * the reactor refactor described in docs/ja/design/reactor-io-refactor.md
- * §4.3/§7 R3.
+ * @brief Per-connection framing, drain task and non-blocking write queue.
  */
 
 #include "server/reactor_connection.h"
@@ -791,33 +787,20 @@ void ReactorConnection::DrainTask() {
     (void)CloseWithError("internal server error", mygram::utils::ErrorCode::kInternalError);
   }
 
-  // Netty/Vert.x "clear-then-recheck": before releasing the drain slot,
-  // confirm that no new frames arrived in the window between the last
-  // queue-empty check and now. If frames did arrive, reschedule ourselves.
-  //
-  // The empty/closing test runs under frame_mutex_, and drain_scheduled_ is
-  // cleared only on the path that does NOT reschedule. When rescheduling,
-  // drain_scheduled_ stays true so any concurrent ScheduleDrainTask CAS
-  // fails; this task then submits the follow-up drain and returns. This keeps
-  // the "at most one drain task per connection" invariant.
+  // The empty check and the clear of drain_scheduled_ share frame_mutex_, so a
+  // frame queued meanwhile either is seen here or schedules its own drain. The
+  // flag stays set when rescheduling, which keeps at most one drain in flight.
   bool reschedule = false;
   {
     std::lock_guard<std::mutex> lock(frame_mutex_);
     if (pending_frames_.empty() || closing_.load(std::memory_order_acquire)) {
       drain_scheduled_.store(false, std::memory_order_release);
     } else {
-      // Keep drain_scheduled_ = true so concurrent ScheduleDrainTask
-      // attempts fail their CAS — we own the next drain submission.
       reschedule = true;
     }
   }
   if (reschedule) {
-    // Submit the follow-up task directly. We deliberately bypass
-    // ScheduleDrainTask's CAS because drain_scheduled_ is already true and
-    // belongs to us; calling ScheduleDrainTask here would early-return
-    // without submitting. If submission fails (e.g., thread pool full),
-    // we must clear drain_scheduled_ so the connection can recover, then
-    // close it because we can no longer guarantee progress on its frames.
+    // ScheduleDrainTask would return early here: this task already holds the slot.
     if (thread_pool_ == nullptr || dispatcher_ == nullptr) {
       drain_scheduled_.store(false, std::memory_order_release);
       MarkClosingImmediately();
@@ -875,8 +858,7 @@ bool ReactorConnection::EnqueueResponseLocked(std::string response, bool termina
   }
 
   // Slow-reader backpressure: cap the per-connection unsent byte budget.
-  // Design doc §7 R3: exceeding the cap means the peer cannot keep up and
-  // the server forcibly closes the connection to protect its own memory.
+  // Exceeding it means the peer cannot keep up, so the connection is closed.
   if (write_queue_bytes_ > max_write_queue_bytes_ || payload_bytes > max_write_queue_bytes_ - write_queue_bytes_) {
     mygram::utils::StructuredLog()
         .Event("reactor_write_queue_overflow")
@@ -908,10 +890,8 @@ bool ReactorConnection::EnqueueResponseLocked(std::string response, bool termina
   reservation_guard.Release();
   pending_write_bytes_.store(write_queue_bytes_, std::memory_order_relaxed);
 
-  // Fast path: if the queue is not currently armed for EPOLLOUT, the
-  // event loop is NOT going to drain us. Try an inline non-blocking drain
-  // right here on the worker thread (design doc §4.2 D6: attempt write
-  // immediately, register EPOLLOUT on EAGAIN).
+  // An unarmed queue has no event-loop drain coming, so send inline first and
+  // arm kWritable only for what the socket does not take.
   if (!write_armed_) {
     if (!DrainWriteQueueLocked()) {
       MarkClosingImmediatelyLocked();

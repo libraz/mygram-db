@@ -1405,10 +1405,10 @@ TEST_F(ReactorConnectionNoDispatcherTest, OnErrorSetsClosing) {
 }
 
 // ---------------------------------------------------------------------------
-// Test 10: OnWritableReturnsTrueInPhase2
+// Test 10: OnWritableWithNothingQueuedKeepsTheConnection
 // ---------------------------------------------------------------------------
 
-TEST_F(ReactorConnectionNoDispatcherTest, OnWritableReturnsTrueInPhase2) {
+TEST_F(ReactorConnectionNoDispatcherTest, OnWritableWithNothingQueuedKeepsTheConnection) {
   EXPECT_TRUE(conn_->OnWritable());
 }
 
