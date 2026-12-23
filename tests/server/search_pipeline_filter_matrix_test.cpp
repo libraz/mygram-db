@@ -321,6 +321,44 @@ TEST(SearchPipelineFilterMatrixNegativeZeroTest, EqualityIsBitExactAndOrderingIs
   }
 }
 
+/// `-0` is the integer zero whatever the signedness of the column.
+TEST(SearchPipelineFilterMatrixNegativeZeroTest, IntegerColumnsTakeItAsZero) {
+  for (const auto& [zero, one] : {std::pair{FilterValue{uint32_t{0}}, FilterValue{uint32_t{1}}},
+                                  std::pair{FilterValue{int32_t{0}}, FilterValue{int32_t{1}}}}) {
+    SCOPED_TRACE(zero.index());
+    Corpus corpus = BuildCorpus({zero, one}, NullPresence::kNone);
+    auto* doc_store = corpus.doc_store.get();
+    const auto zero_rows = ApplyFilters(corpus.large, {{kColumn, query::FilterOp::LT, "1"}}, doc_store);
+    const auto one_rows = ApplyFilters(corpus.large, {{kColumn, query::FilterOp::GTE, "1"}}, doc_store);
+    ASSERT_FALSE(zero_rows.empty());
+    ASSERT_FALSE(one_rows.empty());
+
+    const std::vector<query::FilterCondition> equal = {{kColumn, query::FilterOp::EQ, "-0"}};
+    const std::vector<query::FilterCondition> not_equal = {{kColumn, query::FilterOp::NE, "-0"}};
+    EXPECT_EQ(ApplyFilters(corpus.large, equal, doc_store), zero_rows);
+    EXPECT_EQ(ApplyFilters(corpus.large, not_equal, doc_store), one_rows);
+    ExpectAllShapesMatchPerDocument(corpus, equal);
+    ExpectAllShapesMatchPerDocument(corpus, not_equal);
+  }
+}
+
+/// One number stored under a signed and an unsigned type is one value to = and !=.
+TEST(SearchPipelineFilterMatrixMixedTagTest, EqualityComparesIntegersAcrossSignedness) {
+  Corpus corpus =
+      BuildCorpus({FilterValue{int64_t{5}}, FilterValue{uint64_t{5}}, FilterValue{int64_t{6}}}, NullPresence::kNone);
+  auto* doc_store = corpus.doc_store.get();
+  const auto five_rows = ApplyFilters(corpus.large, {{kColumn, query::FilterOp::LT, "6"}}, doc_store);
+  const auto six_rows = ApplyFilters(corpus.large, {{kColumn, query::FilterOp::GTE, "6"}}, doc_store);
+  ASSERT_GT(five_rows.size(), six_rows.size());
+
+  const std::vector<query::FilterCondition> equal = {{kColumn, query::FilterOp::EQ, "5"}};
+  const std::vector<query::FilterCondition> not_equal = {{kColumn, query::FilterOp::NE, "5"}};
+  EXPECT_EQ(ApplyFilters(corpus.large, equal, doc_store), five_rows);
+  EXPECT_EQ(ApplyFilters(corpus.large, not_equal, doc_store), six_rows);
+  ExpectAllShapesMatchPerDocument(corpus, equal);
+  ExpectAllShapesMatchPerDocument(corpus, not_equal);
+}
+
 // CRoaring null-checks the allocation of a bitmap itself but dereferences a failed
 // container allocation, so only bitmap allocations are failed.
 bool IsBitmapAllocation(size_t size) {
@@ -351,7 +389,7 @@ enum RangeBitmapAllocation : int64_t {
 // `other != 1`, so `> 0` is probed per row and allocates no bitmap.
 enum PerDocumentRangeAllocation : int64_t {
   kPerDocumentPresenceSelection,  // IntersectFiltersInto: empty bitmap for IS NOT NULL
-  kPerDocumentEqualityUnion,      // BuildTypeUnionBitmap for `other != 1`
+  kPerDocumentEqualitySelection,  // IntersectFiltersInto: empty bitmap for `other != 1`
   kPerDocumentRangeAllocationCount,
 };
 
@@ -372,7 +410,7 @@ FallbackCase RangePerDocumentCase() {
            {kColumn, query::FilterOp::IS_NOT_NULL, ""},
            {"other", query::FilterOp::NE, "1"}},
           kPerDocumentRangeAllocationCount,
-          {kPerDocumentPresenceSelection, kPerDocumentEqualityUnion}};
+          {kPerDocumentPresenceSelection, kPerDocumentEqualitySelection}};
 }
 
 class SearchPipelineFilterMatrixFallbackTest : public ::testing::Test {

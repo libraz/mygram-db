@@ -187,7 +187,8 @@ mygram::utils::Expected<mygram::utils::RoaringBitmapPtr, mygram::utils::Error> F
 /// @brief Apply filter conditions per-document (fallback path)
 ///
 /// Evaluates each filter condition against stored document values.
-/// Supports every operator; the ordering operators follow storage::FilterValueMatchesRange.
+/// Supports every operator; EQ and NE follow storage::FilterValueEquals, the ordering operators
+/// storage::FilterValueMatchesRange.
 ///
 /// @param results Current result set
 /// @param filters Filter conditions to apply

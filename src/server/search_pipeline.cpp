@@ -12,7 +12,6 @@
 #include <chrono>
 #include <cmath>
 #include <cstdint>
-#include <cstring>
 #include <functional>
 #include <iterator>
 #include <limits>
@@ -36,7 +35,6 @@
 #include "query/synonym_dictionary.h"
 #include "server/server_types.h"
 #include "storage/filter_index.h"
-#include "utils/comparison_utils.h"
 #include "utils/constants.h"
 #include "utils/edit_distance.h"
 #include "utils/roaring_bitmap_ptr.h"
@@ -1442,21 +1440,6 @@ using mygram::utils::MakeUnexpected;
 using storage::BuildFilterOperands;
 using storage::FilterOperands;
 
-/// Compare two doubles the way the bitmap index does: on their stored
-/// representation.
-///
-/// ApplyFiltersWithBitmap answers EQ/NE from serialized value keys, so it can
-/// only ever match a bit-identical double; tolerating a neighbourhood there
-/// would mean scanning every distinct value of the column instead of a bitmap
-/// lookup. The per-document path therefore decides EQ/NE the same way.
-bool DoubleValuesIdentical(double lhs, double rhs) {
-  uint64_t lhs_bits = 0;
-  uint64_t rhs_bits = 0;
-  std::memcpy(&lhs_bits, &lhs, sizeof(lhs_bits));
-  std::memcpy(&rhs_bits, &rhs, sizeof(rhs_bits));
-  return lhs_bits == rhs_bits;
-}
-
 /// The storage ordering operator for GT/GTE/LT/LTE; nullopt for every other operator.
 std::optional<storage::RangeOp> ToRangeOp(query::FilterOp op) {
   switch (op) {
@@ -1488,93 +1471,26 @@ std::vector<query::FilterCondition> ResolveFilterColumns(const std::vector<query
   return resolved;
 }
 
-/// Build a bitmap union of all type interpretations of a filter value string
-RoaringBitmapPtr BuildTypeUnionBitmap(const storage::FilterIndex* filter_index, const std::string& column,
-                                      const std::string& value) {
-  RoaringBitmapPtr union_bm = MakeEmptyRoaring();
-  if (union_bm == nullptr) {
-    return nullptr;
-  }
-
-  auto try_add = [&](const storage::FilterValue& fv) {
-    std::string key = storage::FilterIndex::SerializeFilterValue(fv);
-    filter_index->OrEqBitmapInto(column, key, union_bm.get());
-  };
-
-  const FilterOperands operands = BuildFilterOperands(value);
-
-  try_add(storage::FilterValue{operands.text});
-
-  if (operands.boolean.has_value()) {
-    try_add(storage::FilterValue{*operands.boolean});
-  }
-
-  // int64_t and narrower signed types
-  if (operands.signed_integer.has_value()) {
-    const int64_t val = *operands.signed_integer;
-    try_add(storage::FilterValue{val});
-    if (val >= INT8_MIN && val <= INT8_MAX) {
-      try_add(storage::FilterValue{static_cast<int8_t>(val)});
-    }
-    if (val >= INT16_MIN && val <= INT16_MAX) {
-      try_add(storage::FilterValue{static_cast<int16_t>(val)});
-    }
-    if (val >= INT32_MIN && val <= INT32_MAX) {
-      try_add(storage::FilterValue{static_cast<int32_t>(val)});
-    }
-    // TimeValue (TIME columns stored as seconds)
-    try_add(storage::FilterValue{storage::TimeValue{val}});
-  }
-
-  // uint64_t and narrower unsigned types
-  if (operands.unsigned_integer.has_value()) {
-    const uint64_t val = *operands.unsigned_integer;
-    try_add(storage::FilterValue{val});
-    if (val <= UINT8_MAX) {
-      try_add(storage::FilterValue{static_cast<uint8_t>(val)});
-    }
-    if (val <= UINT16_MAX) {
-      try_add(storage::FilterValue{static_cast<uint16_t>(val)});
-    }
-    if (val <= UINT32_MAX) {
-      try_add(storage::FilterValue{static_cast<uint32_t>(val)});
-    }
-  }
-
-  if (operands.real.has_value()) {
-    try_add(storage::FilterValue{*operands.real});
-  }
-
-  return union_bm;
-}
-
 /// Narrow @p candidates in place to the rows matching every filter.
 /// On failure @p candidates still holds every matching row (filters applied so far only removed non-matches).
 Expected<void, Error> IntersectFiltersInto(roaring_bitmap_t* candidates,
                                            const std::vector<query::FilterCondition>& filters,
                                            const storage::FilterIndex& filter_index) {
-  const auto allocation_failure = [] {
-    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Failed to allocate a filter bitmap"));
-  };
   for (const auto& filter : filters) {
-    RoaringBitmapPtr selected;
-    if (filter.op == query::FilterOp::EQ || filter.op == query::FilterOp::NE) {
-      selected = BuildTypeUnionBitmap(&filter_index, filter.column, filter.value);
-      if (selected == nullptr) {
-        return allocation_failure();
-      }
+    RoaringBitmapPtr selected = MakeEmptyRoaring();
+    if (selected == nullptr) {
+      return MakeUnexpected(MakeError(ErrorCode::kInternalError, "Failed to allocate a filter bitmap"));
+    }
+    Expected<void, Error> added;
+    if (const auto range_op = ToRangeOp(filter.op)) {
+      added = filter_index.OrRangeBitmapInto(filter.column, *range_op, filter.value, selected.get());
+    } else if (query::FilterOpTakesValue(filter.op)) {
+      added = filter_index.OrEqualBitmapInto(filter.column, filter.value, selected.get());
     } else {
-      selected = MakeEmptyRoaring();
-      if (selected == nullptr) {
-        return allocation_failure();
-      }
-      const auto range_op = ToRangeOp(filter.op);
-      auto added = range_op.has_value()
-                       ? filter_index.OrRangeBitmapInto(filter.column, *range_op, filter.value, selected.get())
-                       : filter_index.OrPresentBitmapInto(filter.column, selected.get());
-      if (!added) {
-        return MakeUnexpected(added.error());
-      }
+      added = filter_index.OrPresentBitmapInto(filter.column, selected.get());
+    }
+    if (!added) {
+      return MakeUnexpected(added.error());
     }
     // NE and IS NULL remove the selected rows; every other operator keeps only them.
     if (filter.op == query::FilterOp::NE || filter.op == query::FilterOp::IS_NULL) {
@@ -1663,49 +1579,9 @@ std::vector<storage::DocId> ApplyFilters(const std::vector<storage::DocId>& resu
           continue;
         }
 
-        // EQ / NE
-        auto op_str = query::FilterOpToString(filter_cond.op);
-        // A literal the stored type cannot hold matches nothing under =, and
-        // every candidate under != (the bitmap path's NOT-in-empty-set).
-        const bool unconvertible_result = filter_cond.op == query::FilterOp::NE;
-        bool matches = std::visit(
-            [&](const auto& val) -> bool {
-              using T = std::decay_t<decltype(val)>;
-              if constexpr (std::is_same_v<T, std::monostate>) {
-                // NULL value: handled above
-                return filter_cond.op == query::FilterOp::NE;
-              } else if constexpr (std::is_same_v<T, std::string>) {
-                return mygram::utils::CompareValues(val, filter_cond.value, op_str);
-              } else if constexpr (std::is_same_v<T, bool>) {
-                if (!operands.boolean.has_value()) {
-                  return unconvertible_result;
-                }
-                return mygram::utils::CompareValues(val, *operands.boolean, op_str);
-              } else if constexpr (std::is_same_v<T, double>) {
-                if (!operands.real.has_value()) {
-                  return unconvertible_result;
-                }
-                return DoubleValuesIdentical(val, *operands.real) == (filter_cond.op == query::FilterOp::EQ);
-              } else if constexpr (std::is_same_v<T, storage::TimeValue>) {
-                if (!operands.signed_integer.has_value()) {
-                  return unconvertible_result;
-                }
-                return mygram::utils::CompareValues(val.seconds, *operands.signed_integer, op_str);
-              } else if constexpr (std::is_same_v<T, uint64_t> || std::is_same_v<T, uint32_t> ||
-                                   std::is_same_v<T, uint16_t> || std::is_same_v<T, uint8_t>) {
-                if (!operands.unsigned_integer.has_value()) {
-                  return unconvertible_result;
-                }
-                return mygram::utils::CompareValues(static_cast<uint64_t>(val), *operands.unsigned_integer, op_str);
-              } else {
-                if (!operands.signed_integer.has_value()) {
-                  return unconvertible_result;
-                }
-                return mygram::utils::CompareValues(static_cast<int64_t>(val), *operands.signed_integer, op_str);
-              }
-            },
-            stored_value.value());
-
+        // EQ, or NE as its negation
+        const bool matches =
+            storage::FilterValueEquals(*stored_value, operands) == (filter_cond.op == query::FilterOp::EQ);
         if (!matches) {
           matches_all_filters = false;
           break;

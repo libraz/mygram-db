@@ -44,8 +44,8 @@ one of two strategies that decide every row by the same rule:
 
 | Path | Mechanism |
 |---|---|
-| **Bitmap** | Each condition selects a bitmap from the filter index, which is then intersected with the candidate set (`=`, `>`, `>=`, `<`, `<=`, `IS NOT NULL`) or subtracted from it (`!=`, `IS NULL`). `=`/`!=` OR the per-value bitmaps of every type interpretation of the value; the ordering operators OR the bitmaps of the stored values satisfying the operator, solved per stored type (`FilterIndex::OrRangeBitmapInto`, `src/storage/filter_index_range.cpp`); the presence operators use the column's presence bitmap (`FilterIndex::OrPresentBitmapInto`) |
-| **Per document** | Fetches each candidate's stored values and compares them with the filter value, dispatching on the stored type (`ApplyFilters`, `src/server/search_pipeline.cpp`). Ordering operators go through `FilterValueMatchesRange` (`src/storage/filter_index_range.cpp`), the rule the bitmap path's range solver applies |
+| **Bitmap** | Each condition selects a bitmap from the filter index, which is then intersected with the candidate set (`=`, `>`, `>=`, `<`, `<=`, `IS NOT NULL`) or subtracted from it (`!=`, `IS NULL`). `=`/`!=` OR the bitmaps of the stored values equal to the filter value, at most one per stored type (`FilterIndex::OrEqualBitmapInto`, `src/storage/filter_index_range.cpp`); the ordering operators OR the bitmaps of the stored values satisfying the operator, solved per stored type (`FilterIndex::OrRangeBitmapInto`, `src/storage/filter_index_range.cpp`); the presence operators use the column's presence bitmap (`FilterIndex::OrPresentBitmapInto`) |
+| **Per document** | Fetches each candidate's stored values and compares them with the filter value, dispatching on the stored type (`ApplyFilters`, `src/server/search_pipeline.cpp`). `=`/`!=` go through `FilterValueEquals` and the ordering operators through `FilterValueMatchesRange` (`src/storage/filter_index_range.cpp`), the rules the bitmap path applies |
 
 Both functions choose the same way. Every `=`, `!=`, `IS NULL` and `IS NOT NULL` condition
 takes the bitmap path first. The ordering operators follow on the candidates that survive: per
@@ -93,19 +93,20 @@ or unsigned.
 
 The stored value's type is fixed by the column's configured `type` at ingest
 (`src/mysql/rows_parser_filter.cpp`); the query does not declare one. Both paths
-therefore behave as a dispatch on the stored type. The bitmap column describes `=`/`!=`; the
-ordering operators follow `FilterValueMatchesRange` (`src/storage/filter_index_range.cpp`) on both
-paths, and the presence operators are described in 2.5. Every citation in this table is
-`src/server/search_pipeline.cpp` unless the cell names another file.
+therefore behave as a dispatch on the stored type. `=` follows `FilterValueEquals`, `!=` is its
+negation, and the ordering operators follow `FilterValueMatchesRange`, on both paths. The bitmap
+column describes how the bitmap path finds the equal values; the presence operators are described in
+2.5. Every citation in this table is `src/storage/filter_index_range.cpp` unless the cell names
+another file.
 
 | Stored type | Configured `type` that produces it | Operators | Per-document rule | Bitmap rule (`=`/`!=`) | Agree? |
 |---|---|---|---|---|---|
-| `std::string` | `string`, `varchar`, `text` | all six | Byte-exact compare of the stored bytes against the raw filter value, ordered by unsigned byte; no collation, no case folding (`src/utils/comparison_utils.h`, `src/storage/filter_index_range.cpp`) | Key is `\x0B` + the raw bytes; equality is byte-exact (`src/storage/filter_index_value_key.cpp`, `src/server/search_pipeline.cpp`) | Yes |
-| `bool` | `boolean` | all six (`<`/`>` order `false` before `true`) | Compares the stored bool against the bool interpretation; with none, the rule in 2.2 | A bool key is emitted only for a value with a bool interpretation (`1`, `true`, `0`, `false`, any case) | Yes |
+| `std::string` | `string`, `varchar`, `text` | all six | Byte-exact compare of the stored bytes against the raw filter value, ordered by unsigned byte; no collation, no case folding | Key is `\x0B` + the raw bytes; equality is byte-exact (`src/storage/filter_index_value_key.cpp`) | Yes |
+| `bool` | `boolean` | all six (`<`/`>` order `false` before `true`) | Compares the stored bool against the bool interpretation; with none, the rule in 2.2 | A bool key is selected only for a value with a bool interpretation (`1`, `true`, `0`, `false`, any case) | Yes |
 | `double` | `double` | all six | `=`/`!=` compare the 64-bit object representation; `<` `>` `<=` `>=` compare numerically, and a NaN on either side never matches; requires the `double` interpretation | Key is `\x0C` + the little-endian object representation; equality is bit-exact (`src/storage/filter_index_value_key.cpp`) | Yes — by construction, see 2.4 |
-| `TimeValue` | `time` | all six | `=`/`!=` compare `seconds` against the `int64_t` interpretation; `<` `>` `<=` `>=` compare numerically against either integer interpretation. With neither, as for `01:00:00`, the rule in 2.2 | A `TimeValue` key is emitted only when the value parses as `int64_t` | Yes |
-| `int8_t`, `int16_t`, `int32_t`, `int64_t` | `tinyint`, `smallint`, `int`/`mediumint`, `bigint`, and also `datetime`, `date`, `timestamp` (stored as an epoch-second `int64_t`) | all six | `=`/`!=` widen the stored value to `int64_t` and compare against the `int64_t` interpretation; `<` `>` `<=` `>=` compare numerically against either integer interpretation | Keys for `int64_t` and every narrower signed width the value fits are all ORed in | Yes |
-| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `tinyint_unsigned`, `smallint_unsigned`, `int_unsigned`/`mediumint_unsigned`, `bigint_unsigned` | all six | `=`/`!=` widen the stored value to `uint64_t` and compare against the `uint64_t` interpretation, so a negative filter value never matches `=`; `<` `>` `<=` `>=` compare numerically against either integer interpretation, so every stored value is greater than a negative one | Keys for `uint64_t` and every narrower unsigned width the value fits are all ORed in | Yes |
+| `TimeValue` | `time` | all six | Compares `seconds` by numeric value against either integer interpretation. With neither, as for `01:00:00`, the rule in 2.2 | The key whose decoded number equals the filter value | Yes |
+| `int8_t`, `int16_t`, `int32_t`, `int64_t` | `tinyint`, `smallint`, `int`/`mediumint`, `bigint`, and also `datetime`, `date`, `timestamp` (stored as an epoch-second `int64_t`) | all six | Compares by numeric value against either integer interpretation | The key of each stored width whose decoded number equals the filter value | Yes |
+| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `tinyint_unsigned`, `smallint_unsigned`, `int_unsigned`/`mediumint_unsigned`, `bigint_unsigned` | all six | Compares by numeric value against either integer interpretation, so a negative filter value never matches `=` and every stored value is greater than it | The key of each stored width whose decoded number equals the filter value | Yes |
 | `std::monostate` (SQL NULL) | any | all eight | Matches `!=` and `IS NULL`, nothing else | NULLs are never inserted into the index (`src/storage/filter_index.cpp`), so `=` cannot select them and `!=` cannot subtract them | Yes |
 
 Consequences worth stating explicitly, because they follow from the table rather than from
@@ -117,7 +118,7 @@ any per-type special case:
   integer interpretation and matches nothing. This is the opposite of `required_filters`,
   which accepts ISO 8601 (section 3.2).
 - **`time` query filters take seconds only**, for the same reason
-  (`src/server/search_pipeline.cpp`) — again the opposite of `required_filters`,
+  (`src/storage/filter_index_range.cpp`) — again the opposite of `required_filters`,
   which additionally accepts `HH:MM:SS` (`src/mysql/required_filter_predicate.cpp`).
 - **A filter naming an unindexed column returns no rows for `=`, the ordering operators and
   `IS NOT NULL`, and all rows for `!=` and `IS NULL`.** On the per-document path the value
@@ -139,18 +140,17 @@ followed by the little-endian byte image of the `double`
 (`src/storage/filter_index.cpp`), so it can only ever select values whose 64 bits are
 identical to the filter value's 64 bits.
 
-**Per-document path.** `DoubleValuesIdentical` `memcpy`s both operands into `uint64_t` and
-compares the integers (`src/server/search_pipeline.cpp`). It is used for `EQ` and,
-negated, for `NE` (`src/server/search_pipeline.cpp`). The ordering operators do
-not go through it and compare numerically
-(`src/storage/filter_index_range.cpp`).
+**Per-document path.** `FilterValueEquals` compares the bytes of the two `double`s
+(`src/storage/filter_index_range.cpp`). It decides `=` and, negated, `!=`
+(`src/server/search_pipeline.cpp`). The ordering operators do not go through it and compare
+numerically (`FilterValueMatchesRange`, `src/storage/filter_index_range.cpp`).
 
 The two paths therefore agree, and both differ from IEEE 754 `==` in two places:
 
 | Case | IEEE 754 `==` | Both query-filter paths |
 |---|---|---|
-| stored `-0.0`, filter value `0` or `0.0` | true | **false** — the sign bit differs, so the object representations differ, so the bitmap key differs and `DoubleValuesIdentical` returns false |
-| stored `-0.0`, filter value `-0.0` | true | true — `std::from_chars` produces `-0.0` (`src/server/search_pipeline.cpp`) and the representations match |
+| stored `-0.0`, filter value `0` or `0.0` | true | **false** — the sign bit differs, so the object representations differ, so the bitmap key differs and `FilterValueEquals` returns false |
+| stored `-0.0`, filter value `-0.0` | true | true — `std::from_chars` produces `-0.0` (`src/storage/filter_value_conversion.cpp`) and the representations match |
 | stored NaN, filter value NaN with the same payload | false | true — the comparison is on bits, not on IEEE equality |
 
 The NaN row is unreachable through normal ingest. Stored `double` values come from a MySQL
