@@ -414,6 +414,21 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_TIMEOUT 30
   )
 
+  # Replication onto a table restored from a dump with the older text normalization
+  add_executable(binlog_converted_dump_test
+    binlog_converted_dump_test.cpp
+  )
+
+  target_link_libraries(binlog_converted_dump_test
+    mygramdb_server
+    GTest::gtest_main
+  )
+
+  gtest_discover_tests(binlog_converted_dump_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+  )
+
   # Rows parser benchmarks: decode cost of a table wider than its configuration
   add_executable(rows_parser_benchmark_test
     rows_parser_benchmark_test.cpp
