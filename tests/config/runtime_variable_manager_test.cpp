@@ -818,7 +818,7 @@ TEST(RuntimeVariableManagerTest, SetCacheMinQueryCostRejectsNonFiniteValues) {
   Config config = CreateTestConfig();
   auto manager = std::move(*RuntimeVariableManager::Create(config));
 
-  for (const std::string& value : {"nan", "-nan", "inf", "-inf", "infinity"}) {
+  for (const std::string value : {"nan", "-nan", "inf", "-inf", "infinity"}) {
     auto result = manager->SetVariable("cache.min_query_cost_ms", value);
     EXPECT_FALSE(result) << value;
     EXPECT_EQ(result.error().code(), ErrorCode::kConfigInvalidValue) << value;

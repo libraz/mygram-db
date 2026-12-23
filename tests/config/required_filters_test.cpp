@@ -393,7 +393,7 @@ TEST(RequiredFiltersTest, ComparisonMustHaveValue) {
 }
 
 TEST(RequiredFiltersTest, EmptyStringValueIsPresentAndValidForStringTypes) {
-  for (const std::string& type : {"string", "varchar", "text"}) {
+  for (const std::string type : {"string", "varchar", "text"}) {
     const std::string json_content = R"({
   "mysql": {"user": "test_user", "database": "test"},
   "replication": {"enable": false},
@@ -448,7 +448,7 @@ TEST(RequiredFiltersTest, NullOperatorRejectsEvenEmptyValueField) {
 }
 
 TEST(RequiredFiltersTest, UnsupportedJsonValueTypesAreRejected) {
-  for (const std::string& value : {"null", "[]", "{}"}) {
+  for (const std::string value : {"null", "[]", "{}"}) {
     const std::string json_content = R"({
   "mysql": {"user": "test_user", "database": "test"},
   "tables": [{

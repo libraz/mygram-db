@@ -376,7 +376,7 @@ TEST(ConfigTest, RejectsCacheIntFieldsAboveInt32RangeAtLoadTime) {
  * reject it through different mechanisms.
  */
 TEST(ConfigTest, RejectsNonFiniteCacheMinQueryCostAtLoadTime) {
-  for (const std::string& literal : {"nan", "-nan", "inf", "-inf"}) {
+  for (const std::string literal : {"nan", "-nan", "inf", "-inf"}) {
     const auto path = TempConfigPath("cache_cost_" + literal + ".yaml");
     std::ofstream f(path);
     f << "mysql:\n";

@@ -22,7 +22,6 @@ namespace {
  */
 std::string CreateTempConfig(const std::string& logging_section) {
   // Use mkstemp for secure temporary file creation
-  char temp_template[] = "/tmp/mygramdb_test_XXXXXX.yaml";
   // Create a mutable buffer for the template (mkstemp modifies it)
   char temp_buffer[256];
   std::snprintf(temp_buffer, sizeof(temp_buffer), "/tmp/mygramdb_test_XXXXXX");
