@@ -159,6 +159,30 @@ TEST_F(HybridFragmentExactTextTest, BooleanPathRejectsUncoveredFragment) {
   EXPECT_FALSE(Contains(output->results, ngram_only_doc_));
 }
 
+// An exclusion resting on part of the term would drop a document the term does
+// not occur in, whichever way the NOT is written.
+TEST_F(HybridFragmentExactTextTest, NotTermKeepsDocumentSharingOnlyTheCoveredFragment) {
+  const auto params = MakeParams();
+
+  auto clause_query = MakeQuery("report");
+  clause_query.not_terms = {kTermCatDogAb};
+  auto textless_query = MakeQuery("");
+  textless_query.not_terms = {kTermCatDogAb};
+  auto fuzzy_query = clause_query;
+  fuzzy_query.fuzzy_max_distance = 1;
+
+  for (const auto& query : {clause_query, fuzzy_query, MakeQuery("report AND (NOT " + kTermCatDogAb + ")")}) {
+    SCOPED_TRACE(query.search_text);
+    const auto output = ExecuteFullPipeline(query, params);
+    ASSERT_TRUE(output.has_value()) << (output.has_value() ? std::string{} : output.error().message());
+    EXPECT_EQ(output->results, (std::vector<storage::DocId>{ngram_only_doc_}));
+  }
+
+  const auto textless = ExecuteFullPipeline(textless_query, params);
+  ASSERT_TRUE(textless.has_value()) << (textless.has_value() ? std::string{} : textless.error().message());
+  EXPECT_EQ(textless->total_matched, 1U);
+}
+
 TEST_F(HybridFragmentExactTextTest, EnablingSynonymsDoesNotChangeResultSet) {
   LoadUnrelatedSynonyms();
 

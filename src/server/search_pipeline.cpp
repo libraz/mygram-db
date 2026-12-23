@@ -1359,11 +1359,14 @@ std::vector<storage::DocId> CollectNotTermMatches(
       term_docs =
           UnionSortedDocuments(std::move(term_docs), SearchTermDocuments(term_info, current_index, current_doc_store));
     }
-    if (verify_exclusions) {
-      // An n-gram match is not evidence that the term occurs, so exclusions are
-      // confirmed against the stored text. Documents without stored text stay
-      // excluded: verification is impossible there, and the n-gram decision is
-      // all that remains.
+    // A mixed CJK/ASCII term with uncovered fragments is confirmed under every policy, as a positive one is.
+    const bool hybrid_exact_required =
+        std::any_of(term_infos.begin(), term_infos.end(), [&](const SearchTermInfo& term_info) {
+          return HasUncoveredHybridFragment(term_info.normalized_term, ngram_size, kanji_ngram_size,
+                                            cross_boundary_ngrams);
+        });
+    if (verify_exclusions || hybrid_exact_required) {
+      // Documents without stored text stay excluded: the n-gram decision is all that remains there.
       std::vector<std::string> normalized_variants;
       normalized_variants.reserve(term_infos.size());
       for (const auto& term_info : term_infos) {
@@ -2084,12 +2087,28 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
   };
 
   // A NOT node removes documents, so its evidence is held to the same
-  // verification policy as the positive terms.
+  // verification policy and hybrid-fragment guard as the positive terms.
   ExclusionVerifier verify_exclusion;
-  if (ContainsAstNot(ast) && full_config != nullptr &&
-      ShouldApplyVerifyText(full_config->memory.verify_text, verify_terms_for_mode)) {
-    verify_exclusion = [&](const std::vector<storage::DocId>& excluded, const query::QueryNode& negated) {
+  if (ContainsAstNot(ast)) {
+    const bool policy_verifies =
+        full_config != nullptr && ShouldApplyVerifyText(full_config->memory.verify_text, verify_terms_for_mode);
+    verify_exclusion = [&, policy_verifies](const std::vector<storage::DocId>& excluded,
+                                            const query::QueryNode& negated) {
       prepare_all_terms();
+      if (!policy_verifies) {
+        std::vector<std::string> negated_terms;
+        CollectAstTerms(negated, negated_terms);
+        const bool hybrid_exact_required =
+            std::any_of(negated_terms.begin(), negated_terms.end(), [&](const std::string& term) {
+              const auto& variants = term_variants.at(term);
+              return std::any_of(variants.begin(), variants.end(), [&](const std::string& variant) {
+                return HasUncoveredHybridFragment(variant, ngram_size, kanji_ngram_size, cross_boundary);
+              });
+            });
+        if (!hybrid_exact_required) {
+          return excluded;
+        }
+      }
       return RetainCandidatesMatchingText(excluded, current_doc_store, [&](const std::string& text) {
         return matches_ast(negated, text, fuzzy_max_distance.has_value());
       });
