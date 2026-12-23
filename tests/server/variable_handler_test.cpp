@@ -299,4 +299,12 @@ TEST_F(VariableHandlerTest, SetMysqlPasswordReachesSetVariableWhenSyncIdle) {
   EXPECT_NE(response.find("immutable (requires restart)"), std::string::npos) << response;
 }
 
+TEST_F(VariableHandlerTest, ShowVariablesLikeEmptyPatternMatchesNothing) {
+  query::Query query;
+  query.type = query::QueryType::SHOW_VARIABLES;
+  query.variable_like_pattern = "";
+
+  EXPECT_EQ(handler_->Handle(query, conn_ctx_), "+OK 0 rows\r\n");
+}
+
 }  // namespace mygramdb::server

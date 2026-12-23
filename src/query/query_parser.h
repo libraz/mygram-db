@@ -235,7 +235,7 @@ struct Query {
 
   // Variable commands (SET, SHOW VARIABLES)
   std::vector<std::pair<std::string, std::string>> variable_assignments;  // For SET: [(name, value), ...]
-  std::string variable_like_pattern;                                      // For SHOW VARIABLES LIKE 'pattern'
+  std::optional<std::string> variable_like_pattern;                       // For SHOW VARIABLES LIKE 'pattern'
 
   // Facet column (set when FACET command is used)
   std::string facet_column;

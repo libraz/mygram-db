@@ -76,22 +76,18 @@ std::string VariableHandler::HandleShowVariables(const Query& query) {
   // so that GetAllVariables can narrow the candidate set before the full
   // LIKE match is applied.
   std::string prefix;
-  if (!query.variable_like_pattern.empty()) {
-    auto first_wild = query.variable_like_pattern.find_first_of("%_");
-    if (first_wild == std::string::npos) {
-      prefix = query.variable_like_pattern;  // No wildcards: exact match
-    } else {
-      prefix = query.variable_like_pattern.substr(0, first_wild);
-    }
+  if (query.variable_like_pattern.has_value()) {
+    // Without a wildcard the whole pattern is the prefix.
+    prefix = query.variable_like_pattern->substr(0, query.variable_like_pattern->find_first_of("%_"));
   }
 
   auto variables = ctx_.variable_manager->GetAllVariables(prefix);
 
   // Apply full LIKE pattern matching if specified
-  if (!query.variable_like_pattern.empty()) {
+  if (query.variable_like_pattern.has_value()) {
     std::map<std::string, config::VariableInfo> filtered;
     for (const auto& [name, info] : variables) {
-      if (MatchLikePattern(name, query.variable_like_pattern)) {
+      if (MatchLikePattern(name, *query.variable_like_pattern)) {
         filtered[name] = info;
       }
     }

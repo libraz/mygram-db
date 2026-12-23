@@ -3470,3 +3470,8 @@ TEST(QueryParserTest, EmptyTableNameIsNotAnOmittedOne) {
     EXPECT_TRUE(ParseOk(command).table.empty()) << command;
   }
 }
+
+TEST(QueryParserTest, EmptyLikePatternIsDistinctFromNoPattern) {
+  EXPECT_FALSE(ParseOk("SHOW VARIABLES").variable_like_pattern.has_value());
+  EXPECT_EQ(ParseOk("SHOW VARIABLES LIKE ''").variable_like_pattern, std::optional<std::string>(""));
+}
