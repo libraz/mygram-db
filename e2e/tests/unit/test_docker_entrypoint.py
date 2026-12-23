@@ -123,6 +123,7 @@ def recorded_server_calls(tmp_path: Path, *args: str) -> list[list[str]]:
         "PATH": os.environ["PATH"],
         "MYGRAMDB_BINARY": str(server),
         "CONFIG_FILE": str(config),
+        "MYGRAMDB_ENDPOINT_FILE": str(tmp_path / "endpoint"),
         "DUMP_DIR": str(tmp_path / "dumps"),
         "REPLICATION_STATE_FILE": str(tmp_path / "replication.state"),
     }

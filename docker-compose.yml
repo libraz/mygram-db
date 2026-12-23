@@ -149,15 +149,6 @@ services:
       - "127.0.0.1:${API_HTTP_PORT:-8080}:${API_HTTP_PORT:-8080}"
     volumes:
       - mygramdb_data:/var/lib/mygramdb
-    healthcheck:
-      # $$ defers expansion until the probe runs inside the container. Skips
-      # the probe when API_HTTP_ENABLE=false: there is no HTTP listener to
-      # check in that case.
-      test: ["CMD-SHELL", "[ \"$${API_HTTP_ENABLE:-true}\" = \"false\" ] || curl -sf \"http://localhost:$${API_HTTP_PORT:-8080}/health/live\""]
-      interval: 30s
-      timeout: 3s
-      retries: 3
-      start_period: 10s
     networks:
       - mygramdb_network
 

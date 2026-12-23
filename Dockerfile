@@ -80,9 +80,9 @@ RUN mkdir -p /var/lib/mygramdb /etc/mygramdb && \
 # Copy configuration example
 COPY --from=builder /build/examples/config-minimal.yaml /etc/mygramdb/config.yaml.example
 
-# Copy entrypoint script
-COPY support/docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
+# Copy entrypoint and health check scripts
+COPY support/docker/entrypoint.sh support/docker/healthcheck.sh /usr/local/bin/
+RUN chmod +x /usr/local/bin/entrypoint.sh /usr/local/bin/healthcheck.sh
 
 # Switch to non-root user
 USER mygramdb
@@ -93,17 +93,12 @@ WORKDIR /var/lib/mygramdb
 # Expose default ports (TCP API + HTTP API)
 EXPOSE 11016 8080
 
-# Health check via HTTP API. The CIDR allow list applies to health endpoints
-# too, so NETWORK_ALLOW_CIDRS must contain this probe's source address
-# (127.0.0.1/32, plus ::1/128 if localhost resolves over IPv6) or the container
-# is reported unhealthy on a 403 that curl -sf hides.
-#
-# Follows API_HTTP_PORT so a custom port still gets probed correctly, and
-# skips the probe entirely when API_HTTP_ENABLE=false: there is no HTTP
-# listener to check in that case, and failing health forever for a feature
-# the operator explicitly disabled would be worse than not checking it.
+# Asks the server for INFO on the endpoint it was configured with. The CIDR
+# allow list applies to this probe too: NETWORK_ALLOW_CIDRS must contain its
+# source address (127.0.0.1/32, or ::1/128 for an IPv6 bind; the bound address
+# itself for a bind to one interface) or the container is reported unhealthy.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
-    CMD [ "${API_HTTP_ENABLE:-true}" = "false" ] || curl -sf "http://localhost:${API_HTTP_PORT:-8080}/health/live" || exit 1
+    CMD ["/usr/local/bin/healthcheck.sh"]
 
 # Entrypoint script handles configuration generation from env vars
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]

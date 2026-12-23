@@ -5,6 +5,7 @@ set -e
 # Generates configuration from environment variables
 
 MYGRAMDB_BINARY=${MYGRAMDB_BINARY:-/usr/local/bin/mygramdb}
+MYGRAMDB_ENDPOINT_FILE=${MYGRAMDB_ENDPOINT_FILE:-/tmp/mygramdb-endpoint}
 
 yaml_quote() {
     # Emit one YAML double-quoted scalar. Newlines are encoded rather than
@@ -45,6 +46,25 @@ require_number() {
     if ! printf '%s\n' "$2" | grep -Eq '^-?[0-9]+([.][0-9]+)?$'; then
         echo "ERROR: $1 must be a number" >&2
         exit 1
+    fi
+}
+
+# Record where the server will listen for healthcheck.sh, taken from the
+# configuration test so that file values and defaults are already merged.
+write_endpoint() {
+    endpoint=$(printf '%s\n' "$1" | awk '
+        sub(/^ *API Unix socket: /, "") { print "unix " $0; exit }
+        sub(/^ *API TCP: /, "") {
+            port = $0; sub(/.*:/, "", port)
+            host = substr($0, 1, length($0) - length(port) - 1)
+            # A wildcard bind is reached over loopback.
+            if (host == "0.0.0.0") host = "127.0.0.1"
+            if (host == "::") host = "::1"
+            print "tcp " host " " port; exit
+        }')
+    # An unknown endpoint is recorded too, so that the probe reports it.
+    if ! printf '%s\n' "${endpoint:-unknown}" 2>/dev/null > "$MYGRAMDB_ENDPOINT_FILE"; then
+        echo "WARNING: cannot write $MYGRAMDB_ENDPOINT_FILE; the health check will probe 127.0.0.1:11016" >&2
     fi
 }
 
@@ -353,11 +373,14 @@ case "$1" in
         # Start mygramdb with generated config
         [ $# -eq 0 ] || shift
         echo "Validating configuration..."
-        "$MYGRAMDB_BINARY" -t -c "$CONFIG_FILE" "$@" || {
-            config_test_status=$?
+        config_test_status=0
+        config_test_output=$("$MYGRAMDB_BINARY" -t -c "$CONFIG_FILE" "$@") || config_test_status=$?
+        printf '%s\n' "$config_test_output"
+        if [ "$config_test_status" -ne 0 ]; then
             echo "ERROR: Configuration validation failed!"
             exit "$config_test_status"
-        }
+        fi
+        write_endpoint "$config_test_output"
         exec "$MYGRAMDB_BINARY" -c "$CONFIG_FILE" "$@"
         ;;
     *)

@@ -6,6 +6,8 @@ mygramdb_binary=$2
 test_dir=$3
 generated_config=$test_dir/generated.yaml
 existing_config=$test_dir/existing.yaml
+# Every entrypoint run below records its endpoint here, not in /tmp.
+export MYGRAMDB_ENDPOINT_FILE="$test_dir/healthcheck_endpoint"
 
 mkdir -p "$test_dir"
 rm -f "$generated_config" "$existing_config"
@@ -111,7 +113,11 @@ if grep -q 'SNAPSHOT_INTERVAL_SEC' "$4"; then
   echo "legacy SNAPSHOT_INTERVAL_SEC remains in Docker compose" >&2
   exit 1
 fi
-grep -Fq '$${API_HTTP_PORT:-8080}/health/live' "$4"
+# A compose health check would replace the image's own.
+if grep -q 'health/live' "$4"; then
+  echo "Docker compose overrides the image's HEALTHCHECK" >&2
+  exit 1
+fi
 
 # entrypoint.sh's placeholder check for MYSQL_ROOT_PASSWORD only fires if the
 # variable actually reaches the mygramdb container; the mysql service's own
@@ -150,50 +156,85 @@ grep -q 'REPLICATION CLIENT' "$repo_root/support/docker/mysql/init/02-grant-repl
 
 grep -q '^bm25:$' "$repo_root/examples/config.yaml"
 
-# The Dockerfile HEALTHCHECK must follow API_HTTP_PORT and skip the probe
-# entirely when API_HTTP_ENABLE=false (there is no HTTP listener to check in
-# that case). Extract the actual CMD line rather than just grepping for the
-# variable names, and exercise it with a fake `curl` so the assertions cover
-# behavior, not just text presence.
+# The image's health check must probe the endpoint the entrypoint recorded. The
+# Dockerfile names the script by its installed path, so check that wiring as
+# text and run the script from the source tree with a stand-in CLI.
 healthcheck_cmd=$(awk '/^HEALTHCHECK /{getline; sub(/^[[:space:]]*CMD[[:space:]]+/, ""); print; exit}' "$repo_root/Dockerfile")
-[ -n "$healthcheck_cmd" ]
-
-healthcheck_bin_dir=$test_dir/healthcheck_bin
-mkdir -p "$healthcheck_bin_dir"
-
-# A `curl` that always fails: if API_HTTP_ENABLE=false does not short-circuit
-# before reaching it, the probe would report unhealthy for a feature the
-# operator explicitly disabled.
-cat > "$healthcheck_bin_dir/curl" <<'EOF'
-#!/bin/sh
-exit 1
-EOF
-chmod +x "$healthcheck_bin_dir/curl"
-if ! API_HTTP_ENABLE=false PATH="$healthcheck_bin_dir:$PATH" sh -c "$healthcheck_cmd"; then
-  echo "HEALTHCHECK must report healthy when API_HTTP_ENABLE=false instead of probing a disabled listener" >&2
+if [ "$healthcheck_cmd" != '["/usr/local/bin/healthcheck.sh"]' ] ||
+  ! grep -Eq '^COPY .*support/docker/healthcheck\.sh .*/usr/local/bin/$' "$repo_root/Dockerfile"; then
+  echo "Dockerfile does not install healthcheck.sh and run it as HEALTHCHECK" >&2
   exit 1
 fi
 
-# A `curl` that fails unless invoked with the configured port in its URL
-# argument: proves API_HTTP_PORT actually reaches the probe.
-cat > "$healthcheck_bin_dir/curl" <<'EOF'
+endpoint=$MYGRAMDB_ENDPOINT_FILE
+probe=$test_dir/healthcheck_probe
+healthcheck_log=$test_dir/healthcheck.log
+fake_cli=$test_dir/healthcheck_cli
+cat > "$fake_cli" <<'EOF'
 #!/bin/sh
-for arg in "$@"; do
-  case "$arg" in
-    *:9999/health/live) exit 0 ;;
-  esac
+echo "$*" > "$PROBE_FILE"
+exit "$CLI_STATUS"
+EOF
+chmod +x "$fake_cli"
+
+# run_healthcheck <endpoint file> <CLI exit status>
+run_healthcheck() {
+  : > "$probe"
+  PROBE_FILE=$probe CLI_STATUS=$2 MYGRAM_CLI=$fake_cli MYGRAMDB_ENDPOINT_FILE=$1 \
+    sh "$repo_root/support/docker/healthcheck.sh" > "$healthcheck_log" 2>&1
+}
+
+# expect_probe <endpoint file> <CLI arguments>
+expect_probe() {
+  if ! run_healthcheck "$1" 0 || [ "$(cat "$probe")" != "$2" ]; then
+    echo "HEALTHCHECK did not probe with '$2'; see $healthcheck_log" >&2
+    exit 1
+  fi
+}
+
+expect_probe "$test_dir/no_endpoint_record" "-h 127.0.0.1 -p 11016 INFO"
+echo "tcp 172.20.0.5 9999" > "$endpoint"
+expect_probe "$endpoint" "-h 172.20.0.5 -p 9999 INFO"
+if run_healthcheck "$endpoint" 1; then
+  echo "HEALTHCHECK must fail when the server does not answer" >&2
+  exit 1
+fi
+echo "unix /run/mygramdb.sock" > "$endpoint"
+expect_probe "$endpoint" "-s /run/mygramdb.sock INFO"
+
+for record in "unknown" "" "tcp 127.0.0.1" "tcp 127.0.0.1 port"; do
+  echo "$record" > "$endpoint"
+  if run_healthcheck "$endpoint" 0 || [ -s "$probe" ] ||
+    ! grep -q 'does not name an endpoint' "$healthcheck_log"; then
+    echo "HEALTHCHECK must reject the endpoint record '$record'" >&2
+    exit 1
+  fi
 done
-exit 1
-EOF
-chmod +x "$healthcheck_bin_dir/curl"
-if ! API_HTTP_ENABLE=true API_HTTP_PORT=9999 PATH="$healthcheck_bin_dir:$PATH" sh -c "$healthcheck_cmd"; then
-  echo "HEALTHCHECK did not probe the configured API_HTTP_PORT" >&2
-  exit 1
-fi
 
-# The same fake curl with the default port instead: a probe that ignores
-# API_HTTP_PORT and always hits 8080 must fail this case.
-if API_HTTP_ENABLE=true PATH="$healthcheck_bin_dir:$PATH" sh -c "$healthcheck_cmd"; then
-  echo "HEALTHCHECK unexpectedly succeeded without API_HTTP_PORT set to the probe's expected port" >&2
-  exit 1
-fi
+# The record is parsed from the summary of the real configuration test, so only
+# the server start is replaced here.
+config_test_only=$test_dir/config_test_only
+cat > "$config_test_only" <<'EOF'
+#!/bin/sh
+[ "$1" = "-t" ] || exit 0
+exec "$REAL_BINARY" "$@"
+EOF
+chmod +x "$config_test_only"
+
+# expect_record <config file> <record>
+expect_record() {
+  if ! REAL_BINARY=$mygramdb_binary MYGRAMDB_BINARY=$config_test_only CONFIG_FILE=$1 \
+    DUMP_DIR=$test_dir/dumps REPLICATION_STATE_FILE=$test_dir/replication.state \
+    sh "$entrypoint" mygramdb > "$healthcheck_log" 2>&1 || [ "$(cat "$endpoint")" != "$2" ]; then
+    echo "entrypoint did not record '$2'; see $healthcheck_log" >&2
+    exit 1
+  fi
+}
+
+tcp_config=$test_dir/tcp.yaml
+sed 's/^    port: 11016$/    port: 12016/' "$generated_config" > "$tcp_config"
+expect_record "$tcp_config" "tcp 127.0.0.1 12016"
+socket_config=$test_dir/socket.yaml
+awk '{ print } /^api:$/ { print "  unix_socket:\n    path: \"/run/mygramdb.sock\"" }' \
+  "$generated_config" > "$socket_config"
+expect_record "$socket_config" "unix /run/mygramdb.sock"
