@@ -225,10 +225,10 @@ std::string BuildDocStorePayload(uint32_t version, std::string_view gtid) {
 // ============================================================================
 
 /**
- * @brief Build a compatibility metadata payload.
+ * @brief Build the part of a compatibility metadata payload that versions 1 and 2 define.
  *
  * Version 1 records only memory.verify_text. Version 2 appends the MySQL
- * source server UUID.
+ * source server UUID. A later version gets those same fields and nothing more.
  */
 std::string BuildCompatibilityMetadata(uint32_t version) {
   namespace corpus = mygramdb::compat;
@@ -238,6 +238,13 @@ std::string BuildCompatibilityMetadata(uint32_t version) {
   if (version >= 2) {
     AppendString(out, corpus::kSourceServerUuid);
   }
+  return out;
+}
+
+/// Version 3 appends the text normalization form as a uint32.
+std::string BuildCompatibilityMetadataV3(uint32_t text_normalization_form) {
+  std::string out = BuildCompatibilityMetadata(3);
+  AppendU32(out, text_normalization_form);
   return out;
 }
 
@@ -298,14 +305,14 @@ void FinalizeDump(std::string& dump) {
  * The compatibility metadata is appended to the tail of the config section and
  * is only decoded when the header sets kHasCompatibilityMetadata.
  */
-std::string BuildDumpV1(uint32_t compatibility_metadata_version, std::string_view index_payload,
+std::string BuildDumpV1(std::string_view compatibility_metadata, std::string_view index_payload,
                         std::string_view docstore_payload) {
   namespace corpus = mygramdb::compat;
   constexpr uint32_t kWithCrc = 0x10;
   constexpr uint32_t kHasCompatibilityMetadata = 0x20;
   constexpr uint64_t kFixedTimestamp = 1'700'000'000;
 
-  const std::string config_section = BuildConfigSection() + BuildCompatibilityMetadata(compatibility_metadata_version);
+  const std::string config_section = BuildConfigSection() + std::string(compatibility_metadata);
 
   std::string out;
   AppendBytes(out, "MGDB");
@@ -333,7 +340,7 @@ std::string BuildDumpV1(uint32_t compatibility_metadata_version, std::string_vie
  * Section order matters to the reader: the compatibility metadata section must
  * follow the config section.
  */
-std::string BuildDumpV2(uint32_t compatibility_metadata_version, std::string_view index_payload,
+std::string BuildDumpV2(std::string_view compatibility_metadata, std::string_view index_payload,
                         std::string_view docstore_payload) {
   namespace corpus = mygramdb::compat;
   constexpr uint32_t kWithCrc = 0x10;
@@ -355,7 +362,7 @@ std::string BuildDumpV2(uint32_t compatibility_metadata_version, std::string_vie
   AppendString(out, corpus::kGtid);
 
   AppendSection(out, kSectionConfig, BuildConfigSection());
-  AppendSection(out, kSectionCompatibilityMetadata, BuildCompatibilityMetadata(compatibility_metadata_version));
+  AppendSection(out, kSectionCompatibilityMetadata, compatibility_metadata);
   AppendSection(out, kSectionTableData, BuildTableEntry(index_payload, docstore_payload));
 
   FinalizeDump(out);
@@ -462,13 +469,34 @@ int main(int argc, char** argv) {
 
     // Container V1 with the compatibility metadata version nothing writes any
     // more, carrying the oldest embedded payload versions.
-    WriteFixture(directory, corpus::kDumpV1MetaV1File, BuildDumpV1(1, index_v1, embedded_docstore_v1));
+    WriteFixture(directory, corpus::kDumpV1MetaV1File,
+                 BuildDumpV1(BuildCompatibilityMetadata(1), index_v1, embedded_docstore_v1));
 
     // Container V2 carrying embedded payload versions no writer emits.
-    WriteFixture(directory, corpus::kDumpV2LegacyPayloadsFile, BuildDumpV2(2, index_v3, embedded_docstore_v2));
+    WriteFixture(directory, corpus::kDumpV2LegacyPayloadsFile,
+                 BuildDumpV2(BuildCompatibilityMetadata(2), index_v3, embedded_docstore_v2));
 
-    // Container V2 whose compatibility metadata version is above the ceiling.
-    WriteFixture(directory, corpus::kDumpMetaV3File, BuildDumpV2(3, index_v4, embedded_docstore_v3));
+    // Both containers with metadata version 2, which records no text normalization form.
+    WriteFixture(directory, corpus::kDumpV1MetaV2File,
+                 BuildDumpV1(BuildCompatibilityMetadata(2), index_v4, embedded_docstore_v3));
+    WriteFixture(directory, corpus::kDumpV2MetaV2File,
+                 BuildDumpV2(BuildCompatibilityMetadata(2), index_v4, embedded_docstore_v3));
+
+    // Container V2 with metadata that states the older text normalization form,
+    // states a form no release produced, or ends before the form.
+    const auto write_metadata_fixture = [&](std::string_view name, std::string_view metadata) {
+      WriteFixture(directory, name, BuildDumpV2(metadata, index_v4, embedded_docstore_v3));
+    };
+    write_metadata_fixture(corpus::kDumpV2MetaV3Form1File, BuildCompatibilityMetadataV3(1));
+    write_metadata_fixture(corpus::kDumpMetaV3Form0File, BuildCompatibilityMetadataV3(0));
+    write_metadata_fixture(corpus::kDumpMetaV3Form3File, BuildCompatibilityMetadataV3(3));
+    write_metadata_fixture(corpus::kDumpMetaV3WithoutFormFile, BuildCompatibilityMetadata(3));
+
+    // Metadata version above the ceiling: the version field alone has to refuse it.
+    std::string metadata_v4;
+    AppendU32(metadata_v4, 4);
+    metadata_v4.append(16, '\xFF');
+    write_metadata_fixture(corpus::kDumpMetaV4File, metadata_v4);
 
     WriteFixture(directory, corpus::kDumpV3File, BuildUnsupportedContainer());
 
@@ -479,22 +507,22 @@ int main(int argc, char** argv) {
     contexts.emplace(std::string(corpus::kTableName), std::make_pair(table.index.get(), table.doc_store.get()));
     const auto config = corpus::CorpusConfig();
 
-    const std::filesystem::path v1_path = directory / std::string(corpus::kDumpV1MetaV2File);
+    const std::filesystem::path v1_path = directory / std::string(corpus::kDumpV1MetaV3File);
     if (auto result =
             mygramdb::storage::dump_v1::WriteDumpV1(v1_path.string(), std::string(corpus::kGtid), config, contexts);
         !result) {
       throw std::runtime_error("WriteDumpV1 failed: " + result.error().message());
     }
-    std::cout << corpus::kDumpV1MetaV2File << "  written by WriteDumpV1\n";
+    std::cout << corpus::kDumpV1MetaV3File << "  written by WriteDumpV1\n";
 
-    const std::filesystem::path v2_path = directory / std::string(corpus::kDumpV2CurrentFile);
+    const std::filesystem::path v2_path = directory / std::string(corpus::kDumpV2MetaV3File);
     if (auto result =
             mygramdb::storage::dump_v2::WriteDumpV2(v2_path.string(), std::string(corpus::kGtid), config, contexts,
                                                     nullptr, nullptr, {}, {}, corpus::kSourceServerUuid);
         !result) {
       throw std::runtime_error("WriteDumpV2 failed: " + result.error().message());
     }
-    std::cout << corpus::kDumpV2CurrentFile << "  written by WriteDumpV2\n";
+    std::cout << corpus::kDumpV2MetaV3File << "  written by WriteDumpV2\n";
 
     return 0;
   } catch (const std::exception& error) {

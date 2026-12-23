@@ -60,13 +60,17 @@ documented layout was wrong.
 | `docstore_v1.mgds` … `docstore_v3.mgds` | document store | 1, 2, 3 |
 | `docstore_v4_unsupported.mgds` | document store | 4 (must be refused) |
 | `dump_v1_meta_v1.dmp` | container 1, metadata 1, index 1, docstore 1 | |
+| `dump_v1_meta_v2.dmp`, `dump_v2_meta_v2.dmp` | container 1 and 2, metadata 2, index 4, docstore 3 | |
 | `dump_v2_legacy_payloads.dmp` | container 2, metadata 2, index 3, docstore 2 | |
-| `dump_v2_meta_v3_unsupported.dmp` | container 2, metadata 3 (must be refused) | |
+| `dump_v2_meta_v3_form1.dmp` | container 2, metadata 3 with text normalization form 1 | |
+| `dump_v2_meta_v3_form0_unsupported.dmp`, `dump_v2_meta_v3_form3_unsupported.dmp` | container 2, metadata 3 with a form no release produced (must be refused) | |
+| `dump_v2_meta_v3_without_form.dmp` | container 2, metadata 3 that ends before the form (must be refused) | |
+| `dump_v2_meta_v4_unsupported.dmp` | container 2, metadata 4 (must be refused) | |
 | `dump_v3_unsupported.dmp` | container 3 (must be refused) | |
 
 Two further fixtures are produced by the current writers, because the current
-code can still emit those versions: `dump_v1_meta_v2.dmp` (`WriteDumpV1`) and
-`dump_v2_current.dmp` (`WriteDumpV2`).
+code can still emit those versions: `dump_v1_meta_v3.dmp` (`WriteDumpV1`) and
+`dump_v2_meta_v3.dmp` (`WriteDumpV2`).
 
 **Release** fixtures were produced by an earlier release's own dump writer,
 built from that release's source tree. Their content follows that release's

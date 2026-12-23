@@ -42,16 +42,27 @@ inline constexpr std::string_view kDocStoreV4File = "docstore_v4_unsupported.mgd
 
 /// Container V1 with compatibility metadata version 1, index V1, docstore V1.
 inline constexpr std::string_view kDumpV1MetaV1File = "dump_v1_meta_v1.dmp";
-/// Container V1 as WriteDumpV1 emits it: metadata version 2, index V4, docstore V3.
+/// Container V1 with metadata version 2, index V4, docstore V3.
 inline constexpr std::string_view kDumpV1MetaV2File = "dump_v1_meta_v2.dmp";
+/// Container V1 as WriteDumpV1 emits it: metadata version 3, index V4, docstore V3.
+inline constexpr std::string_view kDumpV1MetaV3File = "dump_v1_meta_v3.dmp";
 /// Container V2 carrying payload versions no writer emits any more: index V3, docstore V2.
 inline constexpr std::string_view kDumpV2LegacyPayloadsFile = "dump_v2_legacy_payloads.dmp";
-/// Container V2 as WriteDumpV2 emits it: metadata version 2, index V4, docstore V3.
-inline constexpr std::string_view kDumpV2CurrentFile = "dump_v2_current.dmp";
+/// Container V2 with metadata version 2, index V4, docstore V3.
+inline constexpr std::string_view kDumpV2MetaV2File = "dump_v2_meta_v2.dmp";
+/// Container V2 as WriteDumpV2 emits it: metadata version 3, index V4, docstore V3.
+inline constexpr std::string_view kDumpV2MetaV3File = "dump_v2_meta_v3.dmp";
+/// Container V2 whose metadata version 3 states the text normalization form that older versions leave out.
+inline constexpr std::string_view kDumpV2MetaV3Form1File = "dump_v2_meta_v3_form1.dmp";
 /// Container carrying a version above the ceiling the readers accept.
 inline constexpr std::string_view kDumpV3File = "dump_v3_unsupported.dmp";
-/// Container V2 whose compatibility metadata section carries an unsupported version.
-inline constexpr std::string_view kDumpMetaV3File = "dump_v2_meta_v3_unsupported.dmp";
+/// Container V2 whose metadata version 3 ends before the text normalization form.
+inline constexpr std::string_view kDumpMetaV3WithoutFormFile = "dump_v2_meta_v3_without_form.dmp";
+/// Container V2 whose text normalization form is not one any release produced.
+inline constexpr std::string_view kDumpMetaV3Form0File = "dump_v2_meta_v3_form0_unsupported.dmp";
+inline constexpr std::string_view kDumpMetaV3Form3File = "dump_v2_meta_v3_form3_unsupported.dmp";
+/// Container V2 whose metadata carries an unsupported version, followed by bytes no version defines.
+inline constexpr std::string_view kDumpMetaV4File = "dump_v2_meta_v4_unsupported.dmp";
 
 /// Dumps written by the release trees named in the file names. Unlike every
 /// other fixture these were produced by an earlier release's own writer, so
@@ -122,11 +133,15 @@ struct CorpusDocument {
   std::string_view original_text;
 };
 
+/// Each original normalizes to the text next to it under the settings above, as
+/// it does in a dump a server wrote. A load that brings a dump to the current
+/// normalization form starts from the original, so a pair that disagreed would
+/// change the terms.
 inline std::vector<CorpusDocument> CorpusDocuments() {
   return {
-      {1, "alpha", "hello", "Hello"},
-      {2, "beta", "hello日本", "Hello日本"},
-      {3, "gamma", "helo", "HELO"},
+      {1, "alpha", "hello", "ｈｅｌｌｏ"},
+      {2, "beta", "hello日本", "ｈｅｌｌｏ日本"},
+      {3, "gamma", "helo", "ｈｅｌｏ"},
   };
 }
 

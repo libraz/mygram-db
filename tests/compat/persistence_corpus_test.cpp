@@ -263,14 +263,21 @@ INSTANTIATE_TEST_SUITE_P(
         // Container V1, compatibility metadata version 1, index V1, docstore V1.
         DumpFixture{corpus::kDumpV1MetaV1File, "container V1 with compatibility metadata version 1", 1, false, "",
                     corpus::kVerifyText},
-        // Container V1 as WriteDumpV1 emits it: metadata version 2, index V4, docstore V3.
-        DumpFixture{corpus::kDumpV1MetaV2File, "container V1 from WriteDumpV1", 3, false, "", corpus::kVerifyText},
+        // Container V1 with metadata version 2, and as WriteDumpV1 emits it.
+        DumpFixture{corpus::kDumpV1MetaV2File, "container V1 with metadata version 2", 3, false, "",
+                    corpus::kVerifyText},
+        DumpFixture{corpus::kDumpV1MetaV3File, "container V1 from WriteDumpV1", 3, false, "", corpus::kVerifyText},
         // Container V2 carrying index V3 and docstore V2, versions no writer emits.
         DumpFixture{corpus::kDumpV2LegacyPayloadsFile, "container V2 with legacy embedded payloads", 2, true,
                     corpus::kSourceServerUuid, corpus::kVerifyText},
-        // Container V2 as WriteDumpV2 emits it.
-        DumpFixture{corpus::kDumpV2CurrentFile, "container V2 from WriteDumpV2", 3, true, corpus::kSourceServerUuid,
-                    corpus::kVerifyText}),
+        // Container V2 with metadata version 2, and as WriteDumpV2 emits it.
+        DumpFixture{corpus::kDumpV2MetaV2File, "container V2 with metadata version 2", 3, true,
+                    corpus::kSourceServerUuid, corpus::kVerifyText},
+        DumpFixture{corpus::kDumpV2MetaV3File, "container V2 from WriteDumpV2", 3, true, corpus::kSourceServerUuid,
+                    corpus::kVerifyText},
+        // The older text normalization form stated outright. No corpus text differs between the forms.
+        DumpFixture{corpus::kDumpV2MetaV3Form1File, "container V2 with text normalization form 1", 3, true,
+                    corpus::kSourceServerUuid, corpus::kVerifyText}),
     [](const ::testing::TestParamInfo<DumpFixture>& info) {
       std::string suite_name(info.param.file);
       suite_name = suite_name.substr(0, suite_name.find('.'));
@@ -294,17 +301,41 @@ TEST(DumpContainerCorpusRejectionTest, VersionAboveTheCeilingIsRefused) {
   EXPECT_NE(result.error().message().find("Unsupported dump version"), std::string::npos);
 }
 
-TEST(DumpContainerCorpusRejectionTest, CompatibilityMetadataVersionAboveTheCeilingIsRefused) {
+/// Load a fixture into empty targets, expect a refusal that leaves them empty, and return it.
+mygram::utils::Error RefusalOf(std::string_view fixture) {
   auto targets = MakeCorpusTargets();
   auto contexts = targets.Contexts(corpus::kTableName);
   std::string gtid;
   mygramdb::config::Config loaded_config;
 
-  auto result =
-      mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kDumpMetaV3File), gtid, loaded_config, contexts);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), ErrorCode::kStorageVersionMismatch);
-  EXPECT_NE(result.error().message().find("Unsupported compatibility metadata version"), std::string::npos);
+  auto result = mygramdb::storage::dump_v2::ReadDump(FixturePath(fixture), gtid, loaded_config, contexts);
+  EXPECT_EQ(targets.index->TermCount(), 0U);
+  EXPECT_EQ(targets.doc_store->Size(), 0U);
+  if (result.has_value()) {
+    ADD_FAILURE() << fixture << " was accepted";
+    return {};
+  }
+  return result.error();
+}
+
+TEST(DumpContainerCorpusRejectionTest, CompatibilityMetadataVersionAboveTheCeilingIsRefused) {
+  // Bytes no version defines follow the version field, so only that field can have decided.
+  const auto error = RefusalOf(corpus::kDumpMetaV4File);
+  EXPECT_EQ(error.code(), ErrorCode::kStorageVersionMismatch);
+  EXPECT_NE(error.message().find("Unsupported compatibility metadata version"), std::string::npos) << error.message();
+}
+
+TEST(DumpContainerCorpusRejectionTest, UnknownTextNormalizationFormIsRefused) {
+  for (const auto fixture : {corpus::kDumpMetaV3Form0File, corpus::kDumpMetaV3Form3File}) {
+    SCOPED_TRACE(fixture);
+    const auto error = RefusalOf(fixture);
+    EXPECT_EQ(error.code(), ErrorCode::kStorageVersionMismatch);
+    EXPECT_NE(error.message().find("Unsupported text normalization form"), std::string::npos) << error.message();
+  }
+}
+
+TEST(DumpContainerCorpusRejectionTest, MissingTextNormalizationFormIsRefused) {
+  EXPECT_EQ(RefusalOf(corpus::kDumpMetaV3WithoutFormFile).code(), ErrorCode::kStorageDumpReadError);
 }
 
 TEST(DumpContainerCorpusRejectionTest, DirectV2ReaderRefusesAV1Container) {
@@ -327,7 +358,7 @@ TEST(DumpContainerCorpusRejectionTest, DirectV1ReaderRefusesAV2Container) {
   mygramdb::config::Config loaded_config;
 
   auto result =
-      mygramdb::storage::dump_v1::ReadDumpV1(FixturePath(corpus::kDumpV2CurrentFile), gtid, loaded_config, contexts);
+      mygramdb::storage::dump_v1::ReadDumpV1(FixturePath(corpus::kDumpV2MetaV3File), gtid, loaded_config, contexts);
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), ErrorCode::kStorageVersionMismatch);
 }
@@ -390,7 +421,7 @@ TEST(DumpSourceIdentityTest, ADumpRecordingTheRunningSourceIsAccepted) {
   auto targets = MakeCorpusTargets();
   mygramdb::storage::DumpSourceIdentity source_identity;
 
-  auto result = LoadUnderSourcePolicy(corpus::kDumpV2CurrentFile, std::string(corpus::kSourceServerUuid), targets,
+  auto result = LoadUnderSourcePolicy(corpus::kDumpV2MetaV3File, std::string(corpus::kSourceServerUuid), targets,
                                       source_identity);
   ASSERT_TRUE(result.has_value()) << result.error().message();
   EXPECT_TRUE(source_identity.recorded);
@@ -401,7 +432,7 @@ TEST(DumpSourceIdentityTest, ADumpRecordingADifferentSourceIsRefused) {
   auto targets = MakeCorpusTargets();
   mygramdb::storage::DumpSourceIdentity source_identity;
 
-  auto result = LoadUnderSourcePolicy(corpus::kDumpV2CurrentFile, "11111111-2222-3333-4444-555555555555", targets,
+  auto result = LoadUnderSourcePolicy(corpus::kDumpV2MetaV3File, "11111111-2222-3333-4444-555555555555", targets,
                                       source_identity);
   ASSERT_FALSE(result.has_value()) << "widening the unknown case must not widen the mismatched one";
   EXPECT_EQ(result.error().code(), ErrorCode::kStorageVersionMismatch);
@@ -446,7 +477,7 @@ TEST(DumpConfigCompatibilityTest, MetadataBearingDumpMatchesAServerRunningTheSam
   mygramdb::config::Config loaded_config;
 
   ASSERT_TRUE(
-      mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kDumpV2CurrentFile), gtid, loaded_config, contexts)
+      mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kDumpV2MetaV3File), gtid, loaded_config, contexts)
           .has_value());
 
   const auto live_config = corpus::CorpusConfig();
@@ -464,7 +495,7 @@ TEST(DumpConfigCompatibilityTest, DivergingNgramSizeIsRefusedByTheSharedCheck) {
   mygramdb::config::Config loaded_config;
 
   ASSERT_TRUE(
-      mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kDumpV2CurrentFile), gtid, loaded_config, contexts)
+      mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kDumpV2MetaV3File), gtid, loaded_config, contexts)
           .has_value());
 
   auto live_config = corpus::CorpusConfig();
@@ -485,7 +516,7 @@ TEST(DumpConfigCompatibilityTest, DivergingNormalizationIsRefusedByTheSharedChec
   mygramdb::config::Config loaded_config;
 
   ASSERT_TRUE(
-      mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kDumpV2CurrentFile), gtid, loaded_config, contexts)
+      mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kDumpV2MetaV3File), gtid, loaded_config, contexts)
           .has_value());
 
   auto live_config = corpus::CorpusConfig();
