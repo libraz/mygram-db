@@ -19,6 +19,7 @@
 #include "server/server_stats.h"
 #include "storage/document_field_validation.h"
 #include "storage/filter_index.h"
+#include "utils/fd_guard.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
@@ -29,6 +30,9 @@ namespace mygramdb::mysql {
 // apply. The caller holds the table's generation_mutex unique for the whole
 // event, and every search holds it shared for the whole request, so a search
 // never observes the midpoint between the DocumentStore and Index updates.
+// A step that throws or is refused leaves the row as it was before the event or
+// wholly applied, so that replaying the transaction ends where applying it once
+// does. An undo that itself fails ends the process: it runs in a destructor.
 
 namespace {
 
@@ -57,6 +61,19 @@ void RemoveFromIndex(index::Index& index, storage::DocId doc_id, const std::opti
     index.RemoveDocument(doc_id, *stored_text);
   } else {
     index.PurgeDocument(doc_id);
+  }
+}
+
+/// Move the corpus statistics from a document's old text to its new one; an empty text is not counted.
+void MoveCorpusStats(server::BM25Stats* bm25_stats, std::string_view old_text, std::string_view new_text) noexcept {
+  if (bm25_stats == nullptr) {
+    return;
+  }
+  if (!old_text.empty()) {
+    bm25_stats->RemoveDocument(mygram::utils::CountCodePoints(old_text));
+  }
+  if (!new_text.empty()) {
+    bm25_stats->AddDocument(mygram::utils::CountCodePoints(new_text));
   }
 }
 
@@ -97,7 +114,8 @@ storage::FilterMap CopyFilters(const storage::FilterMap& filters) {
   return copy;
 }
 
-/// Validate and add a document to the store, the index and the statistics; nullopt with @p error_out set on failure.
+/// Validate and add a document the store does not hold to the store, the index and the statistics; nullopt with
+/// @p error_out set on failure.
 std::optional<storage::DocId> AddToIndex(const BinlogEvent& event, const std::string& normalized, index::Index& index,
                                          storage::DocumentStore& doc_store, server::BM25Stats* bm25_stats,
                                          const char* validation_event_type, const char* store_event_type,
@@ -116,6 +134,12 @@ std::optional<storage::DocId> AddToIndex(const BinlogEvent& event, const std::st
     return std::nullopt;
   }
 
+  mygram::utils::ScopeGuard undo([&] {
+    if (const auto added = doc_store.GetDocId(event.primary_key); added.has_value()) {
+      index.RemoveDocument(*added, normalized);
+      doc_store.RemoveDocument(*added);
+    }
+  });
   auto doc_id_result = doc_store.AddDocument(event.primary_key, event.filters, normalized, event.text);
   if (!doc_id_result) {
     mygram::utils::StructuredLog()
@@ -134,9 +158,8 @@ std::optional<storage::DocId> AddToIndex(const BinlogEvent& event, const std::st
 
   index.AddDocument(doc_id, normalized);
 
-  if (bm25_stats != nullptr && !normalized.empty()) {
-    bm25_stats->AddDocument(mygram::utils::CountCodePoints(normalized));
-  }
+  undo.Release();
+  MoveCorpusStats(bm25_stats, {}, normalized);
   return doc_id;
 }
 
@@ -147,10 +170,17 @@ std::optional<std::string> RemoveIndexedDocument(const std::string& primary_key,
   // The store is the exact materialized text currently represented by
   // postings; it is safer than inferring availability from empty strings.
   const std::optional<std::string> old_normalized = IndexedText(index, doc_store, doc_id);
+  const std::string_view counted_text = old_normalized.has_value() ? std::string_view(*old_normalized) : "";
+  // The store decides: a document it still holds gets its postings back, one it
+  // dropped leaves the statistics.
+  const mygram::utils::ScopeGuard settle([&] {
+    if (!doc_store.GetDocId(primary_key).has_value()) {
+      MoveCorpusStats(bm25_stats, counted_text, {});
+    } else if (!counted_text.empty()) {
+      index.AddDocument(doc_id, counted_text);
+    }
+  });
   RemoveFromIndex(index, doc_id, old_normalized);
-  if (bm25_stats != nullptr && old_normalized.has_value() && !old_normalized->empty()) {
-    bm25_stats->RemoveDocument(mygram::utils::CountCodePoints(*old_normalized));
-  }
 
   if (!doc_store.RemoveDocument(doc_id)) {
     mygram::utils::StructuredLog()
@@ -395,6 +425,32 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
           old_filters = std::move(old_doc->filters);
         }
 
+        // The postings move first: they can be moved back, the replaced filters and texts cannot.
+        const bool text_changed =
+            has_after_text && (!stored_normalized.has_value() || old_normalized != new_normalized);
+        mygram::utils::ScopeGuard undo_postings([&] {
+          if (!text_changed) {
+            return;
+          }
+          // The store may have thrown after taking the new text; it keeps no entry for an empty one.
+          if (doc_store.GetNormalizedText(doc_id).value_or(std::string{}) == new_normalized) {
+            MoveCorpusStats(bm25_stats, old_normalized, new_normalized);
+          } else if (stored_normalized.has_value()) {
+            index.UpdateDocument(doc_id, new_normalized, old_normalized);
+          } else {
+            index.PurgeDocument(doc_id);
+          }
+        });
+        if (text_changed) {
+          if (stored_normalized.has_value()) {
+            index.UpdateDocument(doc_id, old_normalized, new_normalized);
+          } else {
+            // Postings of a text the store never knew cannot be diffed, so they are dropped first.
+            index.PurgeDocument(doc_id);
+            index.AddDocument(doc_id, new_normalized);
+          }
+        }
+
         // Update document store filters (check return value for race condition)
         auto update_result = has_after_text
                                  ? doc_store.UpdateDocument(doc_id, event.filters, new_normalized, event.text)
@@ -424,32 +480,13 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
               .Field("primary_key", event.primary_key)
               .Field("doc_id", static_cast<uint64_t>(doc_id))
               .Warn();
-          // Document was concurrently removed - skip index update
+          // Document was concurrently removed - leave the index as it was
           break;
         }
 
-        bool text_changed = false;
-        if (has_after_text) {
-          if (!stored_normalized.has_value()) {
-            // Postings of a text the store never knew cannot be diffed, so they are dropped first.
-            index.PurgeDocument(doc_id);
-            index.AddDocument(doc_id, new_normalized);
-            if (bm25_stats != nullptr && !new_normalized.empty()) {
-              bm25_stats->AddDocument(mygram::utils::CountCodePoints(new_normalized));
-            }
-            text_changed = true;
-          } else if (old_normalized != new_normalized) {
-            index.UpdateDocument(doc_id, old_normalized, new_normalized);
-            if (bm25_stats != nullptr) {
-              if (!old_normalized.empty()) {
-                bm25_stats->RemoveDocument(mygram::utils::CountCodePoints(old_normalized));
-              }
-              if (!new_normalized.empty()) {
-                bm25_stats->AddDocument(mygram::utils::CountCodePoints(new_normalized));
-              }
-            }
-            text_changed = true;
-          }
+        undo_postings.Release();
+        if (text_changed) {
+          MoveCorpusStats(bm25_stats, old_normalized, new_normalized);
         }
 
         mygram::utils::StructuredLog()
