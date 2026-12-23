@@ -604,6 +604,10 @@ TEST_F(BinlogReaderFixture, StartCleansUpStaleStoppingState) {
   // Simulate stale stopping state: reader thread self-exited
   reader_->running_ = true;
   reader_->should_stop_ = true;
+  // Threads that already returned still have to be joined before they are dropped.
+  reader_->reader_thread_ = std::make_unique<std::thread>([] {});
+  reader_->worker_thread_ = std::make_unique<std::thread>([] {});
+  reader_->metadata_connection_ = std::make_unique<Connection>(connection_config_);
 
   // Start cleans up stale state, then fails at connection validation
   auto result = reader_->Start();
@@ -611,6 +615,9 @@ TEST_F(BinlogReaderFixture, StartCleansUpStaleStoppingState) {
 
   // running_ must be false after failed Start() to allow retry
   EXPECT_FALSE(reader_->running_.load());
+  EXPECT_EQ(reader_->reader_thread_, nullptr);
+  EXPECT_EQ(reader_->worker_thread_, nullptr);
+  EXPECT_EQ(reader_->metadata_connection_, nullptr);
 }
 
 /**
@@ -620,8 +627,12 @@ TEST_F(BinlogReaderFixture, StartCleansUpStaleStoppingState) {
  * so that subsequent Start() calls work correctly.
  */
 TEST_F(BinlogReaderFixture, StopResetsShouldStopFlag) {
-  // Simulate running state (without actual threads)
+  // Simulate running state
   reader_->running_ = true;
+  // Threads that already returned still have to be joined before they are dropped.
+  reader_->reader_thread_ = std::make_unique<std::thread>([] {});
+  reader_->worker_thread_ = std::make_unique<std::thread>([] {});
+  reader_->metadata_connection_ = std::make_unique<Connection>(connection_config_);
 
   // Stop should set should_stop_ temporarily and then reset it
   reader_->Stop();
@@ -629,6 +640,9 @@ TEST_F(BinlogReaderFixture, StopResetsShouldStopFlag) {
   // After Stop completes, both flags should be false
   EXPECT_FALSE(reader_->running_.load());
   EXPECT_FALSE(reader_->should_stop_.load());
+  EXPECT_EQ(reader_->reader_thread_, nullptr);
+  EXPECT_EQ(reader_->worker_thread_, nullptr);
+  EXPECT_EQ(reader_->metadata_connection_, nullptr);
 }
 
 /**

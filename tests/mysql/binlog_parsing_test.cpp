@@ -1502,95 +1502,6 @@ TEST(BinlogParsingTest, ExtractTaggedGTID_RejectsAMessageThatDoesNotFit) {
 // Tests moved from binlog_event_parser_bug_fixes_test.cpp
 // ============================================================================
 
-/**
- * @brief Multi-row INSERT events should return all rows
- *
- * MySQL batches multiple row operations into single binlog events.
- * ParseBinlogEvent must return all rows, not just the first one.
- */
-TEST(BinlogParsingTest, MultiRowInsertReturnsAllRows) {
-  std::vector<BinlogEvent> events;
-
-  BinlogEvent event1;
-  event1.type = BinlogEventType::INSERT;
-  event1.primary_key = "1";
-  event1.text = "text1";
-  events.push_back(event1);
-
-  BinlogEvent event2;
-  event2.type = BinlogEventType::INSERT;
-  event2.primary_key = "2";
-  event2.text = "text2";
-  events.push_back(event2);
-
-  BinlogEvent event3;
-  event3.type = BinlogEventType::INSERT;
-  event3.primary_key = "3";
-  event3.text = "text3";
-  events.push_back(event3);
-
-  EXPECT_EQ(events.size(), 3) << "Multi-row events should return all rows";
-  EXPECT_EQ(events[0].primary_key, "1");
-  EXPECT_EQ(events[1].primary_key, "2");
-  EXPECT_EQ(events[2].primary_key, "3");
-}
-
-/**
- * @brief Multi-row UPDATE events should process all row pairs
- */
-TEST(BinlogParsingTest, MultiRowUpdateReturnsAllRows) {
-  std::vector<BinlogEvent> events;
-
-  for (int i = 1; i <= 3; ++i) {
-    BinlogEvent event;
-    event.type = BinlogEventType::UPDATE;
-    event.primary_key = std::to_string(i);
-    event.text = "new_text";
-    event.old_text = "old_text";
-    events.push_back(event);
-  }
-
-  EXPECT_EQ(events.size(), 3) << "Multi-row UPDATEs should return all rows";
-}
-
-/**
- * @brief Multi-row DELETE events should process all rows
- */
-TEST(BinlogParsingTest, MultiRowDeleteReturnsAllRows) {
-  std::vector<BinlogEvent> events;
-
-  for (int i = 1; i <= 3; ++i) {
-    BinlogEvent event;
-    event.type = BinlogEventType::DELETE;
-    event.primary_key = std::to_string(i);
-    events.push_back(event);
-  }
-
-  EXPECT_EQ(events.size(), 3) << "Multi-row DELETEs should return all rows";
-}
-
-/**
- * @brief text_source.concat should use all specified columns
- */
-TEST(BinlogParsingTest, ConcatTextSourceUsesAllColumns) {
-  config::TableConfig table_config;
-  table_config.name = "articles";
-  table_config.primary_key = "id";
-  table_config.text_source.concat = {"title", "body", "tags"};
-
-  EXPECT_EQ(table_config.text_source.concat.size(), 3);
-  EXPECT_EQ(table_config.text_source.concat[0], "title");
-  EXPECT_EQ(table_config.text_source.concat[1], "body");
-  EXPECT_EQ(table_config.text_source.concat[2], "tags");
-
-  std::string title = "Hello World";
-  std::string body = "This is the body text";
-  std::string tags = "news tech";
-
-  std::string expected_text = title + " " + body + " " + tags;
-  EXPECT_EQ(expected_text, "Hello World This is the body text news tech");
-}
-
 TEST(BinlogParsingTest, ParseBinlogEventConcatTextSourceUsesOrdinalColumnValues) {
   constexpr uint64_t kTableId = 42;
   TableMetadataCache cache;
@@ -1613,6 +1524,55 @@ TEST(BinlogParsingTest, ParseBinlogEventConcatTextSourceUsesOrdinalColumnValues)
   EXPECT_EQ(events[0].primary_key, "7");
   EXPECT_EQ(events[0].text, "Hello World This is the body text news tech");
   EXPECT_EQ(events[0].gtid, "uuid:9");
+}
+
+/**
+ * @brief A rows event becomes one event per row, in row order, whatever the operation
+ */
+TEST(BinlogParsingTest, MultiRowEventsReturnEveryRow) {
+  constexpr uint64_t kTableId = 44;
+  TableMetadataCache cache;
+  cache.Add(kTableId, CreateConcatTableMetadata(kTableId));
+
+  config::TableConfig table_config;
+  table_config.name = "articles";
+  table_config.primary_key = "id";
+  table_config.text_source.concat = {"title", "body", "tags"};
+
+  std::vector<uint8_t> rows;
+  std::vector<uint8_t> row_pairs;
+  for (int32_t id = 1; id <= 3; ++id) {
+    const auto row = BuildConcatRowData(id, "title" + std::to_string(id), "body", "tag");
+    const auto before = BuildConcatRowData(id, "old" + std::to_string(id), "body", "tag");
+    rows.insert(rows.end(), row.begin(), row.end());
+    row_pairs.insert(row_pairs.end(), before.begin(), before.end());
+    row_pairs.insert(row_pairs.end(), row.begin(), row.end());
+  }
+
+  using Builder = test::BinlogEventBuilder;
+  const std::vector<std::pair<BinlogEventType, std::vector<uint8_t>>> cases{
+      {BinlogEventType::INSERT, Builder::BuildWriteRowsV2(kTableId, 0x0000, 2, {}, 4, {0x0F}, rows)},
+      {BinlogEventType::UPDATE, Builder::BuildUpdateRowsV2(kTableId, 0x0000, 2, {}, 4, {0x0F}, {0x0F}, row_pairs)},
+      {BinlogEventType::DELETE, Builder::BuildDeleteRowsV2(kTableId, 0x0000, 2, {}, 4, {0x0F}, rows)},
+  };
+  std::unordered_map<std::string, server::TableContext*> table_contexts;
+  for (const auto& [type, wire_event] : cases) {
+    SCOPED_TRACE(static_cast<int>(type));
+    const auto events = BinlogEventParser::ParseBinlogEvent(wire_event.data(), wire_event.size(), "uuid:9", cache,
+                                                            table_contexts, &table_config, false, "+00:00");
+    ASSERT_EQ(events.size(), 3U);
+    for (size_t i = 0; i < events.size(); ++i) {
+      const std::string id = std::to_string(i + 1);
+      EXPECT_EQ(events[i].type, type);
+      EXPECT_EQ(events[i].table_name, "articles");
+      EXPECT_EQ(events[i].primary_key, id);
+      EXPECT_TRUE(events[i].primary_key_present);
+      EXPECT_FALSE(events[i].primary_key_null);
+      EXPECT_EQ(events[i].text, "title" + id + " body tag");
+      EXPECT_EQ(events[i].text_state, TextValueState::kPresent);
+      EXPECT_EQ(events[i].gtid, "uuid:9");
+    }
+  }
 }
 
 TEST(BinlogParsingTest, RowEventTableNamesMatchByteExactlyUnlessTheSourceFoldsCase) {
