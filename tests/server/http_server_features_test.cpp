@@ -456,6 +456,49 @@ TEST_F(HttpServerTest, HeadOnProbeRoutesIsNeitherRateLimitedNorCounted) {
   EXPECT_EQ(head_info->status, 429);
 }
 
+TEST_F(HttpServerTest, WellFormedRangeIsIgnored) {
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client(LoopbackUrl(port_));
+  for (const char* path : {"/config", "/tables/test/article_1"}) {
+    const auto whole = client.Get(path);
+    ASSERT_TRUE(whole) << path;
+    ASSERT_EQ(whole->status, 200) << path;
+    for (const char* range : {"bytes=0-9", "bytes=-5", "bytes=999999-", "bytes=0-1,4-5", "items=0-1"}) {
+      SCOPED_TRACE(std::string(path) + " " + range);
+      const auto response = client.Get(path, httplib::Headers{{"Range", range}});
+      ASSERT_TRUE(response);
+      EXPECT_EQ(response->status, 200);
+      EXPECT_EQ(response->body, whole->body);
+      EXPECT_FALSE(response->has_header("Content-Range"));
+    }
+  }
+}
+
+// cpp-httplib answers a malformed bytes range while it parses the headers, so
+// the refusal reaches a peer the ACL denies and is counted nowhere.
+TEST_F(HttpServerTest, MalformedRangeIsRefusedBeforeAccessControl) {
+  ServerStats stats;
+  HttpServerConfig http_config;
+  http_config.bind = "127.0.0.1";
+  http_config.port = port_;
+  http_config.allow_cidrs = {"10.0.0.0/8"};
+  http_server_ =
+      std::make_unique<HttpServer>(http_config, table_contexts_, config_.get(), nullptr, nullptr, nullptr, &stats);
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client(LoopbackUrl(port_));
+  for (const char* range : {"bytes=abc", "bytes=", "bytes=9-2"}) {
+    SCOPED_TRACE(range);
+    const auto response = client.Get("/config", httplib::Headers{{"Range", range}});
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 416);
+    EXPECT_TRUE(response->body.empty());
+  }
+  EXPECT_EQ(stats.GetTotalRequests(), 0U);
+  EXPECT_EQ(stats.GetRequestsDeniedAclHttp(), 0U);
+}
+
 TEST_F(HttpServerTest, HeadOnDocumentRouteRoutesLikeGet) {
   ASSERT_TRUE(http_server_->Start());
 

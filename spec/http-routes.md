@@ -43,6 +43,7 @@ The *Auth* column is the descriptor's `requires_admin_token` flag, declared in t
 - The request path is percent-decoded and its `#fragment` stripped before routing; the query string is split off into `req.params`. No handler reads `req.params`, so **query-string parameters are ignored on every route**.
 - The GET document route is last in the table (`src/server/http_server.cpp`), so it cannot shadow the fixed endpoints. It does match `GET /tables/{identity}/search`, which is treated as a document lookup for the primary key `search`, and — being greedy — `GET /tables/{identity}/search/anything`, as a lookup for `search/anything`.
 - Unmatched method/path combinations receive cpp-httplib's default `404` with an empty body. No `set_error_handler` is registered, so these 404s are **not** JSON.
+- `Range` is not supported. A well-formed range, satisfiable or not, is ignored and the whole response is sent. On `GET` and `HEAD`, a malformed `bytes` range gets cpp-httplib's `416` with an empty body. cpp-httplib sends it while parsing the headers, so it precedes the network ACL, the rate limiter and request counting, on every path.
 
 ---
 
@@ -675,7 +676,7 @@ A pre-routing handler runs before every route, including `/health*` and `/metric
 | Keep-alive | 5 s idle timeout, 100 requests per connection | cpp-httplib's own defaults (`third_party/CMakeLists.txt`) |
 | Startup readiness | `Start()` waits up to 5 s for the accept loop to come up, otherwise fails with `kNetworkBindFailed` | `src/server/http_server.cpp` |
 
-Rejections at the cpp-httplib layer (`413`, `414`, `400` on a malformed request line) carry cpp-httplib's own body, not the JSON error object. The same holds for an exception escaping `HttpServer::HandleOptimize` or any of `HandleHealth`, `HandleHealthLive`, `HandleHealthReady` and `HandleHealthDetail` (`src/server/http_server.cpp`): those five handlers have no `try`/`catch`, and no `set_exception_handler` is registered, so an uncaught exception becomes cpp-httplib's own non-JSON `500`. Every other handler catches `std::exception` and answers `500` with `kInternalError` in the JSON envelope.
+Rejections at the cpp-httplib layer (`413`, `414`, `416` on a malformed `Range`, `400` on a malformed request line) carry cpp-httplib's own body, not the JSON error object. The same holds for an exception escaping `HttpServer::HandleOptimize` or any of `HandleHealth`, `HandleHealthLive`, `HandleHealthReady` and `HandleHealthDetail` (`src/server/http_server.cpp`): those five handlers have no `try`/`catch`, and no `set_exception_handler` is registered, so an uncaught exception becomes cpp-httplib's own non-JSON `500`. Every other handler catches `std::exception` and answers `500` with `kInternalError` in the JSON envelope.
 
 ## CORS and security headers
 
@@ -785,7 +786,7 @@ Both surfaces raise the same codes for the same faults. When a request carries m
 |---|---|---|---|
 | 25 | OPTIMIZE failure | The handler returns the condition's own code, e.g. `kServerBusy` (6030) when a DUMP LOAD or another long operation is in flight (`src/server/handlers/debug_handler.cpp`), reached over HTTP through the shared entry point `TcpServer::HandleOptimizeRequest` (`src/server/tcp_server.cpp`) | The frame's code is preserved in the body but the status is always 503, whatever the code |
 | 26 | Error envelope | Single line `ERROR <code> <message>`, parsed by `ParseErrorFrame` (`src/server/protocol_constants.h`) | JSON object `{"error": …, "error_code": …}` |
-| 27 | Transport-layer rejections | All failures are `ERROR` frames | `413`, `414` and malformed-request-line `400` come from cpp-httplib with a non-JSON body; unmatched routes get an empty-bodied `404` |
+| 27 | Transport-layer rejections | All failures are `ERROR` frames | `413`, `414`, malformed-`Range` `416` and malformed-request-line `400` come from cpp-httplib with a non-JSON body; unmatched routes get an empty-bodied `404` |
 
 ### Escaping and quoting
 
