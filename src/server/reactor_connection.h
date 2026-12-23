@@ -429,6 +429,8 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   /// Must be called with neither `frame_mutex_` nor `write_mutex_` held.
   bool CloseIfPeerFinished();
   bool MaybeResumeReadsLocked();
+  /// Whether the frame queue holds enough to stop reading. Must be called with `frame_mutex_` held.
+  [[nodiscard]] bool FrameQueueAtHighWatermarkLocked() const;
   bool PublishReadEofLocked();
   bool SubmitDrainTaskToPool(std::string_view failure_event);
 

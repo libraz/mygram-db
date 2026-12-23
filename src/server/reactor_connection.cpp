@@ -342,8 +342,7 @@ ReactorConnection::ReadAppendStatus ReactorConnection::AppendReadBytes(const cha
   read_reservation_guard.Release();
   bool interest_update_ok = true;
   enqueued += ExtractFramesLocked();
-  if (!read_paused_ && (frame_awaits_room_ || pending_frames_.size() >= pending_frames_high_watermark_ ||
-                        pending_frame_bytes_ >= pending_frame_bytes_high_watermark_)) {
+  if (!read_paused_ && (frame_awaits_room_ || FrameQueueAtHighWatermarkLocked())) {
     // Serialize the state transition and mux update with DrainTask's low-
     // watermark rearm so a fast drain cannot re-enable reads before this
     // disarm reaches the kernel.
@@ -555,8 +554,7 @@ bool ReactorConnection::MaybeResumeReadsLocked() {
   if (frame_reject_status_ != ReadAppendStatus::kOk) {
     return false;
   }
-  if (frame_awaits_room_ || pending_frames_.size() >= pending_frames_high_watermark_ ||
-      pending_frame_bytes_ >= pending_frame_bytes_high_watermark_) {
+  if (frame_awaits_room_ || FrameQueueAtHighWatermarkLocked()) {
     return true;
   }
   {
@@ -588,14 +586,18 @@ bool ReactorConnection::PublishReadEofLocked() {
   return reactor_->SetReadEnabled(fd_, this, false).has_value();
 }
 
+bool ReactorConnection::FrameQueueAtHighWatermarkLocked() const {
+  return pending_frames_.size() >= pending_frames_high_watermark_ ||
+         pending_frame_bytes_ >= pending_frame_bytes_high_watermark_;
+}
+
 size_t ReactorConnection::ExtractFramesLocked() {
   size_t enqueued = 0;
   size_t scan_start = std::min(read_scan_start_, read_buf_.size());
   size_t consumed = 0;
   frame_awaits_room_ = false;
   while (scan_start + kFrameDelimiterLen <= read_buf_.size()) {
-    if (pending_frames_.size() >= pending_frames_high_watermark_ ||
-        pending_frame_bytes_ >= pending_frame_bytes_high_watermark_) {
+    if (FrameQueueAtHighWatermarkLocked()) {
       break;
     }
     // Search for the next delimiter.
