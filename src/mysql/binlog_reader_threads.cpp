@@ -352,7 +352,7 @@ void BinlogReader::RejectUnsafeStatementEvent(const std::string& statement) {
 }
 
 void BinlogReader::RejectRollbackAfterRows(const std::string& statement) {
-  // Sources log the rolled-back rows when the transaction also changed a table that cannot roll back.
+  // MariaDB logs rolled-back rows after a change to a non-transactional table or a temporary table's DDL.
   mygram::utils::StructuredLog()
       .Event("binlog_debug")
       .Field("action", "rollback_after_rows")
@@ -362,7 +362,8 @@ void BinlogReader::RejectRollbackAfterRows(const std::string& statement) {
       mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent,
       std::string("Received a ROLLBACK after rows of a configured table in the same transaction. Rows are applied as "
                   "they arrive and cannot be undone, so the index may hold rows the source discarded. Do not mix "
-                  "transactional and non-transactional tables in a transaction that rolls back") +
+                  "transactional and non-transactional tables, or create or drop temporary tables, in a transaction "
+                  "that rolls back") +
           kUnreplayableEventRecovery,
       "rollback_after_rows", "QUERY_EVENT");
 }
