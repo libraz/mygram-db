@@ -24,6 +24,7 @@
 #include <fstream>
 #include <string>
 #include <thread>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -3148,9 +3149,6 @@ TEST_F(FullPipelineCacheTest, PendingAdmissionIsUsedForBooleanFuzzyAndSynonymPat
   auto synonyms = MakeSynonymDictionary({{"machine", "automobile"}});
   ASSERT_NE(synonyms, nullptr);
   params.synonym_dict = synonyms.get();
-  // Every synonym variant needs a posting list for this cache-admission test:
-  // the pipeline intentionally skips caching when a variant has an empty
-  // posting, since a later document could make that result visible.
   const auto automobile_doc = doc_store_->AddDocument("pk_synonym_automobile", {}, "automobile transport");
   ASSERT_TRUE(automobile_doc.has_value());
   index_->AddDocument(*automobile_doc, "automobile transport");
@@ -3165,6 +3163,58 @@ TEST_F(FullPipelineCacheTest, PendingAdmissionIsUsedForBooleanFuzzyAndSynonymPat
   auto synonym_hit = ExecuteFullPipeline(synonym_query, params);
   ASSERT_TRUE(synonym_hit.has_value()) << (synonym_hit ? "" : synonym_hit.error().message());
   EXPECT_TRUE(synonym_hit->cache_hit);
+}
+
+/**
+ * @brief An n-gram without postings does not keep a matched result out of the cache
+ *
+ * A misspelled FUZZY term, a synonym absent from the corpus and an unmatched OR
+ * branch all carry one. The document that later populates the posting list must
+ * evict the entry and appear in the next answer.
+ */
+TEST_F(FullPipelineCacheTest, EmptyPostingOfAMatchedQueryIsCachedUntilADocumentPopulatesIt) {
+  const auto synonyms = MakeSynonymDictionary({{"machine", "automobile"}});
+  ASSERT_NE(synonyms, nullptr);
+
+  query::Query fuzzy;
+  fuzzy.search_text = "machinq";
+  fuzzy.fuzzy_max_distance = 1;
+  query::Query synonym;
+  synonym.search_text = "machine";
+  query::Query boolean;
+  boolean.search_text = "machine OR zzqqwx";
+
+  // Each case names the text that introduces the n-grams its query found no postings for.
+  for (auto& [new_text, query, dictionary] :
+       std::vector<std::tuple<std::string, query::Query, const query::SynonymDictionary*>>{
+           {"machinq", fuzzy, nullptr}, {"automobile", synonym, synonyms.get()}, {"zzqqwx", boolean, nullptr}}) {
+    SCOPED_TRACE(new_text);
+    query.type = query::QueryType::SEARCH;
+    query.table = "test";
+    query.limit = 100;
+    auto params = MakeParams();
+    params.synonym_dict = dictionary;
+
+    const auto miss = ExecuteFullPipeline(query, params);
+    ASSERT_TRUE(miss.has_value()) << (miss ? "" : miss.error().message());
+    ASSERT_FALSE(miss->results.empty());
+    const auto hit = ExecuteFullPipeline(query, params);
+    ASSERT_TRUE(hit.has_value()) << (hit ? "" : hit.error().message());
+    EXPECT_TRUE(hit->cache_hit);
+    EXPECT_EQ(hit->results, miss->results);
+
+    const auto new_doc = doc_store_->AddDocument("pk_" + new_text, {}, new_text);
+    ASSERT_TRUE(new_doc.has_value());
+    index_->AddDocument(*new_doc, new_text);
+    cache_manager_->Invalidate("test", "", new_text);
+
+    const auto after_change = ExecuteFullPipeline(query, params);
+    ASSERT_TRUE(after_change.has_value()) << (after_change ? "" : after_change.error().message());
+    EXPECT_FALSE(after_change->cache_hit);
+    auto expected = miss->results;
+    expected.push_back(*new_doc);
+    EXPECT_EQ(after_change->results, expected);
+  }
 }
 
 TEST_F(FullPipelineCacheTest, EmptyPostingEarlyExitCancelsPendingRegistration) {

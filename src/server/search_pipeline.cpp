@@ -278,6 +278,12 @@ bool ContainsEmptyPostingTerm(const std::vector<SearchTermInfo>& term_infos, boo
   });
 }
 
+/// Whether a completed result may be cached. An entry invalidated by every text change in the table
+/// cannot outlive the document that would populate an empty posting list.
+bool IsCacheAdmissible(const std::vector<SearchTermInfo>& term_infos, bool invalidate_on_any_text_change) {
+  return invalidate_on_any_text_change || !ContainsEmptyPostingTerm(term_infos, invalidate_on_any_text_change);
+}
+
 bool RequiresSubstringFallback(const std::vector<SearchTermInfo>& term_infos) {
   return std::any_of(term_infos.begin(), term_infos.end(), [](const SearchTermInfo& term_info) {
     return term_info.ngrams.empty() && !term_info.normalized_term.empty();
@@ -2704,7 +2710,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
       }
       cache_term_infos.insert(cache_term_infos.end(), std::make_move_iterator(not_term_infos.begin()),
                               std::make_move_iterator(not_term_infos.end()));
-      if (!ContainsEmptyPostingTerm(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
+      if (IsCacheAdmissible(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
         params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
                                               output.query_time_ms);
       }
@@ -2739,7 +2745,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
     if (!output.empty_term_detected) {
       auto cache_term_infos = output.term_infos;
       cache_term_infos.insert(cache_term_infos.end(), not_term_infos.begin(), not_term_infos.end());
-      if (!ContainsEmptyPostingTerm(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
+      if (IsCacheAdmissible(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
         params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
                                               output.query_time_ms);
       }
@@ -2776,7 +2782,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
         }
       }
       all_term_infos.insert(all_term_infos.end(), not_term_infos.begin(), not_term_infos.end());
-      if (!ContainsEmptyPostingTerm(all_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
+      if (IsCacheAdmissible(all_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
         params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
                                               output.query_time_ms);
       }
@@ -2818,7 +2824,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
   if (!output.empty_term_detected) {
     auto cache_term_infos = output.term_infos;
     cache_term_infos.insert(cache_term_infos.end(), not_term_infos.begin(), not_term_infos.end());
-    if (!ContainsEmptyPostingTerm(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
+    if (IsCacheAdmissible(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
       params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
                                             output.query_time_ms);
     }
