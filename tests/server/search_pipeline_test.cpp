@@ -2696,6 +2696,47 @@ TEST_F(FullPipelineTest, FuzzySearchPath) {
   EXPECT_GE(output->results.size(), 1);
 }
 
+/**
+ * @brief The candidate threshold allows for the n-grams an ASCII edit destroys
+ *
+ * "hallo" is one edit from "hello" and shares two of its four bigrams. With
+ * kanji_ngram_size below ngram_size the threshold must still follow the ASCII
+ * n-gram length, on the flat and the boolean path.
+ */
+TEST(SearchPipelineFuzzyThresholdTest, AsciiSubstitutionIsFoundWhenKanjiNgramsAreShorter) {
+  index::Index index(/*ngram_size=*/2, /*kanji_ngram_size=*/1);
+  storage::DocumentStore doc_store;
+  const auto fuzzy_match = doc_store.AddDocument("1", {}, "hallo");
+  const auto unrelated = doc_store.AddDocument("2", {}, "wrong");
+  ASSERT_TRUE(fuzzy_match.has_value());
+  ASSERT_TRUE(unrelated.has_value());
+  index.AddDocument(*fuzzy_match, "hallo");
+  index.AddDocument(*unrelated, "wrong");
+
+  config::Config config;
+  config.memory.verify_text = "all";
+  FullPipelineParams params;
+  params.current_index = &index;
+  params.current_doc_store = &doc_store;
+  params.full_config = &config;
+  params.ngram_size = 2;
+  params.kanji_ngram_size = 1;
+  params.cross_boundary_ngrams = true;
+
+  for (const char* search_text : {"hello", "hello OR hello"}) {
+    SCOPED_TRACE(search_text);
+    query::Query query;
+    query.type = query::QueryType::SEARCH;
+    query.table = "test";
+    query.search_text = search_text;
+    query.fuzzy_max_distance = 1;
+    query.limit = 100;
+    const auto output = ExecuteFullPipeline(query, params);
+    ASSERT_TRUE(output.has_value()) << (output.has_value() ? std::string{} : output.error().message());
+    EXPECT_EQ(output->results, (std::vector<storage::DocId>{*fuzzy_match}));
+  }
+}
+
 TEST_F(FullPipelineTest, FuzzyCjkSearchVerifiesContinuousTextByCodepointWindow) {
   auto cjk_doc = doc_store_->AddDocument("pk_cjk", {}, "私は東京都に住む");
   ASSERT_TRUE(cjk_doc.has_value());

@@ -659,23 +659,17 @@ std::vector<storage::DocId> SearchTermDocuments(const SearchTermInfo& term_info,
 /// A term too short for n-grams takes the same substring scan the non-fuzzy
 /// path uses, so FUZZY stays a superset of the plain result. Otherwise the
 /// term needs max(1, |ngrams| - max_distance * n) of its n-grams, where n is
-/// kanji_ngram_size for a CJK-dominant term and ngram_size otherwise.
+/// the code point length of its longest n-gram: one edit touches at most that many.
 std::vector<storage::DocId> FuzzyTermDocuments(const SearchTermInfo& term_info, uint32_t max_distance,
-                                               index::Index* current_index, storage::DocumentStore* current_doc_store,
-                                               int ngram_size, int kanji_ngram_size) {
+                                               index::Index* current_index, storage::DocumentStore* current_doc_store) {
   if (term_info.ngrams.empty()) {
     return SearchTermDocuments(term_info, current_index, current_doc_store);
   }
-  int effective_ngram_size = ngram_size > 0 ? ngram_size : 2;
-  if (kanji_ngram_size > 0) {
-    // CJK characters are up to 3 bytes in UTF-8.
-    const size_t short_count = static_cast<size_t>(std::count_if(
-        term_info.ngrams.begin(), term_info.ngrams.end(), [](const std::string& ngram) { return ngram.size() <= 3; }));
-    if (short_count > term_info.ngrams.size() / 2) {
-      effective_ngram_size = kanji_ngram_size;
-    }
+  size_t longest_ngram = 0;
+  for (const auto& ngram : term_info.ngrams) {
+    longest_ngram = std::max(longest_ngram, mygram::utils::CountCodePoints(ngram));
   }
-  const size_t drop = static_cast<size_t>(max_distance) * static_cast<size_t>(effective_ngram_size);
+  const size_t drop = static_cast<size_t>(max_distance) * longest_ngram;
   const size_t threshold = term_info.ngrams.size() > drop ? term_info.ngrams.size() - drop : 1;
   return current_index->SearchByThreshold(term_info.ngrams, threshold);
 }
@@ -2002,8 +1996,7 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
       generated_infos = GenerateTermInfos({term}, current_index, ngram_size, kanji_ngram_size, cross_boundary);
       info = generated_infos.empty() ? nullptr : &generated_infos.front();
     }
-    return info != nullptr ? FuzzyTermDocuments(*info, *fuzzy_max_distance, current_index, current_doc_store,
-                                                ngram_size, kanji_ngram_size)
+    return info != nullptr ? FuzzyTermDocuments(*info, *fuzzy_max_distance, current_index, current_doc_store)
                            : std::vector<storage::DocId>{};
   };
   auto regular_term_search = [&](const std::string& term) {
@@ -2288,8 +2281,7 @@ SearchPipelineResult ExecuteWithFuzzy(const query::Query& query, const std::vect
 
     // SubstringFallbackError, run before this path, guarantees the text
     // storage a term too short for n-grams is scanned in.
-    auto term_results =
-        FuzzyTermDocuments(ti, max_distance, current_index, current_doc_store, ngram_size, kanji_ngram_size);
+    auto term_results = FuzzyTermDocuments(ti, max_distance, current_index, current_doc_store);
 
     // AND across terms
     if (first_term) {
