@@ -820,5 +820,18 @@ TEST_F(SearchHandlerCacheDebugTest, TermWithoutPostingsReportsACacheMiss) {
   EXPECT_NE(response.find("cache: miss\r\ncache_reason: not_found\r\n"), std::string::npos) << response;
 }
 
+TEST_F(SearchHandlerCacheDebugTest, MissingDocumentStoreIsReportedLikeAMissingIndex) {
+  table_context_->doc_store.reset();
+  ConnectionContext connection;
+  query::Query query;
+  query.table = "test";
+  query.search_text = "learning";
+  query.limit = 10;
+  for (const auto type : {query::QueryType::SEARCH, query::QueryType::COUNT}) {
+    query.type = type;
+    EXPECT_EQ(handler_->Handle(query, connection), "ERROR 5 Document store not available");
+  }
+}
+
 }  // namespace server
 }  // namespace mygramdb

@@ -194,6 +194,9 @@ std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, Conn
   if (output.current_index == nullptr) {
     return ResponseFormatter::FormatError("Index not available", mygram::utils::ErrorCode::kInternalError);
   }
+  if (output.current_doc_store == nullptr) {
+    return ResponseFormatter::FormatError("Document store not available", mygram::utils::ErrorCode::kInternalError);
+  }
   output.current_cross_boundary = output.current_index->GetCrossBoundaryNgrams();
 
   // Delegate the actual search to the unified pipeline shared with HTTP.
@@ -272,11 +275,6 @@ std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionCon
   std::string pipeline_error = ExecuteSearchPipeline(canonical_query, conn_ctx, request_start, output);
   if (!pipeline_error.empty()) {
     return pipeline_error;
-  }
-
-  // Check if this was an early-exit (empty posting list) or cache hit without index context
-  if (output.current_doc_store == nullptr) {
-    return ResponseFormatter::FormatError("Document store not available", mygram::utils::ErrorCode::kInternalError);
   }
 
   // Check for cache hit path - results are already final, just need pagination.

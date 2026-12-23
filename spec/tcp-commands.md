@@ -1313,7 +1313,7 @@ ERROR <numeric-code> <message>
 | 3008 | `kQueryInvalidLimit` | LIMIT rejections |
 | 3009 | `kQueryInvalidOffset` | OFFSET rejections |
 | 3010 | `kQueryExpressionParseError` | malformed boolean search expression |
-| 4000 | `kIndexNotFound` | search term too short for n-gram search when normalized text needed for substring fallback is unavailable; unknown `FACET` column; index, document store or filter index missing behind a resolved table |
+| 4000 | `kIndexNotFound` | search term too short for n-gram search when normalized text needed for substring fallback is unavailable; unknown `FACET` column; index, document store or filter index missing behind the table of a `FACET` |
 | 4004 | `kIndexDocumentNotFound` | `GET` miss |
 | 4007 | `kTableNotFound` | unknown/ambiguous table; bare name under multi-database config; empty catalog on `OPTIMIZE` |
 | 4008 | `kCatalogNotInitialized` | catalog missing on `INFO`, `OPTIMIZE`, `CACHE CLEAR <table>`, `SYNC` |
