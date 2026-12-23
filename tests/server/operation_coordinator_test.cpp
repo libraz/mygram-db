@@ -57,6 +57,37 @@ void ExpectExactlyOneAccepted(LongOperation first, LongOperation second) {
 
 }  // namespace
 
+TEST(OperationCoordinatorTest, RefusalNamesTheHolderWithItsOwnCode) {
+  using mygram::utils::ErrorCode;
+  OperationCoordinator coordinator;
+  {
+    auto sync = coordinator.Acquire(LongOperation::kSync, "start SYNC", "articles");
+    ASSERT_TRUE(sync);
+    auto refused = coordinator.Acquire(LongOperation::kDumpSave, "save dump");
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code(), ErrorCode::kSyncAlreadyInProgress);
+    EXPECT_EQ(refused.error().message(), "Cannot save dump while SYNC is in progress for tables: articles");
+  }
+  {
+    auto optimize = coordinator.Acquire(LongOperation::kOptimize, "optimize", "articles");
+    ASSERT_TRUE(optimize);
+    auto refused = coordinator.Acquire(LongOperation::kReplicationStart, "start replication");
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code(), ErrorCode::kServerBusy);
+    EXPECT_EQ(refused.error().message(), "Cannot start replication while OPTIMIZE (articles) is in progress");
+  }
+  auto dump = coordinator.Acquire(LongOperation::kDumpSave, "save dump");
+  ASSERT_TRUE(dump) << "a released refusal must not leave the slot taken";
+  dump->Release();
+
+  auto sync = coordinator.Acquire(LongOperation::kSync, "start SYNC", "articles");
+  ASSERT_TRUE(sync);
+  coordinator.BlockNewOperationsForShutdown();
+  auto refused = coordinator.Acquire(LongOperation::kDumpSave, "save dump");
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code(), ErrorCode::kServerBusy);
+}
+
 TEST(OperationCoordinatorTest, StatefulOperationMatrixAcceptsExactlyOneConcurrentStarter) {
   constexpr std::array<OperationPair, 16> pairs = {
       OperationPair{LongOperation::kDumpSave, LongOperation::kSync},

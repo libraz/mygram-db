@@ -15,6 +15,28 @@ void OperationCoordinator::Token::Release() {
 
 std::optional<OperationCoordinator::Token> OperationCoordinator::TryAcquire(LongOperation type, std::string detail) {
   std::lock_guard<std::mutex> lock(mutex_);
+  return TryAcquireLocked(type, std::move(detail));
+}
+
+mygram::utils::Expected<OperationCoordinator::Token, mygram::utils::Error> OperationCoordinator::Acquire(
+    LongOperation type, std::string_view action, std::string detail) {
+  using mygram::utils::ErrorCode;
+  std::lock_guard<std::mutex> lock(mutex_);
+  auto token = TryAcquireLocked(type, std::move(detail));
+  if (token.has_value()) {
+    return std::move(*token);
+  }
+  const std::string refusal = "Cannot " + std::string(action) + " while ";
+  if (!shutdown_blocked_ && active_->type == LongOperation::kSync) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        ErrorCode::kSyncAlreadyInProgress, refusal + "SYNC is in progress for tables: " + active_->detail));
+  }
+  return mygram::utils::MakeUnexpected(
+      mygram::utils::MakeError(ErrorCode::kServerBusy, refusal + DescribeActiveLocked() + " is in progress"));
+}
+
+std::optional<OperationCoordinator::Token> OperationCoordinator::TryAcquireLocked(LongOperation type,
+                                                                                  std::string detail) {
   if (shutdown_blocked_ || active_.has_value()) {
     return std::nullopt;
   }
@@ -31,6 +53,10 @@ std::optional<OperationCoordinator::ActiveOperation> OperationCoordinator::GetAc
 
 std::string OperationCoordinator::DescribeActive() const {
   std::lock_guard<std::mutex> lock(mutex_);
+  return DescribeActiveLocked();
+}
+
+std::string OperationCoordinator::DescribeActiveLocked() const {
   if (shutdown_blocked_) {
     return "server shutdown";
   }

@@ -12,6 +12,10 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
+
+#include "utils/error.h"
+#include "utils/expected.h"
 
 namespace mygramdb::server {
 
@@ -76,6 +80,16 @@ class OperationCoordinator {
    */
   [[nodiscard]] std::optional<Token> TryAcquire(LongOperation type, std::string detail = {});
 
+  /**
+   * Admit @p type, or explain the refusal of @p action ("start replication").
+   *
+   * A running SYNC is kSyncAlreadyInProgress and anything else kServerBusy. The
+   * holder is read under the lock that refused, so the code names what refused it.
+   */
+  [[nodiscard]] mygram::utils::Expected<Token, mygram::utils::Error> Acquire(LongOperation type,
+                                                                             std::string_view action,
+                                                                             std::string detail = {});
+
   [[nodiscard]] std::optional<ActiveOperation> GetActive() const;
   [[nodiscard]] std::string DescribeActive() const;
 
@@ -105,6 +119,8 @@ class OperationCoordinator {
 
  private:
   void Release(uint64_t generation);
+  std::optional<Token> TryAcquireLocked(LongOperation type, std::string detail);
+  std::string DescribeActiveLocked() const;
 
   mutable std::mutex mutex_;
   std::condition_variable idle_cv_;

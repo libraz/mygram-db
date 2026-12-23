@@ -100,19 +100,9 @@ std::string ReplicationHandler::Handle(const query::Query& query, ConnectionCont
 
       OperationCoordinator::Token operation_token;
       if (ctx_.operation_coordinator != nullptr) {
-        auto acquired = ctx_.operation_coordinator->TryAcquire(LongOperation::kReplicationStart);
-        if (!acquired.has_value()) {
-          // Keep the historical 4011 for SYNC conflicts even when SYNC wins
-          // the race after the first pre-check above.
-          if (ctx_.sync_manager != nullptr) {
-            auto check = ctx_.sync_manager->CheckNoSyncInProgress(ops::kStartReplication);
-            if (!check) {
-              return ResponseFormatter::FormatError(check.error());
-            }
-          }
-          return ResponseFormatter::FormatError(
-              "Cannot start replication while " + ctx_.operation_coordinator->DescribeActive() + " is in progress",
-              mygram::utils::ErrorCode::kServerBusy);
+        auto acquired = ctx_.operation_coordinator->Acquire(LongOperation::kReplicationStart, ops::kStartReplication);
+        if (!acquired) {
+          return ResponseFormatter::FormatError(acquired.error());
         }
         operation_token = std::move(*acquired);
       }
