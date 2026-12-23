@@ -244,8 +244,15 @@ TEST(SurfaceSnapshotTest, CliFlagRowsMatchCommandLineParser) {
     std::string flag;
     while (std::getline(spellings, flag, ',')) {
       if (takes_argument) {
-        EXPECT_TRUE(parse({"mygramdb", "base.yaml", flag, "value.json"})) << flag << " rejected its argument";
-        EXPECT_FALSE(parse({"mygramdb", "base.yaml", flag})) << flag << " accepted a missing argument";
+        // --config names the configuration itself, so it takes the place of the positional path.
+        std::vector<std::string> args{"mygramdb"};
+        if (flag != "-c" && flag != "--config") {
+          args.emplace_back("base.yaml");
+        }
+        args.push_back(flag);
+        EXPECT_FALSE(parse(args)) << flag << " accepted a missing argument";
+        args.emplace_back("value.json");
+        EXPECT_TRUE(parse(args)) << flag << " rejected its argument";
         continue;
       }
       EXPECT_TRUE(parse({"mygramdb", "base.yaml", flag})) << flag << " was rejected";

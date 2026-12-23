@@ -344,6 +344,24 @@ TEST_F(CommandLineParserTest, DuplicatePositionalArgument) {
   EXPECT_NE(result.error().message().find("Unexpected positional"), std::string::npos);
 }
 
+TEST_F(CommandLineParserTest, PositionalConfigAlongsideConfigOptionIsRefusedInEitherOrder) {
+  for (const char* option : {"-c", "--config"}) {
+    SCOPED_TRACE(option);
+    ArgvBuilder option_first;
+    option_first.Add(option).Add("a.yaml").Add("b.yaml");
+    auto option_first_result = CommandLineParser::Parse(option_first.argc(), option_first.argv());
+    ASSERT_FALSE(option_first_result.has_value());
+
+    ArgvBuilder positional_first;
+    positional_first.Add("b.yaml").Add(option).Add("a.yaml");
+    auto positional_first_result = CommandLineParser::Parse(positional_first.argc(), positional_first.argv());
+    ASSERT_FALSE(positional_first_result.has_value());
+
+    EXPECT_EQ(positional_first_result.error().message(), option_first_result.error().message());
+    EXPECT_NE(positional_first_result.error().message().find("b.yaml"), std::string::npos);
+  }
+}
+
 TEST_F(CommandLineParserTest, MissingConfigFile) {
   // Only daemon flag, no config file
   ArgvBuilder builder;

@@ -59,6 +59,13 @@ Expected<CommandLineArgs, mygram::utils::Error> CommandLineParser::Parse(int arg
                                                    "No arguments provided. Use --help for usage."));
   }
 
+  std::string positional_file;
+  const auto unexpected_positional = [](const std::string& file) {
+    return MakeUnexpected(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kInvalidArgument,
+                                 "Unexpected positional argument: " + file + " (config file already specified)"));
+  };
+
   // Parse all other arguments
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
@@ -68,6 +75,9 @@ Expected<CommandLineArgs, mygram::utils::Error> CommandLineParser::Parse(int arg
       if (i + 1 >= argc) {
         return MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInvalidArgument,
                                                        "--config requires a file path argument"));
+      }
+      if (!positional_file.empty()) {
+        return unexpected_positional(positional_file);
       }
       args.config_file = argv[++i];
     } else if (MatchesOption(arg, "-d", "--daemon")) {
@@ -92,13 +102,11 @@ Expected<CommandLineArgs, mygram::utils::Error> CommandLineParser::Parse(int arg
           mygram::utils::MakeError(mygram::utils::ErrorCode::kInvalidArgument, "Unknown option: " + arg));
     } else {
       // Positional argument (backward compatibility: config file without -c flag)
-      if (args.config_file.empty()) {
-        args.config_file = arg;
-      } else {
-        return MakeUnexpected(
-            mygram::utils::MakeError(mygram::utils::ErrorCode::kInvalidArgument,
-                                     "Unexpected positional argument: " + arg + " (config file already specified)"));
+      if (!args.config_file.empty()) {
+        return unexpected_positional(arg);
       }
+      positional_file = arg;
+      args.config_file = arg;
     }
   }
 

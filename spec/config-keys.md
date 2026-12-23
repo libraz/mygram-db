@@ -368,7 +368,7 @@ Parsed by `src/app/command_line_parser.cpp`. `-h`/`--help`, `-v`/`--version` and
 | Flag | Argument | Effect | Overrides |
 |---|---|---|---|
 | `-c`, `--config` | file path | Configuration file to load | — |
-| (positional) | file path | Same as `--config`; a second positional argument is an error | — |
+| (positional) | file path | Same as `--config`; a second positional argument, or one given together with `--config` in either order, is an error | — |
 | `-d`, `--daemon` | — | Daemonize; also absolutizes `dump.dir`, `logging.file`, `mysql.ssl_ca`, `mysql.ssl_cert`, `mysql.ssl_key`, `api.unix_socket.path`, and each `tables[].synonyms.file` before any file is opened (`src/app/configuration_manager.cpp`) | — |
 | `-t`, `--config-test` | — | Load and validate the config and referenced files, print a summary, and exit without connecting to MySQL (`src/app/configuration_manager.cpp`) | — |
 | `--check-source` | — | Run `--config-test`, then check the MySQL connection and source requirements under the same conditions as startup (`src/app/application.cpp`) | — |
