@@ -259,10 +259,8 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
       .Field("gtid", current_gtid_)
       .Message("Creating dedicated binlog connection")
       .Info();
-  // Use a short read timeout for the binlog connection so that Stop()
-  // completes quickly. The reader thread checks should_stop_ after each
-  // mysql_binlog_fetch() return, so this value bounds the max Stop() latency.
-  binlog_connection_ = std::make_unique<Connection>(internal::MakeSubConfig(connection_.GetConfig(), 5));
+  binlog_connection_ =
+      std::make_unique<Connection>(internal::MakeSubConfig(connection_.GetConfig(), internal::kBinlogReadTimeoutSec));
   auto connect_result = binlog_connection_->Connect("binlog worker");
   if (!connect_result) {
     SetLastError(MakeError(ErrorCode::kMySQLConnectionFailed,
