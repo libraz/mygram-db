@@ -132,7 +132,7 @@ literal character `x` and drops the backslash (`src/query/query_parser.cpp`).
 
 | Input condition | Result |
 |---|---|
-| Backslash is the final byte of the frame | `ERROR 3000 Unterminated escape sequence at end of input` (`src/query/query_parser.cpp`) |
+| Backslash is the final byte of the frame, inside a quoted literal | `ERROR 3000 Unterminated escape sequence at end of input` (`src/query/query_parser.cpp`) |
 | Quote never closed | `ERROR 3000 Unclosed quote: <char>` (`src/query/query_parser.cpp`) |
 | No tokens produced | `ERROR 3000 Empty query` (`src/query/query_parser.cpp`) |
 
