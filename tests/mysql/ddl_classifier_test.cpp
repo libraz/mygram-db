@@ -89,6 +89,33 @@ TEST(DdlClassifierTest, TruncateDropAndRenameAcceptEveryTableKeywordSpelling) {
   ExpectNoDDL("DROP TABLES users, logs", config);
 }
 
+TEST(DdlClassifierTest, AlterTableOptionsAreAcceptedInAnyOrder) {
+  const TableConfig config = MakeTableConfig("articles");
+
+  ExpectDDL("ALTER IGNORE ONLINE TABLE articles ADD COLUMN c INT", DDLType::kAlter, config);
+  ExpectDDL("ALTER IGNORE IGNORE ONLINE TABLE articles ADD COLUMN c INT", DDLType::kAlter, config);
+  ExpectDDL("ALTER IGNORE TABLE articles RENAME TO old", DDLType::kRename, config);
+}
+
+TEST(DdlClassifierTest, AlterRenameAcceptsEverySeparatorBeforeTheNewName) {
+  const TableConfig config = MakeTableConfig("articles");
+
+  for (const char* separator : {"TO ", "AS ", "= ", "=", ""}) {
+    SCOPED_TRACE(separator);
+    ExpectDDL(std::string("ALTER TABLE articles RENAME ") + separator + "old", DDLType::kRename, config);
+    ExpectDDL(std::string("ALTER TABLE staging RENAME ") + separator + "articles", DDLType::kRename, config);
+  }
+}
+
+TEST(DdlClassifierTest, ReplacingTheConfiguredDatabaseDropsIt) {
+  const TableConfig config = MakeTableConfig("articles", "shop");
+
+  ExpectDDL("CREATE OR REPLACE DATABASE shop", DDLType::kDropDatabase, config);
+  ExpectDDL("CREATE OR REPLACE SCHEMA `shop` CHARACTER SET utf8mb4", DDLType::kDropDatabase, config);
+  ExpectNoDDL("CREATE OR REPLACE DATABASE shop_archive", config);
+  ExpectNoDDL("CREATE DATABASE IF NOT EXISTS shop", config);
+}
+
 TEST(DdlClassifierTest, ParsedQueryEventCarriesItsGtidSoTheDdlIsNotSkipped) {
   const TableConfig config = MakeTableConfig("articles", "app");
   TableMetadataCache cache;

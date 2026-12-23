@@ -282,8 +282,8 @@ DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor)
       if (cursor.Accept("COLUMN") || cursor.Accept("INDEX") || cursor.Accept("KEY")) {
         continue;
       }
-      if (!cursor.Accept("TO")) {
-        cursor.Accept("AS");
+      if (!cursor.Accept("TO") && !cursor.Accept("AS")) {
+        cursor.AcceptPunct('=');
       }
       auto target = cursor.ReadTableName();
       if (!target) {
@@ -487,6 +487,14 @@ DdlStatement ClassifyStatement(const std::vector<SqlToken>& tokens) {
       }
       replace = true;
     }
+    // MariaDB drops the existing database without logging a DROP for it or its tables.
+    if (replace && (cursor.Accept("DATABASE") || cursor.Accept("SCHEMA"))) {
+      std::vector<DdlTableName> names;
+      if (auto database = cursor.ReadIdentifier()) {
+        names.push_back(DdlTableName{std::move(*database), ""});
+      }
+      return Finish(std::move(statement), DDLType::kDropDatabase, std::move(names), true);
+    }
     if (!cursor.Accept("ONLINE")) {
       cursor.Accept("OFFLINE");
     }
@@ -513,8 +521,9 @@ DdlStatement ClassifyStatement(const std::vector<SqlToken>& tokens) {
   }
 
   if (cursor.Accept("ALTER")) {
-    cursor.Accept("ONLINE");
-    cursor.Accept("IGNORE");
+    // MariaDB takes these in any order and any number of times.
+    while (cursor.Accept("ONLINE") || cursor.Accept("IGNORE")) {
+    }
     if (!cursor.Accept("TABLE")) {
       return statement;
     }
