@@ -480,28 +480,18 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortA
 std::vector<std::string> BuildHighlightTerms(const std::vector<std::string>& search_terms, index::Index* current_index,
                                              const query::SynonymDictionary* synonym_dict);
 
-/// @brief Generate one highlight snippet per document of a result page.
+/// @brief Generate the snippets a query's HIGHLIGHT clause asks for, one per document of a page; empty without one.
 ///
 /// Prefers the stored original text and falls back to the normalized text; a
 /// document with neither yields an empty snippet. The returned vector is
-/// parallel to @p page.
+/// parallel to @p page. Synonyms are highlighted only where the query was
+/// expanded with them, which FUZZY is not.
 ///
-/// @param options Highlight options carried by the query
+/// @param query Query carrying the highlight options
 /// @param all_search_terms All search terms (main + AND)
 /// @param page Ordered, paginated DocIds to highlight
 /// @param index Index supplying the normalization used to align spans
 /// @param doc_store Document store holding the original/normalized texts
-/// @param synonym_dict Dictionary expanding the highlighted terms, or nullptr
-std::vector<std::string> GenerateHighlightSnippets(const query::HighlightOptions& options,
-                                                   const std::vector<std::string>& all_search_terms,
-                                                   const std::vector<storage::DocId>& page, index::Index* index,
-                                                   storage::DocumentStore* doc_store,
-                                                   const query::SynonymDictionary* synonym_dict);
-
-/// @brief Generate the snippets a query's HIGHLIGHT clause asks for; empty without one.
-///
-/// Synonyms are highlighted only where the query was expanded with them, which FUZZY is not.
-///
 /// @param synonym_dict The table's dictionary, or nullptr
 std::vector<std::string> GenerateHighlightSnippets(const query::Query& query,
                                                    const std::vector<std::string>& all_search_terms,

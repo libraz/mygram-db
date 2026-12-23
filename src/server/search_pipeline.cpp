@@ -1126,12 +1126,17 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortA
   return ScoreAndSortByRelevance(query, output.results, output.all_search_terms, output.term_infos, params);
 }
 
-std::vector<std::string> GenerateHighlightSnippets(const query::HighlightOptions& options,
+std::vector<std::string> GenerateHighlightSnippets(const query::Query& query,
                                                    const std::vector<std::string>& all_search_terms,
                                                    const std::vector<storage::DocId>& page, index::Index* index,
                                                    storage::DocumentStore* doc_store,
                                                    const query::SynonymDictionary* synonym_dict) {
-  auto normalized_terms = BuildHighlightTerms(all_search_terms, index, synonym_dict);
+  if (!query.highlight.has_value()) {
+    return {};
+  }
+  const query::HighlightOptions& options = *query.highlight;
+  auto normalized_terms = BuildHighlightTerms(
+      all_search_terms, index, TermExpansionSynonyms(synonym_dict, query.fuzzy_max_distance.has_value()));
 
   auto original_texts = doc_store->GetOriginalTextBatch(page);
 
@@ -1167,18 +1172,6 @@ std::vector<std::string> GenerateHighlightSnippets(const query::HighlightOptions
     }
   }
   return snippets;
-}
-
-std::vector<std::string> GenerateHighlightSnippets(const query::Query& query,
-                                                   const std::vector<std::string>& all_search_terms,
-                                                   const std::vector<storage::DocId>& page, index::Index* index,
-                                                   storage::DocumentStore* doc_store,
-                                                   const query::SynonymDictionary* synonym_dict) {
-  if (!query.highlight.has_value()) {
-    return {};
-  }
-  return GenerateHighlightSnippets(*query.highlight, all_search_terms, page, index, doc_store,
-                                   TermExpansionSynonyms(synonym_dict, query.fuzzy_max_distance.has_value()));
 }
 
 std::vector<std::string> BuildHighlightTerms(const std::vector<std::string>& search_terms, index::Index* current_index,

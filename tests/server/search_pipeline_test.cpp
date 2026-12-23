@@ -3641,9 +3641,10 @@ TEST(GenerateHighlightSnippetsTest, FetchesNormalizedTextOnlyForDocumentsMissing
 
   const std::vector<storage::DocId> page{*id0, *id1, *id2};
   const std::vector<std::string> all_search_terms{"cat"};
-  const query::HighlightOptions options;
+  query::Query query;
+  query.highlight.emplace();
 
-  auto snippets = GenerateHighlightSnippets(options, all_search_terms, page, index.get(), doc_store.get(), nullptr);
+  auto snippets = GenerateHighlightSnippets(query, all_search_terms, page, index.get(), doc_store.get(), nullptr);
 
   ASSERT_EQ(snippets.size(), 3U);
   EXPECT_NE(snippets[0].find("cat"), std::string::npos) << "doc 0 must highlight from its original text";
