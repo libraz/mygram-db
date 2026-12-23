@@ -10,6 +10,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <thread>
 
@@ -125,6 +126,12 @@ class SnapshotScheduler {
    * @brief Take a snapshot and report whether a dump was written.
    */
   bool TakeSnapshot();
+
+  /**
+   * @brief Pause replication, write the dump and resume replication
+   * @return Failure text for DUMP STATUS, or nullopt when the dump was written
+   */
+  std::optional<std::string> WriteSnapshot(const std::string& dump_path);
 
   /**
    * @brief Clean up old snapshots based on retention policy

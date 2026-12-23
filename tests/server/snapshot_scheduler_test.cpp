@@ -748,6 +748,9 @@ class StubBinlogReader : public mygramdb::mysql::IBinlogReader {
   mygram::utils::Expected<void, mygram::utils::Error> Start() override {
     running_.store(true, std::memory_order_release);
     start_count_.fetch_add(1, std::memory_order_acq_rel);
+    if (on_start_) {
+      on_start_();
+    }
     return {};
   }
 
@@ -788,6 +791,7 @@ class StubBinlogReader : public mygramdb::mysql::IBinlogReader {
   void StopAfterNextTrueIsRunningForTest() { stop_after_true_is_running_.store(true, std::memory_order_release); }
   void ObserveFlagAtGetGtid(std::atomic<bool>* flag) { observed_flag_ = flag; }
   void SetOnStop(std::function<void()> on_stop) { on_stop_ = std::move(on_stop); }
+  void SetOnStart(std::function<void()> on_start) { on_start_ = std::move(on_start); }
 
   int StartCount() const { return start_count_.load(std::memory_order_acquire); }
   int StopCount() const { return stop_count_.load(std::memory_order_acquire); }
@@ -804,9 +808,32 @@ class StubBinlogReader : public mygramdb::mysql::IBinlogReader {
   mutable std::atomic<bool> stop_after_true_is_running_{false};
   std::atomic<bool>* observed_flag_ = nullptr;
   std::function<void()> on_stop_;
+  std::function<void()> on_start_;
 };
 
 }  // namespace
+
+/**
+ * @brief COMPLETED is published only once replication runs again.
+ */
+TEST_F(SnapshotSchedulerTest, SnapshotOutcomeIsPublishedAfterReplicationResumes) {
+  StubBinlogReader stub;
+  stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
+  stub.SetRunningForTest(true);
+  DumpProgress dump_progress;
+  DumpStatus status_at_restart = DumpStatus::IDLE;
+  stub.SetOnStart([&]() { status_at_restart = dump_progress.GetSnapshot().status; });
+
+  SnapshotScheduler scheduler(DumpConfig{}, catalog_.get(), &full_config_, test_dir_.string(), &stub,
+                              dump_save_in_progress_, replication_paused_for_dump_, nullptr, nullptr, nullptr, {},
+                              nullptr, nullptr, &dump_progress);
+  mygramdb::server::SnapshotSchedulerTestAccess::RunCycle(scheduler);
+
+  EXPECT_EQ(stub.StartCount(), 1);
+  EXPECT_EQ(status_at_restart, DumpStatus::SAVING);
+  EXPECT_EQ(dump_progress.GetSnapshot().status, DumpStatus::COMPLETED);
+  EXPECT_FALSE(dump_save_in_progress_.load());
+}
 
 /**
  * @brief Verifies that scheduled snapshots pause replication for the

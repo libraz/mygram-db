@@ -12,6 +12,7 @@
 #include <exception>
 #include <filesystem>
 #include <iomanip>
+#include <optional>
 #include <sstream>
 
 #include "mysql/binlog_reader_interface.h"
@@ -263,6 +264,9 @@ bool SnapshotScheduler::TakeSnapshot() {
     std::filesystem::path dump_path = std::filesystem::path(dump_dir_) / filename.str();
 
     if (dump_progress_ != nullptr) {
+      // A manual save publishes its outcome after giving up the slot; let it
+      // finish so it cannot overwrite this snapshot's status.
+      dump_progress_->JoinWorker();
       dump_progress_->Reset(DumpStatus::SAVING, dump_path.string(), catalog_->GetTables().size());
     }
 
@@ -271,87 +275,33 @@ bool SnapshotScheduler::TakeSnapshot() {
         .Field(log_fields::kFieldFilepath, dump_path.string())
         .Info();
 
-    std::string gtid;
-#ifdef USE_MYSQL
-    replication_pause::Guard replication_pause(binlog_reader_, *replication_pause_counter_,
-                                               replication_paused_for_dump_, shutdown_requested_, "snapshot");
-    const auto pause_result = replication_pause.Pause();
-    gtid = pause_result.drained_gtid;
-    if (pause_result.engaged) {
-      mygram::utils::StructuredLog()
-          .Event("replication_paused_for_dump")
-          .Field("operation", "snapshot")
-          .Field("filepath", dump_path.string())
-          .Field("auto_resume", "true")
-          .Field("first_pauser", pause_result.first_pauser)
-          .Info();
-    }
-    if (binlog_reader_ != nullptr && gtid.empty()) {
-      mygram::utils::StructuredLog()
-          .Event("auto_snapshot_skipped")
-          .Field("reason", "replication GTID is empty")
-          .Field(log_fields::kFieldFilepath, dump_path.string())
-          .Error();
+    const auto failure = WriteSnapshot(dump_path.string());
+
+    // Free both slots before publishing the outcome, as manual DUMP SAVE does.
+    dump_save_guard.Release();
+    operation_token.Release();
+
+    if (failure.has_value()) {
       if (dump_progress_ != nullptr) {
-        dump_progress_->Fail("Scheduled snapshot skipped: replication GTID is empty");
+        dump_progress_->Fail(*failure);
       }
       if (stats_ != nullptr) {
         stats_->IncrementDumpFailureAuto();
       }
       return false;
     }
-#endif
 
-    // Get dumpable contexts from catalog
-    auto dumpable = catalog_->GetDumpableContexts();
-    std::string source_server_uuid;
-#ifdef USE_MYSQL
-    if (binlog_reader_ != nullptr) {
-      source_server_uuid = binlog_reader_->GetSourceServerUUID();
+    mygram::utils::StructuredLog()
+        .Event("snapshot_completed")
+        .Field(log_fields::kFieldFilepath, dump_path.string())
+        .Info();
+    if (dump_progress_ != nullptr) {
+      dump_progress_->Complete(dump_path.string());
     }
-#endif
-
-    // Perform save using dump API (writes V2 format)
-    auto result = storage::dump_v2::WriteDump(
-        dump_path.string(), gtid, *full_config_, dumpable, nullptr, nullptr,
-        [this](const std::string& table_name, size_t tables_processed) {
-          if (dump_progress_ != nullptr) {
-            dump_progress_->UpdateTable(table_name, tables_processed);
-          }
-        },
-        storage::dump_v2::RestoreLimits{
-            static_cast<uint64_t>(full_config_->dump.restore_memory_budget_mb) * 1024ULL * 1024ULL,
-            static_cast<uint64_t>(full_config_->dump.restore_max_section_mb) * 1024ULL * 1024ULL},
-        source_server_uuid);
-
-    if (result) {
-      mygram::utils::StructuredLog()
-          .Event("snapshot_completed")
-          .Field(log_fields::kFieldFilepath, dump_path.string())
-          .Info();
-      if (dump_progress_ != nullptr) {
-        dump_progress_->Complete(dump_path.string());
-      }
-      if (stats_ != nullptr) {
-        stats_->RecordDumpSuccess();
-      }
-      // restore_replication runs here (when in scope), resuming replication
-      // before dump_save_guard releases the dump_save_in_progress flag.
-      return true;
-    } else {
-      mygram::utils::StructuredLog()
-          .Event("snapshot_save_failed")
-          .Field(log_fields::kFieldFilepath, dump_path.string())
-          .FieldError(result.error())
-          .Error();
-      if (dump_progress_ != nullptr) {
-        dump_progress_->Fail("Scheduled snapshot failed: " + result.error().message());
-      }
-      if (stats_ != nullptr) {
-        stats_->IncrementDumpFailureAuto();
-      }
-      return false;
+    if (stats_ != nullptr) {
+      stats_->RecordDumpSuccess();
     }
+    return true;
   } catch (const std::exception& e) {
     mygram::utils::StructuredLog().Event("snapshot_save_exception").Field(log_fields::kFieldError, e.what()).Error();
     if (dump_progress_ != nullptr) {
@@ -362,6 +312,65 @@ bool SnapshotScheduler::TakeSnapshot() {
     }
     return false;
   }
+}
+
+std::optional<std::string> SnapshotScheduler::WriteSnapshot(const std::string& dump_path) {
+  std::string gtid;
+#ifdef USE_MYSQL
+  replication_pause::Guard replication_pause(binlog_reader_, *replication_pause_counter_, replication_paused_for_dump_,
+                                             shutdown_requested_, "snapshot");
+  const auto pause_result = replication_pause.Pause();
+  gtid = pause_result.drained_gtid;
+  if (pause_result.engaged) {
+    mygram::utils::StructuredLog()
+        .Event("replication_paused_for_dump")
+        .Field("operation", "snapshot")
+        .Field("filepath", dump_path)
+        .Field("auto_resume", "true")
+        .Field("first_pauser", pause_result.first_pauser)
+        .Info();
+  }
+  if (binlog_reader_ != nullptr && gtid.empty()) {
+    mygram::utils::StructuredLog()
+        .Event("auto_snapshot_skipped")
+        .Field("reason", "replication GTID is empty")
+        .Field(log_fields::kFieldFilepath, dump_path)
+        .Error();
+    return "Scheduled snapshot skipped: replication GTID is empty";
+  }
+#endif
+
+  // Get dumpable contexts from catalog
+  auto dumpable = catalog_->GetDumpableContexts();
+  std::string source_server_uuid;
+#ifdef USE_MYSQL
+  if (binlog_reader_ != nullptr) {
+    source_server_uuid = binlog_reader_->GetSourceServerUUID();
+  }
+#endif
+
+  // Perform save using dump API (writes V2 format)
+  auto result = storage::dump_v2::WriteDump(
+      dump_path, gtid, *full_config_, dumpable, nullptr, nullptr,
+      [this](const std::string& table_name, size_t tables_processed) {
+        if (dump_progress_ != nullptr) {
+          dump_progress_->UpdateTable(table_name, tables_processed);
+        }
+      },
+      storage::dump_v2::RestoreLimits{
+          static_cast<uint64_t>(full_config_->dump.restore_memory_budget_mb) * 1024ULL * 1024ULL,
+          static_cast<uint64_t>(full_config_->dump.restore_max_section_mb) * 1024ULL * 1024ULL},
+      source_server_uuid);
+
+  if (!result) {
+    mygram::utils::StructuredLog()
+        .Event("snapshot_save_failed")
+        .Field(log_fields::kFieldFilepath, dump_path)
+        .FieldError(result.error())
+        .Error();
+    return "Scheduled snapshot failed: " + result.error().message();
+  }
+  return std::nullopt;
 }
 
 void SnapshotScheduler::CleanupOldSnapshots() {
