@@ -466,6 +466,21 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_TIMEOUT 30
   )
 
+  # Positions replication cannot replay from (no MySQL connection required)
+  add_executable(binlog_replay_obstacles_test
+    binlog_replay_obstacles_test.cpp
+  )
+
+  target_link_libraries(binlog_replay_obstacles_test
+    mygramdb_mysql
+    GTest::gtest_main
+  )
+
+  gtest_discover_tests(binlog_replay_obstacles_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+  )
+
   # Reader thread recovery (scripted stream, scripted loopback server)
   add_executable(binlog_reader_recovery_test
     binlog_reader_recovery_test.cpp

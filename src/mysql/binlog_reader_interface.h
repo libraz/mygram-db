@@ -6,8 +6,10 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
 
+#include "mysql/binlog_replay_obstacles.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -152,6 +154,20 @@ class IBinlogReader {
    * identity yet. This default preserves lightweight test and no-op readers.
    */
   virtual std::string GetSourceServerUUID() const { return {}; }
+
+  /**
+   * @brief Whether a SYNC of @p table may resume from the current position.
+   *
+   * Call only while IsRunning() is false: a running reader has not stopped on anything.
+   *
+   * @return Why it may not, or nullopt when it may
+   */
+  virtual std::optional<ReplayObstacle> ReplayObstacleForSync(const std::string& /*table*/) const {
+    return std::nullopt;
+  }
+
+  /** Forget obstacles recorded before the current run, once a SYNC has moved every table past them. */
+  virtual void ForgetReplayObstacles() {}
 
  protected:
   IBinlogReader() = default;
