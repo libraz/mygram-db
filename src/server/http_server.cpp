@@ -176,18 +176,24 @@ bool ExceedsJsonNestingDepth(std::string_view text, size_t max_depth) {
   return false;
 }
 
-// Parse a request body, refusing over-nested documents before they are built.
+// Parse a request body, which every JSON route requires to be an object.
+// Over-nested documents are refused before they are built.
 Expected<json, Error> ParseHttpJsonBody(const std::string& text) {
   if (ExceedsJsonNestingDepth(text, kMaxJsonBodyNestingDepth)) {
     return MakeUnexpected(
         MakeError(ErrorCode::kQuerySyntaxError,
                   "Invalid JSON: nesting exceeds " + std::to_string(kMaxJsonBodyNestingDepth) + " levels"));
   }
+  json body;
   try {
-    return json::parse(text);
+    body = json::parse(text);
   } catch (const json::parse_error& error) {
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, "Invalid JSON: " + std::string(error.what())));
   }
+  if (!body.is_object()) {
+    return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, "Request body must be a JSON object"));
+  }
+  return body;
 }
 
 // Build a query through QueryParser, the single path every HTTP search, count
@@ -272,6 +278,16 @@ std::optional<std::string> JsonFilterValueToString(const json& val) {
     return val.get<bool>() ? "1" : "0";
   }
   return std::nullopt;
+}
+
+/// @brief Read a JSON integer as int64_t. A value above INT64_MAX saturates, so
+/// a range check sees it as too large rather than as negative.
+int64_t JsonIntegerSaturated(const json& value) {
+  constexpr int64_t kMax = std::numeric_limits<int64_t>::max();
+  if (value.is_number_unsigned() && value.get<uint64_t>() > static_cast<uint64_t>(kMax)) {
+    return kMax;
+  }
+  return value.get<int64_t>();
 }
 
 constexpr std::string_view kTablesPrefix = "/tables/";
@@ -505,7 +521,7 @@ Expected<void, Error> ParseHighlightUint(const json& highlight_json, const char*
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError,
                                     std::string("Field 'highlight.") + field_name + "' must be an integer"));
   }
-  int64_t parsed = value.get<int64_t>();
+  const int64_t parsed = JsonIntegerSaturated(value);
   if (parsed < static_cast<int64_t>(min_value) || parsed > static_cast<int64_t>(max_value)) {
     std::ostringstream oss;
     oss << "Field 'highlight." << field_name << "' must be between " << min_value << " and " << max_value;
@@ -561,7 +577,7 @@ Expected<void, Error> ParseFuzzyFromJson(const json& fuzzy_json, query::Query& q
   if (!fuzzy_json.is_number_unsigned() && !fuzzy_json.is_number_integer()) {
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, "Field 'fuzzy' must be an integer"));
   }
-  int64_t distance = fuzzy_json.get<int64_t>();
+  const int64_t distance = JsonIntegerSaturated(fuzzy_json);
   if (distance < static_cast<int64_t>(query::QueryParser::kMinFuzzyDistance) ||
       distance > static_cast<int64_t>(query::QueryParser::kMaxFuzzyDistance)) {
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, "Field 'fuzzy' must be 1 or 2"));
@@ -1224,7 +1240,7 @@ bool HttpServer::ApplyHttpQueryOptions(const json& body, httplib::Response& res,
         SendError(res, MakeError(ErrorCode::kQueryInvalidLimit, "Invalid limit: must be an integer"));
         return false;
       }
-      const int64_t limit = body["limit"].get<int64_t>();
+      const int64_t limit = JsonIntegerSaturated(body["limit"]);
       if (limit <= 0) {
         SendError(res, MakeError(ErrorCode::kQueryInvalidLimit, "Invalid limit: must be between 1 and " +
                                                                     std::to_string(config::defaults::kMaxLimit)));
@@ -1243,7 +1259,7 @@ bool HttpServer::ApplyHttpQueryOptions(const json& body, httplib::Response& res,
         SendError(res, MakeError(ErrorCode::kQueryInvalidOffset, "Invalid offset: must be an integer"));
         return false;
       }
-      const int64_t offset = body["offset"].get<int64_t>();
+      const int64_t offset = JsonIntegerSaturated(body["offset"]);
       if (offset < 0 || static_cast<uint64_t>(offset) > std::numeric_limits<uint32_t>::max()) {
         SendError(res,
                   MakeError(ErrorCode::kQueryInvalidOffset, "Invalid offset: must be between 0 and " +
@@ -2138,10 +2154,6 @@ void HttpServer::HandleOptimize(const httplib::Request& req, httplib::Response& 
     return;
   }
   const json body = std::move(*parsed_body);
-  if (!body.is_object()) {
-    SendError(res, MakeError(ErrorCode::kQuerySyntaxError, "Request body must be a JSON object"));
-    return;
-  }
   for (const auto& [key, value] : body.items()) {
     (void)value;
     if (key != "table") {

@@ -11,6 +11,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <map>
 #include <nlohmann/json.hpp>
 #include <set>
@@ -1142,6 +1143,25 @@ TEST_F(HttpServerTest, FacetEmptyQueryRejected) {
   EXPECT_EQ(body["total_count"], 2);
 }
 
+// A body that is not an object has no fields, so without its own check it would
+// read as a request with every field absent and select every row.
+TEST_F(HttpServerTest, QueryRoutesRejectNonObjectBodies) {
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("127.0.0.1", port_);
+  for (const char* route : {"/tables/test/search", "/tables/test/count", "/tables/test/facet"}) {
+    for (const char* request_body : {"[]", "5", "\"x\"", "null"}) {
+      SCOPED_TRACE(std::string(route) + " " + request_body);
+      auto res = client.Post(route, request_body, "application/json");
+      ASSERT_TRUE(res);
+      EXPECT_EQ(res->status, 400) << res->body;
+      const auto body = json::parse(res->body);
+      EXPECT_EQ(body.value("error_code", 0), static_cast<int>(mygram::utils::ErrorCode::kQuerySyntaxError));
+      EXPECT_EQ(body.value("error", ""), "Request body must be a JSON object");
+    }
+  }
+}
+
 TEST_F(HttpServerTest, SearchRejectsInvalidPaginationBounds) {
   ASSERT_TRUE(http_server_->Start());
 
@@ -1172,6 +1192,16 @@ TEST_F(HttpServerTest, SearchRejectsInvalidPaginationBounds) {
   too_large_limit["q"] = "machine";
   too_large_limit["limit"] = config::defaults::kMaxLimit + 1;
   expect_bad_request(too_large_limit, mygram::utils::ErrorCode::kQuerySyntaxError, "LIMIT exceeds maximum");
+
+  json above_int64_limit;
+  above_int64_limit["q"] = "machine";
+  above_int64_limit["limit"] = std::numeric_limits<uint64_t>::max();
+  expect_bad_request(above_int64_limit, mygram::utils::ErrorCode::kQuerySyntaxError, "LIMIT exceeds maximum");
+
+  json above_int64_offset;
+  above_int64_offset["q"] = "machine";
+  above_int64_offset["offset"] = std::numeric_limits<uint64_t>::max();
+  expect_bad_request(above_int64_offset, mygram::utils::ErrorCode::kQueryInvalidOffset, "Invalid offset");
 
   json negative_offset;
   negative_offset["q"] = "machine";

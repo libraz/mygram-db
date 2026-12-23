@@ -142,6 +142,7 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | Status | Condition | `error_code` | Citation |
 |---|---|---|---|
 | 400 | Invalid JSON body, or nesting deeper than 32 levels | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
+| 400 | Body is not a JSON object | `kQuerySyntaxError` (3000) | `ParseHttpJsonBody`, `src/server/http_server.cpp` |
 | 400 | Non-string `q`, bad `mode` | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
 | 400 | `q` contains `\r`/`\n`/`\0` | `kQueryInvalidToken` (3001) | `src/server/http_server.cpp` |
 | 400 | `q` present but empty or only whitespace — `Field 'q' must be non-empty` | `kQuerySyntaxError` (3000) | `HttpServer::ValidateHttpQueryText`, `src/server/http_server.cpp` |
