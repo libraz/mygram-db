@@ -630,7 +630,9 @@ which is reached with an operator token that has already been isolated:
 `QueryParser::ParseFilterArguments` (`src/query/query_parser_clauses.cpp`) splits a compound
 token against a fixed seven-element list — `>=`, `<=`, `!=`, `<>`, `=`, `>`, `<` — which
 carries neither the named forms nor `==`, `≥` and `≤`. Those three reach `ParseFilterOp` only
-in the three-token form, so `FILTER price ≥ 100` succeeds while `FILTER price≥100` is not
+in the three-token form. `FILTER a == 5` is an equality, while `FILTER a==5` splits at the first
+`=` and leaves the value `=5`, which is
+`ERROR 3006 FILTER value must not start with an operator character`. In the same way `FILTER price ≥ 100` succeeds while `FILTER price≥100` is not
 recognized as a compound token and falls through to the three-token path, which reports
 `ERROR 3006 FILTER requires column, operator, and value` when no further tokens follow.
 
@@ -670,7 +672,7 @@ Every citation in the table below is `src/query/query_parser_clauses.cpp`.
 | Fewer than three tokens available and no compound form matched | `ERROR 3006 FILTER requires column, operator, and value` |
 | `IS` not followed by `NULL` or `NOT NULL` | `ERROR 3006 Invalid filter operator: IS` |
 | Operator token unrecognized | `ERROR 3006 Invalid filter operator: <token>` |
-| Value begins with `=`, `<`, `>` or `!` | `ERROR 3006 FILTER value must not start with an operator character` |
+| Value begins with `=`, `<`, `>` or `!`, in any of the three forms (`price = >5`, `price= >5`, `price=>5`, `a==5`) | `ERROR 3006 FILTER value must not start with an operator character` |
 | Column fails `IsSafeColumnName` | `ERROR 3006 Invalid filter column` |
 | Value longer than 1024 bytes | `ERROR 3006 FILTER value exceeds maximum length (1024)` |
 

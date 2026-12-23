@@ -3451,3 +3451,11 @@ TEST(QueryParserTest, QuotedSortKeywordsNameColumns) {
                    "Multiple column sorting is not supported. Hint: Sort by a single column only. Use "
                    "application-level sorting for complex requirements.");
 }
+
+TEST(QueryParserTest, OperatorPrefixedFilterValueIsNamedInEveryForm) {
+  const std::string message = "FILTER value must not start with an operator character";
+  ExpectParseError("SEARCH t term FILTER price=>5", ErrorCode::kQueryInvalidFilter, message);
+  ExpectParseError("SEARCH t term FILTER a==5", ErrorCode::kQueryInvalidFilter, message);
+  ExpectParseError("SEARCH t term FILTER price= >5", ErrorCode::kQueryInvalidFilter, message);
+  ExpectParseError("SEARCH t term FILTER price = >5", ErrorCode::kQueryInvalidFilter, message);
+}

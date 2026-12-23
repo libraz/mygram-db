@@ -101,7 +101,9 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseFilterArgu
     return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidFilter, "FILTER requires column, operator, and value"));
   }
 
-  const auto parse_compound_token = [&](const std::string& token) -> bool {
+  // Yields false when the token is not a compound form, so the caller reads three tokens instead.
+  const auto parse_compound_token =
+      [&](const std::string& token) -> mygram::utils::Expected<bool, mygram::utils::Error> {
     std::string column_part;
     std::string op_part;
     std::string value_part;
@@ -133,7 +135,7 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseFilterArgu
     if (!value_part.empty()) {
       filter.value = value_part;
       if (auto result = ValidateFilterValue(filter.value); !result) {
-        return false;
+        return MakeUnexpected(result.error());
       }
       ++pos;
       return true;
@@ -145,14 +147,18 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseFilterArgu
     }
 
     filter.value = tokens[pos + 1];
-    if (StartsWithFilterOperatorChar(filter.value)) {
-      return false;
+    if (auto result = ValidateFilterValue(filter.value); !result) {
+      return MakeUnexpected(result.error());
     }
     pos += 2;
     return true;
   };
 
-  if (parse_compound_token(tokens[pos])) {
+  auto compound = parse_compound_token(tokens[pos]);
+  if (!compound) {
+    return MakeUnexpected(compound.error());
+  }
+  if (*compound) {
     return {};
   }
 
