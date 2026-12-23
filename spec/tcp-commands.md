@@ -885,7 +885,9 @@ Without progress tracking the `status` value is one of `SAVE_IN_PROGRESS`, `LOAD
 
 **Path resolution.** `DUMP SAVE/LOAD/VERIFY/INFO` filepaths are resolved against the dump
 directory with traversal rejection; failures surface the resolver's own error code
-(`src/server/handlers/dump_handler.cpp`).
+(`src/server/handlers/dump_handler.cpp`). `DUMP SAVE` without a filepath resolves
+`dump.default_filename` the same way, so every command answers with the resolved absolute path and
+accepts it back (`src/server/dump_path.h`).
 
 **Mutual-exclusion errors.** The code depends on which operation blocks the request. A
 conflict with `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or the long-operation coordinator answers
@@ -896,6 +898,11 @@ That 4011 comes from two different places. On the `DUMP SAVE`, `DUMP LOAD`, `OPT
 `REPLICATION START` rows the check is delegated to
 `SyncOperationManager::CheckNoSyncInProgress` (`src/server/sync_operation_manager.cpp`), whose
 message is `Cannot <operation> while SYNC is in progress for tables: <names>`.
+
+When only the long-operation coordinator refuses `DUMP SAVE` or `DUMP LOAD`, the answer names the
+operation holding it: the same 4011 message for a `SYNC`, otherwise
+`ERROR 6030 Cannot <operation> while <holder> is in progress`
+(`src/server/operation_coordinator.cpp`).
 
 The `SYNC` row is served by `SyncOperationManager::StartSync` (`src/server/sync_operation_manager.cpp`). One long operation runs at a time on the whole server, and an accepted `SYNC` holds that claim until its worker ends, so a second `SYNC` while one is running is refused whichever table it names. The message names the operation holding the claim: `Cannot start SYNC while SYNC (<database>.<table>) is in progress` for a running `SYNC` (the table is the running one's, not the requested one's), or the other operation's name when an automatic snapshot holds it. If the claim is released between the refusal and the message being built, the message reads `Cannot start SYNC while another long-running operation is in progress`; retrying succeeds.
 
