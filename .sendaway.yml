@@ -1,0 +1,10 @@
+# Only the CMake build and the ctest tiers run on the build host. Everything
+# that needs Docker, the local MySQL stack or the macOS toolchain (e2e, bench,
+# packaging, format, lint) matches no rule and stays on the workstation.
+remote: [[make, build], [make, configure], [make, "test*"], [make, quick-test]]
+# test-mysql starts the e2e MySQL container, which the build host does not have.
+local: [[make, test-mysql]]
+env: [NPROC, TEST_JOBS, TEST_VERBOSE, TEST_DEBUG, CMAKE_OPTIONS, CMAKE_BUILD_PARALLEL_LEVEL, MYGRAMDB_*, CTEST_*]
+artifacts: [build/Testing/Temporary/LastTest.log]
+# One host copy per parallel working session beside the main copy.
+slots: 6
