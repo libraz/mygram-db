@@ -256,6 +256,21 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_TIMEOUT 30
   )
 
+  # Connection recovery after a failed session setup (scripted loopback server)
+  add_executable(connection_recovery_test
+    connection_recovery_test.cpp
+  )
+
+  target_link_libraries(connection_recovery_test
+    mygramdb_mysql
+    GTest::gtest_main
+  )
+
+  gtest_discover_tests(connection_recovery_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+  )
+
   # Connection validator unit tests (no MySQL connection required)
   add_executable(connection_validator_unit_test
     connection_validator_unit_test.cpp

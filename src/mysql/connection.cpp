@@ -329,8 +329,17 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
+  // Close() and a failed session setup release the handle; a later attempt needs a new one.
   if (mysql_ == nullptr) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLConnectionFailed, "MySQL handle not initialized"));
+    mysql_ = mysql_init(nullptr);
+  }
+  if (mysql_ == nullptr) {
+    mygram::utils::StructuredLog()
+        .Event("mysql_error")
+        .Field("operation", "connect")
+        .Field("error", "Failed to initialize MySQL handle")
+        .Error();
+    return MakeUnexpected(MakeError(ErrorCode::kMySQLConnectionFailed, "Failed to initialize MySQL handle"));
   }
 
   if (auto applied = ApplyMySQLTransportOptions(
@@ -392,6 +401,15 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
     return MakeUnexpected(MakeError(code, error, config_.host + ":" + std::to_string(config_.port)));
   }
 
+  // Every setup step reports its failure through here, so a lost connection keeps its transient code.
+  const auto fail_setup = [this](const std::string& what) {
+    const auto failure = LastQueryError();
+    Close();
+    return MakeUnexpected(MakeError(failure.code(), what + ": " + failure.message()));
+  };
+  // A step whose refusal is tolerated still fails the attempt when the connection is gone.
+  const auto connection_lost = [this]() { return internal::IsConnectionEndingError(mysql_errno(mysql_)); };
+
   // Set character set to utf8mb4 for full Unicode support (including emoji)
   // This is critical for proper handling of multi-byte characters in binlog parsing
   if (mysql_set_character_set(mysql_, "utf8mb4") != 0) {
@@ -401,6 +419,9 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
         .Field("charset", "utf8mb4")
         .Field("error", error)
         .Warn();
+    if (connection_lost()) {
+      return fail_setup("Failed to set MySQL character set");
+    }
     // Continue anyway - most ASCII-based operations will still work
   } else {
     mygram::utils::StructuredLog()
@@ -417,9 +438,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
   if (mysql_query(mysql_, "SET SESSION time_zone = '+00:00'") != 0) {
     const std::string error = GetMySQLErrorMessage();
     mygram::utils::StructuredLog().Event("mysql_session_timezone_error").Field("error", error).Error();
-    Close();
-    return MakeUnexpected(
-        MakeError(ErrorCode::kMySQLConnectionFailed, "Failed to set MySQL session time_zone to UTC: " + error));
+    return fail_setup("Failed to set MySQL session time_zone to UTC");
   }
 
   // PAD_CHAR_TO_FULL_LENGTH makes the snapshot return CHAR values padded to the
@@ -430,9 +449,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
   if (mysql_query(mysql_, "SET SESSION sql_mode = ''") != 0) {
     const std::string error = GetMySQLErrorMessage();
     mygram::utils::StructuredLog().Event("mysql_session_sql_mode_error").Field("error", error).Error();
-    Close();
-    return MakeUnexpected(
-        MakeError(ErrorCode::kMySQLConnectionFailed, "Failed to set MySQL session sql_mode: " + error));
+    return fail_setup("Failed to set MySQL session sql_mode");
   }
 
   // Set session timeout to prevent disconnection during long-running operations
@@ -449,6 +466,9 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
         .Field("error", error)
         .Field("note", "non-critical")
         .Warn();
+    if (connection_lost()) {
+      return fail_setup("Failed to set MySQL session timeout");
+    }
   } else {
     mygram::utils::StructuredLog()
         .Event("mysql_debug")
@@ -470,10 +490,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
     const bool result_read_succeeded = flavor_probe != nullptr || mysql_field_count(mysql_) == 0;
     const auto detected_flavor = mybinlog::ClassifyFlavorProbe(true, result_read_succeeded, mysql_errno(mysql_));
     if (!detected_flavor.has_value()) {
-      const std::string error = GetMySQLErrorMessage();
-      Close();
-      return MakeUnexpected(
-          MakeError(ErrorCode::kMySQLQueryFailed, "Failed to read server flavor capability: " + error));
+      return fail_setup("Failed to read server flavor capability");
     }
     flavor_ = *detected_flavor;
   } else {
@@ -481,9 +498,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
     if (detected_flavor.has_value()) {
       flavor_ = *detected_flavor;
     } else {
-      const std::string error = GetMySQLErrorMessage();
-      Close();
-      return MakeUnexpected(MakeError(ErrorCode::kMySQLQueryFailed, "Failed to probe server flavor: " + error));
+      return fail_setup("Failed to probe server flavor");
     }
   }
 
@@ -497,6 +512,9 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
         .Field("errno", static_cast<uint64_t>(mysql_errno(mysql_)))
         .Field("error", GetMySQLErrorMessage())
         .Warn();
+    if (connection_lost()) {
+      return fail_setup("Failed to lift the session statement time limit");
+    }
   }
 
   std::string context_prefix = context.empty() ? "" : "[" + context + "] ";
@@ -546,15 +564,6 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Ping() {
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> Connection::Reconnect(bool silent) {
-  using mygram::utils::Error;
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
-  if (mysql_ == nullptr) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLConnectionFailed, "MySQL handle not initialized"));
-  }
-
   if (!silent) {
     mygram::utils::StructuredLog()
         .Event("mysql_reconnecting")
@@ -563,22 +572,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Reconnect(bool s
         .Info();
   }
 
-  // Close existing connection (mysql_ is guaranteed non-null here by the check above)
-  mysql_close(mysql_);
-  mysql_ = nullptr;
-
-  // Reinitialize
-  mysql_ = mysql_init(nullptr);
-  if (mysql_ == nullptr) {
-    mygram::utils::StructuredLog()
-        .Event("mysql_error")
-        .Field("operation", "reconnect")
-        .Field("error", "Failed to initialize MySQL handle")
-        .Error();
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLConnectionFailed, "Failed to initialize MySQL handle"));
-  }
-
-  // Reconnect
+  Close();
   return Connect();
 }
 
@@ -1085,7 +1079,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::ValidateUniqueCo
 
   auto result_exp = Execute(query);
   if (!result_exp) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLQueryFailed,
+    return MakeUnexpected(MakeError(result_exp.error().code(),
                                     "Failed to query table schema: " + result_exp.error().message(),
                                     database + "." + table));
   }
@@ -1113,23 +1107,24 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::ValidateUniqueCo
         database_literal + " AND TABLE_NAME = " + table_literal + " AND COLUMN_NAME = " + column_literal;
 
     auto col_result_exp = Execute(column_check_query);
-    if (col_result_exp) {
-      MYSQL_ROW col_row = mysql_fetch_row(col_result_exp->get());
-      if ((col_row != nullptr) && (col_row[0] != nullptr)) {
-        auto column_count = mygram::utils::ParseNumeric<int>(col_row[0]);
-        if (column_count.has_value()) {
-          if (*column_count == 0) {
-            return MakeUnexpected(
-                MakeError(ErrorCode::kMySQLColumnNotFound,
-                          "Column '" + column + "' does not exist in table '" + database + "." + table + "'",
-                          database + "." + table + "." + column));
-          }
-        } else {
-          return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidSchema, "Invalid column count value",
-                                          database + "." + table + "." + column));
-        }
+    if (!col_result_exp) {
+      return MakeUnexpected(MakeError(col_result_exp.error().code(),
+                                      "Failed to query column existence: " + col_result_exp.error().message(),
+                                      database + "." + table + "." + column));
+    }
+    MYSQL_ROW col_row = mysql_fetch_row(col_result_exp->get());
+    if ((col_row != nullptr) && (col_row[0] != nullptr)) {
+      auto column_count = mygram::utils::ParseNumeric<int>(col_row[0]);
+      if (!column_count.has_value()) {
+        return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidSchema, "Invalid column count value",
+                                        database + "." + table + "." + column));
       }
-      // col_result is automatically freed by MySQLResult destructor
+      if (*column_count == 0) {
+        return MakeUnexpected(
+            MakeError(ErrorCode::kMySQLColumnNotFound,
+                      "Column '" + column + "' does not exist in table '" + database + "." + table + "'",
+                      database + "." + table + "." + column));
+      }
     }
 
     // Column exists but is not unique
@@ -1147,7 +1142,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::ValidateUniqueCo
       " AND TABLE_NAME = " + table_literal + " AND COLUMN_NAME = " + column_literal;
   auto nullable_exp = Execute(nullable_query);
   if (!nullable_exp) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLQueryFailed,
+    return MakeUnexpected(MakeError(nullable_exp.error().code(),
                                     "Failed to query column nullability: " + nullable_exp.error().message(),
                                     database + "." + table + "." + column));
   }
