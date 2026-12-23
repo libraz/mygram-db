@@ -136,8 +136,8 @@ paths, and this is a deliberate consequence of the bitmap index shape.
 **Bitmap path.** The index is a map from a serialized value key to a Roaring bitmap
 (`src/storage/filter_index.cpp`). A `double` serializes to the tag byte `\x0C`
 followed by the little-endian byte image of the `double`
-(`src/storage/filter_index_value_key.cpp`). Equality is a hash-map lookup on that key
-(`src/storage/filter_index.cpp`), so it can only ever select values whose 64 bits are
+(`src/storage/filter_index_value_key.cpp`). Equality looks that key up
+(`src/storage/filter_index_range.cpp`), so it can only ever select values whose 64 bits are
 identical to the filter value's 64 bits.
 
 **Per-document path.** `FilterValueEquals` compares the bytes of the two `double`s

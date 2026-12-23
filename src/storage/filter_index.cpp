@@ -414,24 +414,6 @@ bool FilterIndex::CollectEqDocIds(std::string_view column, std::string_view seri
   return true;
 }
 
-bool FilterIndex::OrEqBitmapInto(std::string_view column, std::string_view serialized_value,
-                                 roaring_bitmap_t* destination) const {
-  if (destination == nullptr) {
-    return false;
-  }
-  std::shared_lock lock(mutex_);
-  auto column_iter = column_bitmaps_.find(column);
-  if (column_iter == column_bitmaps_.end()) {
-    return false;
-  }
-  auto value_iter = column_iter->second.values.find(serialized_value);
-  if (value_iter == column_iter->second.values.end()) {
-    return false;
-  }
-  roaring_bitmap_or_inplace(destination, value_iter->second.get());
-  return true;
-}
-
 Expected<void, Error> FilterIndex::OrPresentBitmapInto(std::string_view column, roaring_bitmap_t* destination) const {
   if (destination == nullptr) {
     return InternalFailure("Presence destination bitmap is null");

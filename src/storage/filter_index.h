@@ -111,12 +111,6 @@ class FilterIndex {
   /// @return true when the indexed value exists; false leaves @p doc_ids empty
   bool CollectEqDocIds(std::string_view column, std::string_view serialized_value, std::vector<DocId>& doc_ids) const;
 
-  /// OR the stored bitmap for (column, value) directly into destination.
-  /// Avoids copying a potentially large bitmap when callers probe and union
-  /// several serialized type interpretations of the same query literal.
-  /// @return true when the indexed value exists and was merged
-  bool OrEqBitmapInto(std::string_view column, std::string_view serialized_value, roaring_bitmap_t* destination) const;
-
   /// OR the documents storing any (non-NULL) value in @p column into @p destination.
   /// An unknown column contributes nothing.
   /// @return kInternalError when @p destination is null

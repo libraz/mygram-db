@@ -192,10 +192,8 @@ TEST_F(FilterIndexTest, BitmapIntersection) {
   auto status1 = mygram::utils::MakeEmptyRoaring();
   ASSERT_NE(tech, nullptr);
   ASSERT_NE(status1, nullptr);
-  const auto key_tech = FilterIndex::SerializeFilterValue(FilterValue{std::string("tech")});
-  const auto key_status1 = FilterIndex::SerializeFilterValue(FilterValue{static_cast<int64_t>(1)});
-  ASSERT_TRUE(index_.OrEqBitmapInto("category", key_tech, tech.get()));
-  ASSERT_TRUE(index_.OrEqBitmapInto("status", key_status1, status1.get()));
+  ASSERT_TRUE(index_.OrEqualBitmapInto("category", "tech", tech.get()));
+  ASSERT_TRUE(index_.OrEqualBitmapInto("status", "1", status1.get()));
 
   roaring_bitmap_and_inplace(tech.get(), status1.get());
   EXPECT_EQ(roaring_bitmap_get_cardinality(tech.get()), 1);
@@ -230,28 +228,6 @@ TEST_F(FilterIndexTest, CollectedDocIdsAreASnapshotIndependentOfTheIndex) {
 
   EXPECT_EQ(snapshot, (std::vector<DocId>{1, 2}));
   EXPECT_FALSE(Indexed("category", FilterValue{std::string("tech")}));
-}
-
-TEST_F(FilterIndexTest, OrEqBitmapIntoMergesWithoutReturningAnIntermediateCopy) {
-  FilterMap first_filters;
-  first_filters["category"] = std::string("news");
-  Add(1, first_filters);
-  FilterMap second_filters;
-  second_filters["category"] = std::string("sports");
-  Add(2, second_filters);
-
-  auto destination = mygram::utils::MakeEmptyRoaring();
-  ASSERT_NE(destination, nullptr);
-  const auto news = FilterIndex::SerializeFilterValue(FilterValue{std::string("news")});
-  const auto sports = FilterIndex::SerializeFilterValue(FilterValue{std::string("sports")});
-  EXPECT_TRUE(index_.OrEqBitmapInto("category", news, destination.get()));
-  EXPECT_TRUE(index_.OrEqBitmapInto("category", sports, destination.get()));
-  EXPECT_FALSE(index_.OrEqBitmapInto("category", "missing", destination.get()));
-  EXPECT_FALSE(index_.OrEqBitmapInto("category", news, nullptr));
-
-  EXPECT_EQ(roaring_bitmap_get_cardinality(destination.get()), 2U);
-  EXPECT_TRUE(roaring_bitmap_contains(destination.get(), 1));
-  EXPECT_TRUE(roaring_bitmap_contains(destination.get(), 2));
 }
 
 TEST_F(FilterIndexTest, ResolveColumnNameUsesLiveColumnIndexIncludingNullValues) {
