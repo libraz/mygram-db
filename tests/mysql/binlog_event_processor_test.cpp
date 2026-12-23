@@ -25,6 +25,7 @@
 #include "server/server_types.h"
 #include "storage/document_store.h"
 #include "storage/dump_format_limits.h"
+#include "support/cache_insert.h"
 #include "utils/string_utils.h"
 
 namespace mygramdb::mysql {
@@ -1305,8 +1306,9 @@ TEST_F(BinlogEventProcessorTest, OversizedRetainedAfterimagesFailBeforeChangingE
   cached_query.search_text = "alpha";
   cached_query.limit = 100;
   AttachCanonicalCacheKey(cached_query, *index_);
-  ASSERT_TRUE(cache_manager.Insert(cached_query, {*doc_id}, {"al", "lp", "ph", "ha"}, 15.0, index_->GetNgramSize(),
-                                   index_->GetKanjiNgramSize(), index_->GetCrossBoundaryNgrams()));
+  ASSERT_TRUE(mygramdb::testing::InsertCacheEntry(cache_manager, cached_query, {*doc_id}, {"al", "lp", "ph", "ha"},
+                                                  15.0, index_->GetNgramSize(), index_->GetKanjiNgramSize(),
+                                                  index_->GetCrossBoundaryNgrams()));
   ASSERT_TRUE(cache_manager.Lookup(cached_query).has_value());
   const uint64_t old_insert_applied = stats.GetReplInsertsApplied();
   const uint64_t old_insert_skipped = stats.GetReplInsertsSkipped();
@@ -1426,8 +1428,8 @@ TEST_F(BinlogEventProcessorTest, CacheInvalidationUsesNormalizedBinlogText) {
   query.limit_explicit = false;
   AttachCanonicalCacheKey(query, *index_);
 
-  ASSERT_TRUE(cache_manager.Insert(query, {1}, {"ab", "bc"}, 15.0, index_->GetNgramSize(), index_->GetKanjiNgramSize(),
-                                   index_->GetCrossBoundaryNgrams()));
+  ASSERT_TRUE(mygramdb::testing::InsertCacheEntry(cache_manager, query, {1}, {"ab", "bc"}, 15.0, index_->GetNgramSize(),
+                                                  index_->GetKanjiNgramSize(), index_->GetCrossBoundaryNgrams()));
   ASSERT_TRUE(cache_manager.Lookup(query).has_value());
 
   BinlogEvent insert_event = BinlogEvent::CreateInsert(table_config_.name, "pk_fullwidth", "ＡＢＣ");
@@ -1464,8 +1466,9 @@ TEST_F(BinlogEventProcessorTest, SignedZeroFilterChangeInvalidatesCachedResults)
   query.filters.push_back({"score", query::FilterOp::EQ, "0"});
   query.limit = 100;
   AttachCanonicalCacheKey(query, *index_);
-  ASSERT_TRUE(cache_manager.Insert(query, {1}, {"al", "lp", "ph", "ha"}, 15.0, index_->GetNgramSize(),
-                                   index_->GetKanjiNgramSize(), index_->GetCrossBoundaryNgrams()));
+  ASSERT_TRUE(mygramdb::testing::InsertCacheEntry(cache_manager, query, {1}, {"al", "lp", "ph", "ha"}, 15.0,
+                                                  index_->GetNgramSize(), index_->GetKanjiNgramSize(),
+                                                  index_->GetCrossBoundaryNgrams()));
   ASSERT_TRUE(cache_manager.Lookup(query).has_value());
 
   BinlogEvent update_event = BinlogEvent::CreateUpdate(table_config_.name, "pk1", "alpha", "alpha");
@@ -1501,8 +1504,9 @@ TEST_F(BinlogEventProcessorTest, AlterTableClearsTableCacheWithoutClearingData) 
   query.search_text = "alpha";
   query.limit = 100;
   AttachCanonicalCacheKey(query, *index_);
-  ASSERT_TRUE(cache_manager.Insert(query, {1}, {"al", "lp", "ph", "ha"}, 15.0, index_->GetNgramSize(),
-                                   index_->GetKanjiNgramSize(), index_->GetCrossBoundaryNgrams()));
+  ASSERT_TRUE(mygramdb::testing::InsertCacheEntry(cache_manager, query, {1}, {"al", "lp", "ph", "ha"}, 15.0,
+                                                  index_->GetNgramSize(), index_->GetKanjiNgramSize(),
+                                                  index_->GetCrossBoundaryNgrams()));
   ASSERT_TRUE(cache_manager.Lookup(query).has_value());
 
   BinlogEvent alter_event = BinlogEvent::CreateDDL(table_config_, "ALTER TABLE test_table ADD COLUMN status INT");
@@ -1549,8 +1553,9 @@ TEST_F(BinlogEventProcessorTest, EmptyTextRowChangesSkipPurgeScanAndTableCacheCl
   query.search_text = "alpha";
   query.limit = 100;
   AttachCanonicalCacheKey(query, *index_);
-  ASSERT_TRUE(cache_manager.Insert(query, {*text_doc_id}, {"al", "lp", "ph", "ha"}, 15.0, index_->GetNgramSize(),
-                                   index_->GetKanjiNgramSize(), index_->GetCrossBoundaryNgrams()));
+  ASSERT_TRUE(mygramdb::testing::InsertCacheEntry(cache_manager, query, {*text_doc_id}, {"al", "lp", "ph", "ha"}, 15.0,
+                                                  index_->GetNgramSize(), index_->GetKanjiNgramSize(),
+                                                  index_->GetCrossBoundaryNgrams()));
   ASSERT_TRUE(cache_manager.Lookup(query).has_value());
 
 #ifdef MYGRAMDB_INDEX_TEST_HOOKS
