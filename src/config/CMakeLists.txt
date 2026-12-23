@@ -28,6 +28,7 @@ add_library(mygramdb_config STATIC
   config_loader.cpp
   config_validator.cpp
   config_help.cpp
+  display_string.cpp
   ${CMAKE_CURRENT_BINARY_DIR}/config_schema_embedded.h  # Add as source to track changes
 )
 

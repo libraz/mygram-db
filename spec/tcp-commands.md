@@ -941,6 +941,15 @@ initial position.` (`src/server/handlers/dump_handler.cpp`).
 | `CONFIG SHOW [path]` | Optional path from `tokens[2]`; extras ignored (`src/query/query_parser.cpp`). Unknown path → `ERROR 1004 CONFIG SHOW failed: Path not found: <path>` (`src/server/handlers/admin_handler.cpp`, `src/config/config_help.cpp`). Server configuration unavailable → `ERROR 6026 Server configuration is not available` | `+OK\r\n<config body ending in \r\n>` (`src/server/handlers/admin_handler.cpp`) |
 | `CONFIG VERIFY <filepath>` | Mandatory; missing → `ERROR 3000 CONFIG VERIFY requires a filepath` (`src/query/query_parser.cpp`) | `+OK\r\nConfiguration is valid\r\n  Tables: <n> (<names>)\r\n  MySQL: <host>:<port>\r\n` (`src/server/handlers/admin_handler.cpp`) |
 
+`CONFIG SHOW` lists every configuration key, whether or not the file sets it
+(`src/config/config_help.cpp`). An unset string is `""` and an empty list is `[]`; a path that
+leads into an empty list also answers `[]`. This includes the `value` of a required filter whose
+operator takes none. `server.host`, `server.port` and `index.ngram_size` are accepted in a file but
+shown only as `api.tcp.bind`, `api.tcp.port` and `tables[].ngram_size`; asking for them by their own
+name is an unknown path. A secret is shown as `***` when it is set and as `""` when it is empty.
+Quotes, backslashes and control characters inside a string are escaped as in JSON, so a value never
+ends its line.
+
 `CONFIG VERIFY` path restrictions (`src/server/handlers/admin_handler.cpp`):
 
 | Condition | Response |
@@ -1238,6 +1247,9 @@ prefix** (`src/server/handlers/variable_handler.cpp`):
 
 Name and value columns have minimum widths of 20 and 15 characters respectively
 (`src/server/handlers/variable_handler.cpp`).
+
+Every configuration key has a row, with an empty value when it is unset or an empty list. A secret
+is shown as `***` when it is set and as an empty value otherwise (`src/config/config_help.cpp`).
 
 ---
 

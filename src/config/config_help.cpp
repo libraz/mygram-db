@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "config/config_schema_embedded.h"
+#include "config/display_string.h"
 #include "utils/constants.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -27,7 +28,8 @@ namespace {
  */
 std::string JsonValueToString(const nlohmann::json& value) {
   if (value.is_string()) {
-    return "\"" + value.get<std::string>() + "\"";
+    // Escaped so a quote or line break in a value cannot end the string or the response line.
+    return "\"" + EscapeDisplayString(value.get<std::string>()) + "\"";
   }
   if (value.is_boolean()) {
     return value.get<bool>() ? "true" : "false";
@@ -86,52 +88,40 @@ nlohmann::json ConfigToJson(const Config& config) {
     };
 
     // Text source
-    if (!table.text_source.column.empty()) {
-      table_json["text_source"]["column"] = table.text_source.column;
-    }
-    if (!table.text_source.concat.empty()) {
-      table_json["text_source"]["concat"] = table.text_source.concat;
-      table_json["text_source"]["delimiter"] = table.text_source.delimiter;
-    }
+    table_json["text_source"] = {
+        {"column", table.text_source.column},
+        {"concat", table.text_source.concat},
+        {"delimiter", table.text_source.delimiter},
+    };
 
     // Required filters
-    if (!table.required_filters.empty()) {
-      table_json["required_filters"] = nlohmann::json::array();
-      for (const auto& filter : table.required_filters) {
-        nlohmann::json required_filter_json = {
-            {"name", filter.name},
-            {"type", filter.type},
-            {"op", filter.op},
-            {"bitmap_index", filter.bitmap_index},
-        };
-        if (filter.op != "IS NULL" && filter.op != "IS NOT NULL") {
-          required_filter_json["value"] = filter.value;
-        }
-        table_json["required_filters"].push_back(std::move(required_filter_json));
-      }
+    table_json["required_filters"] = nlohmann::json::array();
+    for (const auto& filter : table.required_filters) {
+      table_json["required_filters"].push_back({
+          {"name", filter.name},
+          {"type", filter.type},
+          {"op", filter.op},
+          {"value", filter.value},
+          {"bitmap_index", filter.bitmap_index},
+      });
     }
 
     // Filters
-    if (!table.filters.empty()) {
-      table_json["filters"] = nlohmann::json::array();
-      for (const auto& filter : table.filters) {
-        nlohmann::json filter_json = {
-            {"name", filter.name},
-            {"type", filter.type},
-            {"dict_compress", filter.dict_compress},
-            {"bitmap_index", filter.bitmap_index},
-        };
-        if (!filter.bucket.empty()) {
-          filter_json["bucket"] = filter.bucket;
-        }
-        table_json["filters"].push_back(filter_json);
-      }
+    table_json["filters"] = nlohmann::json::array();
+    for (const auto& filter : table.filters) {
+      table_json["filters"].push_back({
+          {"name", filter.name},
+          {"type", filter.type},
+          {"dict_compress", filter.dict_compress},
+          {"bitmap_index", filter.bitmap_index},
+          {"bucket", filter.bucket},
+      });
     }
 
-    table_json["synonyms"] = {{"enable", table.synonyms.enable}};
-    if (!table.synonyms.file.empty()) {
-      table_json["synonyms"]["file"] = table.synonyms.file;
-    }
+    table_json["synonyms"] = {
+        {"enable", table.synonyms.enable},
+        {"file", table.synonyms.file},
+    };
 
     // Posting configuration
     table_json["posting"] = {
@@ -247,9 +237,7 @@ nlohmann::json ConfigToJson(const Config& config) {
   };
 
   // Network configuration
-  if (!config.network.allow_cidrs.empty()) {
-    json["network"]["allow_cidrs"] = config.network.allow_cidrs;
-  }
+  json["network"] = {{"allow_cidrs", config.network.allow_cidrs}};
 
   // Logging configuration
   json["logging"] = {
@@ -306,7 +294,7 @@ std::vector<std::string> SplitPathComponents(const std::string& path) {
  *
  * @param json JSON object
  * @param path Dot-separated path (e.g., "mysql.port")
- * @return JSON value at path, or nullopt if not found
+ * @return JSON value at path, the empty list a path leads through, or nullopt if not found
  */
 std::optional<nlohmann::json> NavigateJsonPath(const nlohmann::json& json, const std::string& path) {
   if (path.empty()) {
@@ -319,7 +307,9 @@ std::optional<nlohmann::json> NavigateJsonPath(const nlohmann::json& json, const
   for (const auto& part : parts) {
     if (current.is_object() && current.contains(part)) {
       current = current[part];
-    } else if (current.is_array() && !current.empty()) {
+    } else if (current.is_array() && current.empty()) {
+      return current;
+    } else if (current.is_array()) {
       // For array paths without index, return first element
       current = current[0];
       if (current.is_object() && current.contains(part)) {
@@ -384,6 +374,11 @@ void FlattenConfigVariables(const nlohmann::json& value, const std::string& path
   }
 }
 
+/// Replace a sensitive value by its masked form; an unset one stays empty.
+void MaskSensitiveJson(nlohmann::json& value, const std::string& path) {
+  value = MaskSensitiveValue(path, value.is_string() ? value.get<std::string>() : value.dump());
+}
+
 /**
  * @brief Mask sensitive fields recursively in JSON
  *
@@ -403,7 +398,7 @@ void MaskSensitiveFieldsRecursive(nlohmann::json& json, const std::string& path)
         child_path.append(key);
       }
       if (IsSensitiveField(child_path)) {
-        json[key] = "***";
+        MaskSensitiveJson(json[key], child_path);
       } else if (child.is_object() || child.is_array()) {
         MaskSensitiveFieldsRecursive(json[key], child_path);
       }
@@ -427,17 +422,20 @@ void MaskSensitiveFieldsRecursive(nlohmann::json& json, const std::string& path)
 std::string JsonToYaml(const nlohmann::json& json, int indent = 0) {
   std::ostringstream oss;
   std::string indent_str(indent * 2, ' ');
+  const auto is_block = [](const nlohmann::json& value) {
+    return (value.is_object() || value.is_array()) && !value.empty();
+  };
 
   if (json.is_object()) {
     for (const auto& [key, child] : json.items()) {
       oss << indent_str << key << ":";
-      if (child.is_object() || child.is_array()) {
+      if (is_block(child)) {
         oss << "\r\n" << JsonToYaml(child, indent + 1);
       } else {
         oss << " " << JsonValueToString(child) << "\r\n";
       }
     }
-  } else if (json.is_array()) {
+  } else if (is_block(json)) {
     for (const auto& item : json) {
       oss << indent_str << "-";
       if (item.is_object()) {
@@ -446,7 +444,7 @@ std::string JsonToYaml(const nlohmann::json& json, int indent = 0) {
         for (const auto& [key, value] : item.items()) {
           if (first) {
             oss << " " << key << ":";
-            if (value.is_object() || value.is_array()) {
+            if (is_block(value)) {
               oss << "\r\n" << JsonToYaml(value, indent + 2);
             } else {
               oss << " " << JsonValueToString(value) << "\r\n";
@@ -454,7 +452,7 @@ std::string JsonToYaml(const nlohmann::json& json, int indent = 0) {
             first = false;
           } else {
             oss << std::string((indent + 1) * 2, ' ') << key << ":";
-            if (value.is_object() || value.is_array()) {
+            if (is_block(value)) {
               oss << "\r\n" << JsonToYaml(value, indent + 2);
             } else {
               oss << " " << JsonValueToString(value) << "\r\n";
@@ -776,6 +774,13 @@ mygram::utils::Expected<std::string, mygram::utils::Error> FormatConfigForDispla
   // Navigate to specified path if provided
   if (!path.empty()) {
     auto node = NavigateJsonPath(config_json, path);
+    // Below an empty list only the schema can tell a valid key from a misspelled one.
+    if (node.has_value() && node->is_array() && node->empty()) {
+      auto explorer = ConfigSchemaExplorer::Create();
+      if (!explorer || !explorer->GetHelp(path).has_value()) {
+        node.reset();
+      }
+    }
     if (!node.has_value()) {
       return mygram::utils::MakeUnexpected(
           mygram::utils::MakeError(mygram::utils::ErrorCode::kConfigInvalidValue, "Path not found: " + path));
@@ -787,7 +792,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> FormatConfigForDispla
   // inspect. Mask it directly before formatting so `CONFIG SHOW
   // mysql.password` cannot reveal the raw value.
   if (!path.empty() && IsSensitiveField(path)) {
-    config_json = "***";
+    MaskSensitiveJson(config_json, path);
   } else {
     MaskSensitiveFieldsRecursive(config_json, path);
   }

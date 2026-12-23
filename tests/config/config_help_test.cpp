@@ -7,8 +7,12 @@
 
 #include <gtest/gtest.h>
 
+#include <map>
+#include <nlohmann/json.hpp>
 #include <optional>
+#include <string>
 #include <string_view>
+#include <vector>
 
 #include "config_schema_embedded.h"
 #include "utils/error.h"
@@ -426,7 +430,8 @@ TEST(ConfigHelpTest, ConfigDisplayPreservesSynonymAndNullFilterContracts) {
   EXPECT_NE(result->find("synonyms"), std::string::npos);
   EXPECT_NE(result->find("/etc/mygramdb/synonyms.tsv"), std::string::npos);
   EXPECT_NE(result->find("IS NULL"), std::string::npos);
-  EXPECT_EQ(result->find("value:"), std::string::npos);
+  EXPECT_NE(result->find("value: \"\""), std::string::npos)
+      << "a filter without a value lists the key like every other unset key: " << *result;
 }
 
 // Test SplitPath (via public interface behavior)
@@ -510,11 +515,80 @@ TEST(ConfigHelpTest, ConfigToJsonEmptyPasswordStaysEmpty) {
   ASSERT_TRUE(result.has_value()) << result.error().message();
   const auto& output = *result;
 
-  // With empty password, the output should show the password field
-  // but NOT show "***" (which is only for non-empty passwords)
-  EXPECT_NE(output.find("password"), std::string::npos);
-  // The output should contain an empty value for password, not "***"
-  // Since the password is empty, MaskSensitiveFieldsRecursive should leave it as ""
+  EXPECT_NE(output.find("password: \"\""), std::string::npos) << output;
+  EXPECT_EQ(output.find("***"), std::string::npos) << output;
+}
+
+TEST(ConfigHelpTest, EverySecretShowsEmptyWhenUnsetAndMaskedWhenSet) {
+  Config unset;
+  Config set;
+  set.mysql.password = "secret-value";
+  set.mysql.ssl_key = "secret-value";
+  set.api.admin_token = "secret-value";
+  for (const char* path : {"mysql.password", "mysql.ssl_key", "api.admin_token"}) {
+    SCOPED_TRACE(path);
+    auto shown_unset = FormatConfigForDisplay(unset, path);
+    ASSERT_TRUE(shown_unset);
+    EXPECT_EQ(*shown_unset, "\"\"\r\n");
+    auto shown_set = FormatConfigForDisplay(set, path);
+    ASSERT_TRUE(shown_set);
+    EXPECT_EQ(*shown_set, "\"***\"\r\n");
+  }
+  auto whole = FormatConfigForDisplay(set, "");
+  ASSERT_TRUE(whole);
+  EXPECT_EQ(whole->find("secret-value"), std::string::npos);
+}
+
+TEST(ConfigHelpTest, EverySchemaKeyIsShownWhetherOrNotItHasAValue) {
+  std::vector<std::string> paths;
+  CollectSchemaLeaves(nlohmann::json::parse(kConfigSchemaJson), "", paths);
+  for (auto& path : paths) {
+    for (size_t pos = path.find("[]"); pos != std::string::npos; pos = path.find("[]")) {
+      path.erase(pos, 2);
+    }
+  }
+  ASSERT_GT(paths.size(), 100U);
+
+  // Legacy spellings whose values are shown under the key that carries them.
+  const std::map<std::string, std::string> legacy = {
+      {"server.host", "api.tcp.bind"}, {"server.port", "api.tcp.port"}, {"index.ngram_size", "tables.ngram_size"}};
+
+  Config bare;
+  bare.tables.emplace_back();
+  Config filled = bare;
+  filled.tables[0].filters.emplace_back();
+  filled.tables[0].required_filters.emplace_back();
+  Config null_filter = filled;
+  null_filter.tables[0].required_filters[0].op = "IS NULL";
+  for (const Config* config : {&bare, &filled, &null_filter}) {
+    for (const auto& path : paths) {
+      const auto replacement = legacy.find(path);
+      const bool is_legacy = replacement != legacy.end();
+      EXPECT_EQ(FormatConfigForDisplay(*config, path).has_value(), !is_legacy) << path;
+      if (is_legacy) {
+        EXPECT_TRUE(FormatConfigForDisplay(*config, replacement->second)) << replacement->second;
+      }
+    }
+  }
+
+  auto below_empty_list = FormatConfigForDisplay(bare, "tables.filters.name");
+  ASSERT_TRUE(below_empty_list);
+  EXPECT_EQ(*below_empty_list, "[]\r\n");
+  EXPECT_FALSE(FormatConfigForDisplay(bare, "tables.filters.no_such_key"));
+}
+
+TEST(ConfigHelpTest, DisplayedStringsAreEscaped) {
+  Config config;
+  TableConfig table;
+  table.name = "posts";
+  table.text_source.concat = {"title", "body"};
+  table.text_source.delimiter = "\r\n\"\\\xFF";
+  config.tables.push_back(table);
+
+  auto shown = FormatConfigForDisplay(config, "tables.text_source.delimiter");
+
+  ASSERT_TRUE(shown) << shown.error().to_string();
+  EXPECT_EQ(*shown, "\"\\r\\n\\\"\\\\\xEF\xBF\xBD\"\r\n");
 }
 
 /**

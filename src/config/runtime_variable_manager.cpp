@@ -58,7 +58,6 @@ Expected<std::unique_ptr<RuntimeVariableManager>, Error> RuntimeVariableManager:
   };
   manager->cached_config_variables_ = ConfigToVariableMap(initial_config);
   manager->cached_config_variables_["cache.max_memory_bytes"] = std::to_string(initial_config.cache.max_memory_bytes);
-  manager->cached_config_variables_.try_emplace("network.allow_cidrs", "");
   manager->InitializeRuntimeValues();
   return manager;
 }
