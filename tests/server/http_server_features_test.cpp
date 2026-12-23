@@ -1171,7 +1171,7 @@ TEST(HttpServerIntegrationTest, InfoAndMetricsReflectTcpStats) {
   }
 
   http_server.Stop();
-  tcp_server.Stop();
+  EXPECT_TRUE(tcp_server.Stop());
 }
 
 // ============================================================================

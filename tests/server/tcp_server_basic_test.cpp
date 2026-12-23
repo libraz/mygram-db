@@ -60,7 +60,7 @@ class TcpServerTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
   }
 
@@ -199,7 +199,7 @@ TEST_F(TcpServerTest, StartStop) {
   EXPECT_TRUE(server_->IsRunning());
   EXPECT_GT(server_->GetPort(), 0);
 
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
   EXPECT_FALSE(server_->IsRunning());
 }
 

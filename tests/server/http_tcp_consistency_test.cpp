@@ -265,7 +265,7 @@ bool StartSurfacePair(const std::unordered_map<std::string, TableContext*>& tabl
 
 void StopSurfacePair(TcpServer* tcp_server, HttpServer* http_server) {
   if (tcp_server != nullptr && tcp_server->IsRunning()) {
-    tcp_server->Stop();
+    EXPECT_TRUE(tcp_server->Stop());
   }
   if (http_server != nullptr && http_server->IsRunning()) {
     http_server->Stop();
@@ -441,7 +441,7 @@ class HttpTcpConsistencyTest : public ::testing::Test {
 
   void TearDown() override {
     if (tcp_server_ && tcp_server_->IsRunning()) {
-      tcp_server_->Stop();
+      EXPECT_TRUE(tcp_server_->Stop());
     }
     if (http_server_ && http_server_->IsRunning()) {
       http_server_->Stop();
@@ -775,7 +775,7 @@ class UninitializedTableParity : public ::testing::Test {
 
   void TearDown() override {
     if (tcp_server_ && tcp_server_->IsRunning()) {
-      tcp_server_->Stop();
+      EXPECT_TRUE(tcp_server_->Stop());
     }
     if (http_server_ && http_server_->IsRunning()) {
       http_server_->Stop();

@@ -133,7 +133,7 @@ class TcpServerLifecycleTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
     server_.reset();
     if (std::filesystem::exists(test_dump_dir_)) {
@@ -172,7 +172,7 @@ class TcpServerLifecycleTest : public ::testing::Test {
 TEST_F(TcpServerLifecycleTest, CleanStartStop) {
   BuildAndStart();
   EXPECT_TRUE(server_->IsRunning());
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
   EXPECT_FALSE(server_->IsRunning());
 }
 
@@ -327,9 +327,9 @@ TEST_F(TcpServerLifecycleTest, MysqlEndpointRuntimeChangesAreRejectedAndSyncUses
  */
 TEST_F(TcpServerLifecycleTest, IdempotentStop) {
   BuildAndStart();
-  server_->Stop();
-  server_->Stop();
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
+  EXPECT_TRUE(server_->Stop());
+  EXPECT_TRUE(server_->Stop());
   EXPECT_FALSE(server_->IsRunning());
 }
 
@@ -422,7 +422,7 @@ TEST_F(TcpServerLifecycleTest, StopJoinsActiveDumpWorker) {
   // ordering path. If the ordering ever changes in a way that introduces
   // a hang or a crash with no in-flight work, this test will fail.
   EXPECT_TRUE(server_->IsRunning());
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
   EXPECT_FALSE(server_->IsRunning());
 
   // The mock reader should have received NO Stop() / Start() calls during

@@ -1479,7 +1479,7 @@ TEST_F(HttpServerTest, SearchUsesCacheManager) {
   EXPECT_GT(stats_after_clear.cache_misses, stats_after_hit.cache_misses);
 
   http_server.Stop();
-  tcp_server.Stop();
+  EXPECT_TRUE(tcp_server.Stop());
 }
 
 /**
@@ -1651,7 +1651,7 @@ TEST(HttpServerIntegrationTest, SearchRespectsDefaultLimit) {
   }
 
   http_server.Stop();
-  tcp_server.Stop();
+  EXPECT_TRUE(tcp_server.Stop());
 }
 
 /**

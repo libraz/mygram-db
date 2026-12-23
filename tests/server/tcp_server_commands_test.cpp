@@ -60,7 +60,7 @@ class TcpServerTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
   }
 
@@ -316,7 +316,7 @@ TEST_F(TcpServerTest, InfoCommandWithTables) {
   EXPECT_TRUE(response.find("comments") != std::string::npos);
 
   close(sock);
-  server_with_config->Stop();
+  EXPECT_TRUE(server_with_config->Stop());
 }
 
 /**
@@ -379,7 +379,7 @@ TEST_F(TcpServerTest, InfoCommandWithSingleTable) {
   EXPECT_TRUE(response.find("test") != std::string::npos);
 
   close(sock);
-  server_with_config->Stop();
+  EXPECT_TRUE(server_with_config->Stop());
 }
 
 /**
