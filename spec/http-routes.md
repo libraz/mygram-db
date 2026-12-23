@@ -108,9 +108,9 @@ Every citation in this table is `src/server/http_server.cpp`. The defaults are t
 
 ### Query construction
 
-- `mode: "literal"` (default): the request is turned into the text command `SEARCH "<resolved_table>" "<escaped q>"` and run through `QueryParser::Parse`. Both the table key and `q` are produced by `QueryParser::QuoteSearchLiteral`, the escaper the parser itself uses to re-emit a quoted token (`src/query/query_parser_commands.cpp`), so no character in either splits into extra tokens (`src/server/http_server.cpp`). A parser error is returned as 400 with the parser's own error code.
-- `mode: "boolean"`: the command is `SEARCH "<resolved_table>" <q>` with `q` unquoted, run through `QueryParser::Parse` like the TCP command. A `q` that carries a clause a body field already owns (`FILTER`, `SORT`, `LIMIT`, `OFFSET`, `HIGHLIGHT`, `FUZZY`) is rejected with 400 `kQuerySyntaxError` (`src/server/http_server.cpp`).
-- `q` absent: the command is `SEARCH "<resolved_table>"` with no search text, whatever `mode` says (`mode` is still validated). The rows covered, the cache bypass and the clauses refused without search text are those of the TCP command (`spec/tcp-commands.md` §8.1, *Queries without search text*).
+- `mode: "literal"` (default): the request is turned into the text command `SEARCH "<identity>" "<escaped q>"` and run through `QueryParser::Parse`. Both the identity and `q` are quoted by `QueryParser::QuoteSearchLiteral`, the escaper the parser itself uses to re-emit a quoted token (`src/query/query_parser_commands.cpp`), so no character in either splits into extra tokens (`src/server/http_server.cpp`). A parser error is returned as 400 with the parser's own error code; an identity holding a comma is one, as on TCP. The identity is replaced by the resolved `<database>.<table>` key before the query runs.
+- `mode: "boolean"`: the command is `SEARCH "<identity>" <q>` with `q` unquoted, run through `QueryParser::Parse` like the TCP command. A `q` that carries a clause a body field already owns (`FILTER`, `SORT`, `LIMIT`, `OFFSET`, `HIGHLIGHT`, `FUZZY`) is rejected with 400 `kQuerySyntaxError` (`src/server/http_server.cpp`).
+- `q` absent: the command is `SEARCH "<identity>"` with no search text, whatever `mode` says (`mode` is still validated). The rows covered, the cache bypass and the clauses refused without search text are those of the TCP command (`spec/tcp-commands.md` §8.1, *Queries without search text*).
 
 After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, highlight and fuzzy, refuses `highlight`, `fuzzy` and `sort.column: "_score"` on a query without search text (`QueryParser::ValidateTextlessClauses`, shared with TCP, in that order), then validates the assembled query against `api.max_query_length` via `QueryParser::ValidateQueryLength` (`src/server/http_server.cpp`, `src/query/query_parser.cpp`). This is the only length check on the route, and it counts code points, not bytes (`src/query/query_parser.cpp`).
 
@@ -168,11 +168,11 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | 415 | `Content-Encoding` other than `identity` | `kNetworkInvalidRequest` (6007) | `HasEncodedBody`, `src/server/http_server.cpp` |
 | 500 | Resolved table has a null index or document store | `kInternalError` (5) | `HttpServer::ResolveHttpTableContext`, `src/server/http_server.cpp` |
 | 500 | Unhandled exception in the handler | `kInternalError` (5) | `HttpServer::HandleSearch`'s `catch`, `src/server/http_server.cpp` |
-| 503 | Server loading a dump | `kServerLoading` (6028) | `HttpServer::PrepareHttpJsonRequest`, `src/server/http_server.cpp` |
+| 503 | Server loading a dump | `kServerLoading` (6028) | `HttpServer::AcquireHttpTable`, `src/server/http_server.cpp` |
 | 503 | Table is synchronizing | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
 | 503 | Configured table has no initial data yet | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
 
-These checks run in the same order as on TCP: dump load (503, 6028), table resolution (404, 4007, for an unknown name or a bare name under a multi-database configuration), synchronization (503, 6029), then initial data (503, 6029). A request that fails resolution therefore never reaches either 6029 check. Both 6029 messages name the table by its catalog-resolved `<database>.<table>` key, whether the request used the qualified or the bare name. The initial-data check returns `{"error":"Table '<database>.<table>' has no initial data yet, please try again later","error_code":6029}`. It applies in both automatic and manual loading modes. With replication enabled, an active `SYNC` gates reads of every configured table. With replication disabled, it gates only the table being synchronized. The same checks apply to `/count`, `/facet`, and the document route.
+The request is parsed first: a fault in the `Content-Type`, the body or its fields is reported before the table is looked at, and only a request that parsed is counted as a command. The table checks then run in the same order as on TCP: dump load (503, 6028), table resolution (404, 4007, for an unknown name or a bare name under a multi-database configuration), synchronization (503, 6029), then initial data (503, 6029). A request that fails resolution therefore never reaches either 6029 check. Both 6029 messages name the table by its catalog-resolved `<database>.<table>` key, whether the request used the qualified or the bare name. The initial-data check returns `{"error":"Table '<database>.<table>' has no initial data yet, please try again later","error_code":6029}`. It applies in both automatic and manual loading modes. With replication enabled, an active `SYNC` gates reads of every configured table. With replication disabled, it gates only the table being synchronized. The same checks apply to `/count`, `/facet`, and the document route.
 
 Error bodies always have exactly two fields (`src/server/http_server.cpp`):
 
@@ -202,7 +202,7 @@ Error responses are the same set as `/search` minus the pagination, sort, highli
 
 ## POST /tables/{identity}/facet
 
-Facet value counts. Preamble identical to `/search` (`src/server/http_server.cpp` calls `PrepareHttpJsonRequest`).
+Facet value counts. Body parsing and table resolution are those of `/search` (`HttpServer::ParseHttpJsonRequest` and `HttpServer::BindHttpQuery`, `src/server/http_server.cpp`).
 
 ### Request body fields
 
@@ -219,7 +219,7 @@ Every citation in this table is `src/server/http_server.cpp`.
 
 `sort`, `highlight` and `fuzzy` are rejected with `kQuerySyntaxError` / 400 (`src/server/http_server.cpp`).
 
-The facet query is built exactly as for `/search`: the command `FACET "<resolved_table>" <column> [<q>]` is run through `QueryParser::Parse`, with `q` quoted in literal mode and passed unquoted in boolean mode, where the same clause-keyword rejection applies (`src/server/http_server.cpp`).
+The facet query is built exactly as for `/search`: the command `FACET "<identity>" <column> [<q>]` is run through `QueryParser::Parse`, with `q` quoted in literal mode and passed unquoted in boolean mode, where the same clause-keyword rejection applies (`src/server/http_server.cpp`).
 
 `limit`/`offset` are applied to the *value list*, after `total_count` has been recorded (`src/server/search_pipeline.cpp`).
 
@@ -824,7 +824,7 @@ Both surfaces order a result page through `search_pipeline::SortAndPaginateResul
 |---|---|---|---|
 | 39 | `total_requests` | Incremented once per dispatched request, including rate-limited and malformed input (`src/server/request_dispatcher.cpp`) | Incremented per handler, in the pre-routing denial branches, and in the route wrapper's credential rejection, on every route the descriptor table marks `counts_requests`; `/health`, `/health/live`, `/health/ready` and `/health/detail` never increment it, on any outcome |
 | 41 | Rate-limit token consumption | One token per parsed request (`src/server/request_dispatcher.cpp`) | One token per HTTP request on every route the descriptor table marks `rate_limited`, which includes `/metrics`, `/health/detail` and CORS preflights but excludes `/health`, `/health/live` and `/health/ready` |
-| 42 | Command counters | Incremented after a successful parse, before dispatch, for every command type (`src/server/request_dispatcher.cpp`) | Incremented per handler; `/metrics` and the health routes record no command at all |
+| 42 | Command counters | Incremented once the request has parsed, before the table is resolved (`src/server/request_dispatcher.cpp`) | Same rule; `/metrics` and the health routes have no command and record none |
 | 43 | Network ACL enforcement point | Applied when a connection is accepted | Applied per request, before routing |
 | 44 | Denial counters | `requests_denied_total{surface="tcp"}`, with additional `connection_limit` and `pool_full` reasons | `requests_denied_total{surface="http"}`, only `acl` and `rate_limit` reasons are ever produced (`src/server/response_formatter.cpp`) |
 

@@ -1216,19 +1216,28 @@ bool HttpServer::RejectIfTableUnavailable(const std::string& table_key, httplib:
   return false;
 }
 
-std::optional<HttpServer::PreparedHttpRequest> HttpServer::PrepareHttpJsonRequest(const httplib::Request& req,
-                                                                                  httplib::Response& res) {
+std::optional<json> HttpServer::ParseHttpJsonRequest(const httplib::Request& req, httplib::Response& res) {
   if (!HasJsonContentType(req)) {
     SendError(res, kHttpUnsupportedMediaType,
               MakeError(ErrorCode::kNetworkInvalidRequest, "Content-Type must be application/json"));
     return std::nullopt;
   }
+  auto body = ParseHttpJsonBody(req.body);
+  if (!body) {
+    SendError(res, body.error());
+    return std::nullopt;
+  }
+  return std::move(*body);
+}
+
+std::optional<HttpServer::LockedHttpTable> HttpServer::AcquireHttpTable(const std::string& table_name,
+                                                                        httplib::Response& res) {
   if (loading_ != nullptr && loading_->load()) {
     SendError(res, MakeError(ErrorCode::kServerLoading, "Server is loading, please try again later"));
     return std::nullopt;
   }
 
-  auto lookup = ResolveHttpTableContext(ExtractRouteTableKey(req));
+  auto lookup = ResolveHttpTableContext(table_name);
   if (lookup.table_ctx == nullptr) {
     SendError(res, lookup.error.value());
     return std::nullopt;
@@ -1237,20 +1246,27 @@ std::optional<HttpServer::PreparedHttpRequest> HttpServer::PrepareHttpJsonReques
     return std::nullopt;
   }
 
-  auto body = ParseHttpJsonBody(req.body);
-  if (!body) {
-    SendError(res, body.error());
+  LockedHttpTable table;
+  table.generation_lock = std::shared_lock<std::shared_mutex>(*lookup.table_ctx->generation_mutex);
+  table.table_ctx = lookup.table_ctx;
+  table.table_key = std::move(lookup.table_key);
+  return table;
+}
+
+std::optional<HttpServer::PreparedHttpQuery> HttpServer::BindHttpQuery(query::Query parsed_query,
+                                                                       httplib::Response& res) {
+  RecordCommand(parsed_query.type);
+  auto table = AcquireHttpTable(parsed_query.table, res);
+  if (!table) {
     return std::nullopt;
   }
-  // The body is parsed before the lock so a large payload never holds off the
-  // writer that replication apply needs.
-  std::shared_lock<std::shared_mutex> generation_lock(*lookup.table_ctx->generation_mutex);
+  // Cache keys are built from the canonical table name.
+  parsed_query.table = std::move(table->table_key);
 
-  PreparedHttpRequest prepared;
-  prepared.generation_lock = std::move(generation_lock);
-  prepared.table_ctx = lookup.table_ctx;
-  prepared.table_key = std::move(lookup.table_key);
-  prepared.body = std::move(*body);
+  PreparedHttpQuery prepared;
+  prepared.generation_lock = std::move(table->generation_lock);
+  prepared.table_ctx = table->table_ctx;
+  prepared.query = std::move(parsed_query);
   return prepared;
 }
 
@@ -1368,11 +1384,11 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpSearchQuery(
                                                                                 httplib::Response& res,
                                                                                 const std::string& command,
                                                                                 bool apply_pagination) {
-  auto request = PrepareHttpJsonRequest(req, res);
-  if (!request) {
+  const auto parsed_body = ParseHttpJsonRequest(req, res);
+  if (!parsed_body) {
     return std::nullopt;
   }
-  auto& body = request->body;
+  const json& body = *parsed_body;
 
   // An absent q selects every row; a present one must be a string.
   if (body.contains("q") && !body["q"].is_string()) {
@@ -1408,8 +1424,8 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpSearchQuery(
     return std::nullopt;
   }
 
-  auto base_query =
-      ParseHttpQuery(command, request->table_key, /*facet_column=*/"", query_text, *boolean_mode, max_query_length);
+  auto base_query = ParseHttpQuery(command, ExtractRouteTableKey(req), /*facet_column=*/"", query_text, *boolean_mode,
+                                   max_query_length);
   if (!base_query) {
     SendError(res, base_query.error());
     return std::nullopt;
@@ -1420,21 +1436,16 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpSearchQuery(
     return std::nullopt;
   }
 
-  PreparedHttpQuery prepared;
-  prepared.generation_lock = std::move(request->generation_lock);
-  prepared.table_ctx = request->table_ctx;
-  prepared.body = std::move(body);
-  prepared.query = std::move(parsed_query);
-  return prepared;
+  return BindHttpQuery(std::move(parsed_query), res);
 }
 
 std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpFacetQuery(const httplib::Request& req,
                                                                                httplib::Response& res) {
-  auto request = PrepareHttpJsonRequest(req, res);
-  if (!request) {
+  const auto parsed_body = ParseHttpJsonRequest(req, res);
+  if (!parsed_body) {
     return std::nullopt;
   }
-  auto& body = request->body;
+  const json& body = *parsed_body;
 
   if (!body.contains("column")) {
     SendError(res, MakeError(ErrorCode::kQuerySyntaxError, "Missing required field: column"));
@@ -1478,7 +1489,7 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpFacetQuery(c
       return std::nullopt;
     }
   }
-  auto base_query = ParseHttpQuery("FACET", request->table_key, column, query_text, *boolean_mode,
+  auto base_query = ParseHttpQuery("FACET", ExtractRouteTableKey(req), column, query_text, *boolean_mode,
                                    max_query_length_.load(std::memory_order_acquire));
   if (!base_query) {
     SendError(res, base_query.error());
@@ -1491,12 +1502,7 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpFacetQuery(c
     return std::nullopt;
   }
 
-  PreparedHttpQuery prepared;
-  prepared.generation_lock = std::move(request->generation_lock);
-  prepared.table_ctx = request->table_ctx;
-  prepared.body = std::move(body);
-  prepared.query = std::move(parsed_query);
-  return prepared;
+  return BindHttpQuery(std::move(parsed_query), res);
 }
 
 void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& res) {
@@ -1507,7 +1513,6 @@ void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& re
     if (!prepared) {
       return;
     }
-    RecordCommand(query::QueryType::SEARCH);
     auto* table_ctx = prepared->table_ctx;
     auto* current_doc_store = table_ctx->doc_store.get();
     auto& query_ref = prepared->query;
@@ -1604,7 +1609,6 @@ void HttpServer::HandleCount(const httplib::Request& req, httplib::Response& res
     if (!prepared) {
       return;
     }
-    RecordCommand(query::QueryType::COUNT);
     auto* table_ctx = prepared->table_ctx;
     auto& query_ref = prepared->query;
     auto* query = &query_ref;
@@ -1645,7 +1649,6 @@ void HttpServer::HandleFacet(const httplib::Request& req, httplib::Response& res
     if (!prepared) {
       return;
     }
-    RecordCommand(query::QueryType::FACET);
 
     auto* table_ctx = prepared->table_ctx;
     auto& query_ref = prepared->query;
@@ -1688,28 +1691,14 @@ void HttpServer::HandleGet(const httplib::Request& req, httplib::Response& res) 
   RecordRequest();
 
   try {
-    // Check if server is loading
-    if (loading_ != nullptr && loading_->load()) {
-      SendError(res, MakeError(ErrorCode::kServerLoading, "Server is loading, please try again later"));
-      return;
-    }
-
-    // Extract table name and primary key from URL. Use the shared resolution helper so
-    // GET applies the same table-name whitelist and null-context guards as
-    // SEARCH and COUNT.
-    std::string primary_key = ExtractRoutePrimaryKey(req);
-    auto lookup = ResolveHttpTableContext(ExtractRouteTableKey(req));
-    if (lookup.table_ctx == nullptr) {
-      SendError(res, lookup.error.value());
-      return;
-    }
-    if (RejectIfTableUnavailable(lookup.table_key, res)) {
-      return;
-    }
-    std::shared_lock<std::shared_mutex> generation_lock(*lookup.table_ctx->generation_mutex);
-    auto* current_doc_store = lookup.table_ctx->doc_store.get();
-
+    // The route itself is the whole parse, so the command counts before the table is resolved.
     RecordCommand(query::QueryType::GET);
+    const std::string primary_key = ExtractRoutePrimaryKey(req);
+    const auto table = AcquireHttpTable(ExtractRouteTableKey(req), res);
+    if (!table) {
+      return;
+    }
+    auto* current_doc_store = table->table_ctx->doc_store.get();
 
     auto doc_id = current_doc_store->GetDocId(primary_key);
     if (!doc_id.has_value()) {
@@ -2166,18 +2155,11 @@ void HttpServer::HandleReplicationStatus(const httplib::Request& /*req*/, httpli
 void HttpServer::HandleOptimize(const httplib::Request& req, httplib::Response& res) {
   RecordRequest();
 
-  if (!HasJsonContentType(req)) {
-    SendError(res, kHttpUnsupportedMediaType,
-              MakeError(ErrorCode::kNetworkInvalidRequest, "Content-Type must be application/json"));
-    return;
-  }
-
-  auto parsed_body = ParseHttpJsonBody(req.body);
+  const auto parsed_body = ParseHttpJsonRequest(req, res);
   if (!parsed_body) {
-    SendError(res, parsed_body.error());
     return;
   }
-  const json body = std::move(*parsed_body);
+  const json& body = *parsed_body;
   for (const auto& [key, value] : body.items()) {
     (void)value;
     if (key != "table") {
@@ -2193,6 +2175,10 @@ void HttpServer::HandleOptimize(const httplib::Request& req, httplib::Response& 
       return;
     }
     table = body["table"].get<std::string>();
+  }
+
+  RecordCommand(query::QueryType::OPTIMIZE);
+  if (body.contains("table")) {
     auto lookup = ResolveHttpTableContext(table);
     if (lookup.table_ctx == nullptr) {
       SendError(res, lookup.error.value());
@@ -2207,7 +2193,6 @@ void HttpServer::HandleOptimize(const httplib::Request& req, httplib::Response& 
     return;
   }
 
-  RecordCommand(query::QueryType::OPTIMIZE);
   const std::string result = optimize_callback_(table);
   constexpr std::string_view kOkPrefix = "OK ";
   if (result.rfind(kOkPrefix, 0) == 0) {

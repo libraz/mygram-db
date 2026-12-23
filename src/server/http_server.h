@@ -508,25 +508,18 @@ class HttpServer {
    */
   bool AdminCredentialsAccepted(const httplib::Request& req) const;
 
-  /**
-   * @brief Result of a successful PrepareHttpSearchQuery call.
-   *
-   * Holds non-owning pointers and a parsed Query that callers use to drive
-   * the unified search pipeline. The pointer fields outlive the request so
-   * long as `table_contexts_` is not mutated mid-request.
-   */
+  /** @brief A parsed query bound to its table, ready for the search pipeline. */
   struct PreparedHttpQuery {
     std::shared_lock<std::shared_mutex> generation_lock;
     TableContext* table_ctx = nullptr;
-    nlohmann::json body;
     query::Query query;
   };
 
-  struct PreparedHttpRequest {
+  /** @brief An available table, read-locked for the rest of the request. */
+  struct LockedHttpTable {
     std::shared_lock<std::shared_mutex> generation_lock;
     TableContext* table_ctx = nullptr;
     std::string table_key;
-    nlohmann::json body;
   };
 
   /**
@@ -576,8 +569,22 @@ class HttpServer {
    */
   bool RejectIfTableUnavailable(const std::string& table_key, httplib::Response& res) const;
 
-  /** Validate the common JSON/table preamble shared by search, count, and facet. */
-  std::optional<PreparedHttpRequest> PrepareHttpJsonRequest(const httplib::Request& req, httplib::Response& res);
+  /** Check the Content-Type and parse the JSON body, sending the error on failure. */
+  static std::optional<nlohmann::json> ParseHttpJsonRequest(const httplib::Request& req, httplib::Response& res);
+
+  /**
+   * @brief Resolve and lock the table a read names.
+   *
+   * Refuses in the TCP order: loading, table resolution, synchronizing, initial data.
+   *
+   * @param table_name Qualified or bare name as the client sent it.
+   * @param res Response that receives the error.
+   * @return The locked table, or std::nullopt when a response was sent.
+   */
+  std::optional<LockedHttpTable> AcquireHttpTable(const std::string& table_name, httplib::Response& res);
+
+  /** Count a parsed query, then bind it to the table it names. The error is sent on failure. */
+  std::optional<PreparedHttpQuery> BindHttpQuery(query::Query parsed_query, httplib::Response& res);
 
   /** Apply shared pagination, filter, ranked-option, and length validation. */
   bool ApplyHttpQueryOptions(const nlohmann::json& body, httplib::Response& res, query::Query& parsed_query,
@@ -589,13 +596,10 @@ class HttpServer {
   /**
    * @brief Run the shared HandleSearch/HandleCount preamble.
    *
-   * Validates the URL table name, looks up the table context, parses the
-   * JSON body, validates the `q` field (presence, type, control characters,
-   * reserved clause keywords), invokes QueryParser, and parses the optional
-   * `filters` JSON object into the resulting query. On failure, sends an
+   * Parses and validates the JSON body into a query, counts the command, then
+   * resolves the table through BindHttpQuery(). On failure, sends an
    * appropriately-coded HTTP error response and returns std::nullopt; the
-   * caller should return immediately. On success, the caller continues with
-   * pipeline parameter construction and execution.
+   * caller should return immediately.
    *
    * @param req         HTTP request (path matches and JSON body).
    * @param res         HTTP response (populated on error).

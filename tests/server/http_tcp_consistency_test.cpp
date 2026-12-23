@@ -26,6 +26,7 @@
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <thread>
+#include <vector>
 
 #include "client/mygramclient.h"
 #include "client/mygramclient_c.h"
@@ -2423,6 +2424,72 @@ TEST_F(HttpTcpConsistencyTest, TheSurfacesReportTheSameFaultForADoublyInvalidReq
   ASSERT_TRUE(http_response);
   EXPECT_EQ(json::parse(http_response->body)["error_code"], static_cast<int>(mygram::utils::ErrorCode::kNotImplemented))
       << http_response->body;
+}
+
+// Both surfaces count a command once it has parsed, before the table is looked up.
+TEST_F(HttpTcpConsistencyTest, AParsedCommandForAnUnknownTableIsCountedOnBothSurfaces) {
+  client::ClientConfig client_config;
+  client_config.host = "127.0.0.1";
+  client_config.port = tcp_port_;
+  client::MygramClient tcp_client(client_config);
+  ASSERT_TRUE(tcp_client.Connect());
+  ASSERT_TRUE(tcp_client.SendCommand("AUTH maintenance-secret"));
+
+  httplib::Client http_client("127.0.0.1", http_port_);
+  const httplib::Headers headers{{"Authorization", "Bearer maintenance-secret"}};
+
+  struct Case {
+    query::QueryType type;
+    std::string tcp_command;
+    std::string path;
+    std::string body;  // Empty selects GET.
+  };
+  const std::vector<Case> cases = {
+      {query::QueryType::SEARCH, "SEARCH app.missing machine", "/tables/app.missing/search", R"({"q":"machine"})"},
+      {query::QueryType::COUNT, "COUNT app.missing machine", "/tables/app.missing/count", R"({"q":"machine"})"},
+      {query::QueryType::FACET, "FACET app.missing status", "/tables/app.missing/facet", R"({"column":"status"})"},
+      {query::QueryType::GET, "GET app.missing doc_1", "/tables/app.missing/doc_1", ""},
+      {query::QueryType::OPTIMIZE, "OPTIMIZE app.missing", "/optimize", R"({"table":"app.missing"})"},
+  };
+  for (const auto& item : cases) {
+    SCOPED_TRACE(item.tcp_command);
+    const uint64_t tcp_before = tcp_server_->GetStats().GetCommandCount(item.type);
+    const uint64_t http_before = http_server_->GetStats().GetCommandCount(item.type);
+
+    const auto tcp_response = tcp_client.SendCommand(item.tcp_command);
+    ASSERT_TRUE(tcp_response);
+    EXPECT_EQ(ParseTcpErrorCode(*tcp_response), static_cast<int>(mygram::utils::ErrorCode::kTableNotFound))
+        << *tcp_response;
+    auto response = item.body.empty() ? http_client.Get(item.path)
+                                      : http_client.Post(item.path, headers, item.body, "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 404) << response->body;
+
+    EXPECT_EQ(tcp_server_->GetStats().GetCommandCount(item.type) - tcp_before, 1U);
+    EXPECT_EQ(http_server_->GetStats().GetCommandCount(item.type) - http_before, 1U);
+  }
+}
+
+// A request that does not parse is counted on neither surface, and reports the
+// syntax fault rather than the unknown table.
+TEST_F(HttpTcpConsistencyTest, AnUnparsableRequestIsCountedOnNeitherSurface) {
+  const auto type = query::QueryType::SEARCH;
+  const uint64_t tcp_before = tcp_server_->GetStats().GetCommandCount(type);
+  const uint64_t http_before = http_server_->GetStats().GetCommandCount(type);
+
+  const auto tcp_response = SendTcpRequest(tcp_port_, "SEARCH app.missing machine LIMIT 0");
+  EXPECT_EQ(ParseTcpErrorCode(tcp_response), static_cast<int>(mygram::utils::ErrorCode::kQueryInvalidLimit))
+      << tcp_response;
+
+  httplib::Client client("127.0.0.1", http_port_);
+  auto http_response = client.Post("/tables/app.missing/search", R"({"q":"machine","limit":0})", "application/json");
+  ASSERT_TRUE(http_response);
+  EXPECT_EQ(json::parse(http_response->body)["error_code"],
+            static_cast<int>(mygram::utils::ErrorCode::kQueryInvalidLimit))
+      << http_response->body;
+
+  EXPECT_EQ(tcp_server_->GetStats().GetCommandCount(type), tcp_before);
+  EXPECT_EQ(http_server_->GetStats().GetCommandCount(type), http_before);
 }
 
 // A table set spread over two databases, so the bare-name rule can be

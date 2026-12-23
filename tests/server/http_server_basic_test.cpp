@@ -671,6 +671,10 @@ TEST_F(HttpServerTest, RejectsRequestsDuringLoading) {
   EXPECT_TRUE(body.contains("error"));
   EXPECT_TRUE(body["error"].get<std::string>().find("loading") != std::string::npos);
 
+  // Both parsed, so both were counted before the refusal.
+  EXPECT_EQ(server.GetStats().GetCommandCount(query::QueryType::SEARCH), 2U);
+  EXPECT_EQ(server.GetStats().GetCommandCount(query::QueryType::GET), 1U);
+
   // Clear loading flag
   loading_flag.store(false);
 
