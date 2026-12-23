@@ -479,7 +479,7 @@ struct HandlerContext {
   // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
   mysql::IBinlogReader* binlog_reader = nullptr;
 #ifdef USE_MYSQL
-  SyncOperationManager* sync_manager;  // Manages sync operations and state
+  SyncOperationManager* sync_manager = nullptr;  // Manages sync operations and state
 #endif
   cache::CacheManager* cache_manager = nullptr;
   config::RuntimeVariableManager* variable_manager = nullptr;
@@ -496,7 +496,7 @@ struct HandlerContext {
 
   /// Optional diagnostic/test hook invoked by DumpHandler after DUMP SAVE has
   /// acquired dump_save_in_progress and before it re-checks competing flags.
-  std::function<void()> after_dump_save_flag_acquired;
+  std::function<void()> after_dump_save_flag_acquired{};
 
   // Single atomic admission point for long-running store/replication
   // operations. Production wires this to SyncOperationManager ownership;
@@ -504,11 +504,11 @@ struct HandlerContext {
   OperationCoordinator* operation_coordinator = nullptr;
 
   /// Initial-data state: DUMP LOAD marks restored tables, INFO and the table gate read it.
-  InitialDataHooks initial_data;
+  InitialDataHooks initial_data{};
 
   /// Token the dispatcher gates administrative commands on (ServerConfig::admin_token);
   /// empty means open. INFO reads the same value to decide what to withhold.
-  std::string admin_token;
+  std::string admin_token{};
 };
 
 }  // namespace mygramdb::server
