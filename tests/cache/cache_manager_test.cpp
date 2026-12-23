@@ -94,9 +94,9 @@ NgramConfigMap CreateTestNgramConfigs(int ngram_size = 3, int kanji_ngram_size =
   NgramConfigMap configs;
   for (const auto& table_name : {"posts", "comments"}) {
     configs[table_name] = NgramConfig{
-        .ngram_size = ngram_size,
-        .kanji_ngram_size = kanji_ngram_size,
-        .cross_boundary_ngrams = true,
+        /*ngram_size=*/ngram_size,
+        /*kanji_ngram_size=*/kanji_ngram_size,
+        /*cross_boundary_ngrams=*/true,
     };
   }
   return configs;
@@ -1080,8 +1080,8 @@ TEST(CacheManagerTest, PerTableNgramSettings) {
 
   // Create two tables with DIFFERENT ngram settings
   NgramConfigMap ngram_configs;
-  ngram_configs["posts"] = NgramConfig{.ngram_size = 3, .kanji_ngram_size = 2, .cross_boundary_ngrams = true};
-  ngram_configs["comments"] = NgramConfig{.ngram_size = 2, .kanji_ngram_size = 1, .cross_boundary_ngrams = true};
+  ngram_configs["posts"] = NgramConfig{/*ngram_size=*/3, /*kanji_ngram_size=*/2, /*cross_boundary_ngrams=*/true};
+  ngram_configs["comments"] = NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/1, /*cross_boundary_ngrams=*/true};
 
   CacheManager mgr(config, std::move(ngram_configs));
 
@@ -1409,8 +1409,8 @@ TEST(CacheManagerTest, ExactCaseTableIdentitiesDoNotShareEntries) {
   config.min_query_cost_ms = 0.0;
 
   NgramConfigMap ngram_configs;
-  ngram_configs["Db.Users"] = NgramConfig{.ngram_size = 3, .kanji_ngram_size = 2, .cross_boundary_ngrams = true};
-  ngram_configs["db.users"] = NgramConfig{.ngram_size = 3, .kanji_ngram_size = 2, .cross_boundary_ngrams = true};
+  ngram_configs["Db.Users"] = NgramConfig{/*ngram_size=*/3, /*kanji_ngram_size=*/2, /*cross_boundary_ngrams=*/true};
+  ngram_configs["db.users"] = NgramConfig{/*ngram_size=*/3, /*kanji_ngram_size=*/2, /*cross_boundary_ngrams=*/true};
   CacheManager mgr(config, std::move(ngram_configs));
 
   auto upper = CreateQuery("Db.Users", "alice");

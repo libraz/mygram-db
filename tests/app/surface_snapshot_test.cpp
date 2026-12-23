@@ -164,9 +164,9 @@ TEST(SurfaceSnapshotTest, CommandRowsMatchParserAndDispatcher) {
   std::filesystem::create_directories(dump_dir);
 
   mygramdb::app::ServerOrchestrator::Dependencies deps{
-      .config = config,
-      .signal_manager = **signal_manager,
-      .dump_dir = dump_dir,
+      /*config=*/config,
+      /*signal_manager=*/**signal_manager,
+      /*dump_dir=*/dump_dir,
   };
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
   ASSERT_TRUE(orchestrator) << orchestrator.error().to_string();

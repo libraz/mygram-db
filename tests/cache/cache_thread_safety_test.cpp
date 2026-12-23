@@ -35,7 +35,7 @@ constexpr int kNumThreads = 4;
  */
 NgramConfigMap CreateTestNgramConfigs() {
   NgramConfigMap configs;
-  configs["posts"] = NgramConfig{.ngram_size = 3, .kanji_ngram_size = 2, .cross_boundary_ngrams = true};
+  configs["posts"] = NgramConfig{/*ngram_size=*/3, /*kanji_ngram_size=*/2, /*cross_boundary_ngrams=*/true};
   return configs;
 }
 

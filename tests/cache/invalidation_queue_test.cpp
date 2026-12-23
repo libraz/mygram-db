@@ -27,9 +27,9 @@ NgramConfigMap CreateTestNgramConfigs(int ngram_size = 3, int kanji_ngram_size =
   NgramConfigMap configs;
   for (const auto& table_name : {"posts", "comments"}) {
     configs[table_name] = NgramConfig{
-        .ngram_size = ngram_size,
-        .kanji_ngram_size = kanji_ngram_size,
-        .cross_boundary_ngrams = true,
+        /*ngram_size=*/ngram_size,
+        /*kanji_ngram_size=*/kanji_ngram_size,
+        /*cross_boundary_ngrams=*/true,
     };
   }
   return configs;
@@ -1101,9 +1101,9 @@ TEST(InvalidationQueueTest, TableNameWithColonInvalidatesCorrectly) {
   // Create ngram config for a table with a colon in the name
   NgramConfigMap ngram_configs;
   ngram_configs["my:table"] = NgramConfig{
-      .ngram_size = 3,
-      .kanji_ngram_size = 2,
-      .cross_boundary_ngrams = true,
+      /*ngram_size=*/3,
+      /*kanji_ngram_size=*/2,
+      /*cross_boundary_ngrams=*/true,
   };
 
   InvalidationQueue queue(&cache, &mgr, std::move(ngram_configs));
@@ -1261,9 +1261,9 @@ TEST(InvalidationQueueTest, EnqueueRoundtripPreservesIdentity) {
   const std::string table = "schema:table";
   NgramConfigMap configs_with_colon;
   configs_with_colon[table] = NgramConfig{
-      .ngram_size = 3,
-      .kanji_ngram_size = 2,
-      .cross_boundary_ngrams = true,
+      /*ngram_size=*/3,
+      /*kanji_ngram_size=*/2,
+      /*cross_boundary_ngrams=*/true,
   };
   InvalidationQueue queue_colon(&cache, &mgr, std::move(configs_with_colon));
 

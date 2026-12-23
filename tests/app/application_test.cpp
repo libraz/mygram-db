@@ -630,9 +630,9 @@ TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization
   const std::string dump_dir = std::filesystem::temp_directory_path().string();
 
   mygramdb::app::ServerOrchestrator::Dependencies deps{
-      .config = config,
-      .signal_manager = **signal_manager,
-      .dump_dir = dump_dir,
+      /*config=*/config,
+      /*signal_manager=*/**signal_manager,
+      /*dump_dir=*/dump_dir,
   };
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
   ASSERT_TRUE(orchestrator);
@@ -670,9 +670,9 @@ TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpS
 
   const std::string dump_dir = std::filesystem::temp_directory_path().string();
   mygramdb::app::ServerOrchestrator::Dependencies deps{
-      .config = config,
-      .signal_manager = **signal_manager,
-      .dump_dir = dump_dir,
+      /*config=*/config,
+      /*signal_manager=*/**signal_manager,
+      /*dump_dir=*/dump_dir,
   };
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
   ASSERT_TRUE(orchestrator);

@@ -119,9 +119,9 @@ class ServerWiringTest : public ::testing::Test {
     dump_dir_ = dump_path.string();
 
     mygramdb::app::ServerOrchestrator::Dependencies deps{
-        .config = *config_,
-        .signal_manager = *signal_manager_,
-        .dump_dir = dump_dir_,
+        /*config=*/*config_,
+        /*signal_manager=*/*signal_manager_,
+        /*dump_dir=*/dump_dir_,
     };
     auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
     ASSERT_TRUE(orchestrator) << orchestrator.error().to_string();
