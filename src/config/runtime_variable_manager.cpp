@@ -219,9 +219,8 @@ Expected<void, VariableSetError> RuntimeVariableManager::SetVariables(
     }
   }
   if (final_values.find("logging.format") != final_values.end()) {
-    const auto& format = final_values.at("logging.format");
-    mygram::utils::StructuredLog::SetFormat(format == "json" ? mygram::utils::LogFormat::JSON
-                                                             : mygram::utils::LogFormat::TEXT);
+    mygram::utils::StructuredLog::SetFormat(
+        mygram::utils::StructuredLog::ParseFormat(final_values.at("logging.format")));
   }
 
   if (api_config_changed) {

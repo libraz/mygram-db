@@ -327,10 +327,10 @@ An empty or omitted list denies every request, health probes included (fail-clos
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
 |---|---|---|---|---|---|
 | `logging.level` | string | `debug`, `info`, `warn`, `error` | `info` | runtime-mutable | `src/config/config-schema.json`, runtime `src/config/runtime_variable_manager.cpp` |
-| `logging.format` | string | `json`, `text` | `json` | runtime-mutable | `src/config/config-schema.json`, runtime `src/config/runtime_variable_manager.cpp` |
+| `logging.format` | string | `json`, `text`, `jsonl` | `json` | runtime-mutable | `src/config/config-schema.json`, runtime `src/config/runtime_variable_manager.cpp` |
 | `logging.file` | string | no `..` component, no NUL; empty means stdout | `""` | startup-only | `src/config/config.cpp` |
 
-When `logging.file` is set, the log is a rotating file sink capped at 100 MiB per file with 5 retained rotations (`src/app/configuration_manager.cpp`). Those two bounds are compiled in and are not configuration keys.
+When `logging.file` is set, the log is a rotating file sink capped at 100 MiB per file with 5 retained rotations (`src/app/configuration_manager.cpp`). Those two bounds are compiled in and are not configuration keys. Lines logged before the configuration is applied go to that file too, not to stdout (`src/app/application.cpp`).
 
 ## `cache`
 

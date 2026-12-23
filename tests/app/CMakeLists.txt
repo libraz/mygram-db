@@ -65,6 +65,19 @@ gtest_discover_tests(application_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Format of every line a server run logs
+add_executable(application_log_format_test application_log_format_test.cpp)
+target_link_libraries(application_log_format_test
+    PRIVATE
+    mygramdb_app
+    GTest::gtest_main
+)
+
+gtest_discover_tests(application_log_format_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Which file the startup dump restore opens
 add_executable(startup_dump_test startup_dump_test.cpp)
 target_link_libraries(startup_dump_test

@@ -277,7 +277,7 @@ index type=object mutable=no
 index.ngram_size type=integer default=2 minimum=1 maximum=10 mutable=no
 logging type=object mutable=no
 logging.file type=string default="" mutable=no
-logging.format type=string default="json" enum=["json","text"] mutable=yes
+logging.format type=string default="json" enum=["json","text","jsonl"] mutable=yes
 logging.level type=string default="info" enum=["debug","info","warn","error"] mutable=yes
 memory type=object mutable=no
 memory.arena_chunk_mb type=integer default=64 minimum=1 maximum=1024 mutable=no

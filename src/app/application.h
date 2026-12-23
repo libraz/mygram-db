@@ -7,6 +7,7 @@
 #define MYGRAMDB_APP_APPLICATION_H_
 
 #include <memory>
+#include <optional>
 
 #include "app/command_line_parser.h"
 #include "app/configuration_manager.h"
@@ -15,6 +16,7 @@
 #include "app/signal_manager.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/log_manager.h"
 
 namespace mygramdb::app {
 
@@ -106,7 +108,8 @@ class Application {
   int Run();
 
  private:
-  Application(CommandLineArgs args, std::unique_ptr<ConfigurationManager> config_mgr);
+  Application(CommandLineArgs args, std::unique_ptr<ConfigurationManager> config_mgr,
+              std::optional<mygram::utils::ScopedLogHold> log_hold = std::nullopt);
 
   // Lifecycle steps
   Expected<void, StartupFailure> Initialize();
@@ -125,6 +128,9 @@ class Application {
 
   // Command-line arguments
   CommandLineArgs args_;
+
+  // Lines logged before the log configuration is applied; set only for a server run
+  std::optional<mygram::utils::ScopedLogHold> log_hold_;
 
   // Components (initialization order)
   std::unique_ptr<ConfigurationManager> config_manager_;

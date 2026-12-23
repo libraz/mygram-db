@@ -142,28 +142,38 @@ mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::PrintC
   return {};
 }
 
+mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::OpenConfiguredLogFile() const {
+  if (config_.logging.file.empty()) {
+    return {};
+  }
+  try {
+    // Ensure log directory exists
+    std::filesystem::path log_path(config_.logging.file);
+    std::filesystem::path log_dir = log_path.parent_path();
+    if (!log_dir.empty() && !std::filesystem::exists(log_dir)) {
+      std::filesystem::create_directories(log_dir);
+    }
+  } catch (const std::exception& ex) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kIOError, "Failed to create log directory: " + std::string(ex.what())));
+  }
+
+  if (auto opened = mygram::utils::LogManager::Instance().OpenFile(config_.logging.file); !opened) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kIOError, "Log file initialization failed: " + opened.error().message()));
+  }
+  return {};
+}
+
+void ConfigurationManager::ApplyLogFormat() const {
+  mygram::utils::LogManager::Instance().SetFormat(mygram::utils::StructuredLog::ParseFormat(config_.logging.format));
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::ApplyLoggingConfig() const {
   auto& log_manager = mygram::utils::LogManager::Instance();
 
   // Configure log output (file or stdout) BEFORE setting level
-  if (!config_.logging.file.empty()) {
-    try {
-      // Ensure log directory exists
-      std::filesystem::path log_path(config_.logging.file);
-      std::filesystem::path log_dir = log_path.parent_path();
-      if (!log_dir.empty() && !std::filesystem::exists(log_dir)) {
-        std::filesystem::create_directories(log_dir);
-      }
-    } catch (const std::exception& ex) {
-      return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-          mygram::utils::ErrorCode::kIOError, "Failed to create log directory: " + std::string(ex.what())));
-    }
-
-    if (auto opened = log_manager.OpenFile(config_.logging.file); !opened) {
-      return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-          mygram::utils::ErrorCode::kIOError, "Log file initialization failed: " + opened.error().message()));
-    }
-  }
+  auto opened = OpenConfiguredLogFile();
 
   if (auto level = mygram::utils::LogManager::ParseLevel(config_.logging.level); level.has_value()) {
     log_manager.SetLevel(*level);
@@ -171,8 +181,11 @@ mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::ApplyL
     spdlog::warn("Unknown log level '{}', keeping current level", config_.logging.level);
   }
 
-  // Apply structured log format (JSON or TEXT)
-  mygram::utils::StructuredLog::SetFormat(mygram::utils::StructuredLog::ParseFormat(config_.logging.format));
+  // Last: this writes the held lines to the output and in the format set above.
+  ApplyLogFormat();
+  if (!opened) {
+    return opened;
+  }
 
   // Log confirmation message (after logger is configured)
   if (!config_.logging.file.empty()) {

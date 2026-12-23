@@ -268,7 +268,7 @@ network:
 # Logging Configuration
 logging:
   level: "info"                     # Log level: "debug", "info", "warn", "error" (default: info)
-  format: "json"                    # Structured log format: "json" or "text" (default: json)
+  format: "json"                    # Log line format: "json", "text" or "jsonl" (default: json)
                                      # - "json": {"event":"name","field":"value"} - best for log aggregation (Elasticsearch, Splunk)
                                      # - "text": event=name field=value - best for human reading
   file: ""                          # Log file path (default: "" = stdout)

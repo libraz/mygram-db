@@ -502,7 +502,7 @@ struct NetworkConfig {
  */
 struct LoggingConfig {
   std::string level = "info";
-  std::string format = "json";  ///< Log output format: "json" or "text" (default: json)
+  std::string format = "json";  ///< Log line format: "json", "text" or "jsonl"
   std::string file;             ///< Log file path (empty = stdout, path = file output)
 };
 

@@ -53,7 +53,7 @@ struct VariableSetError {
  *
  * Mutable Variables (can be changed at runtime):
  * - logging.level (debug/info/warn/error)
- * - logging.format (json/text)
+ * - logging.format (json/text/jsonl)
  * - api.default_limit (5-1000)
  * - api.max_query_length (>=0, 0 = unlimited)
  * - api.rate_limiting.enable (true/false)

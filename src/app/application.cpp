@@ -111,6 +111,12 @@ mygram::utils::Expected<std::unique_ptr<Application>, mygram::utils::Error> Appl
     return app;
   }
 
+  // A server run keeps its lines until Run() knows where and in which format they go.
+  std::optional<mygram::utils::ScopedLogHold> log_hold;
+  if (!args.config_test_mode) {
+    log_hold.emplace();
+  }
+
   // Step 2: Load configuration
   auto config_mgr = ConfigurationManager::Create(args.config_file, args.schema_file);
   if (!config_mgr) {
@@ -118,12 +124,14 @@ mygram::utils::Expected<std::unique_ptr<Application>, mygram::utils::Error> Appl
   }
 
   // Create application instance
-  auto app = std::unique_ptr<Application>(new Application(std::move(args), std::move(*config_mgr)));
+  auto app =
+      std::unique_ptr<Application>(new Application(std::move(args), std::move(*config_mgr), std::move(log_hold)));
   return app;
 }
 
-Application::Application(CommandLineArgs args, std::unique_ptr<ConfigurationManager> config_mgr)
-    : args_(std::move(args)), config_manager_(std::move(config_mgr)) {}
+Application::Application(CommandLineArgs args, std::unique_ptr<ConfigurationManager> config_mgr,
+                         std::optional<mygram::utils::ScopedLogHold> log_hold)
+    : args_(std::move(args)), log_hold_(std::move(log_hold)), config_manager_(std::move(config_mgr)) {}
 
 Application::~Application() {
   if (started_) {
@@ -144,6 +152,7 @@ int Application::Run() {
       args_.daemon_mode, [] { return CheckRootPrivilege(); },
       [this] { return config_manager_->AbsolutizeDaemonPaths(); });
   if (!pre_file_result) {
+    config_manager_->ApplyLogFormat();
     const bool root_rejected = pre_file_result.error().code() == mygram::utils::ErrorCode::kPermissionDenied;
     mygram::utils::StructuredLog()
         .Event("application_error")
@@ -156,6 +165,7 @@ int Application::Run() {
 
   // Apply logging configuration
   auto logging_result = config_manager_->ApplyLoggingConfig();
+  log_hold_.reset();
   if (!logging_result) {
     mygram::utils::StructuredLog()
         .Event("application_error")

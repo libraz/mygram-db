@@ -88,6 +88,7 @@ class ConfigurationManager {
    * - Sets spdlog log level (debug/info/warn/error)
    * - Configures file or console output
    * - Creates log directory if needed
+   * - Applies the level and the format even when the log file cannot be opened
    *
    * This method should be called:
    * - After initial configuration load
@@ -95,6 +96,13 @@ class ConfigurationManager {
    * Note: Runtime logging level changes are handled by RuntimeVariableManager
    */
   Expected<void, mygram::utils::Error> ApplyLoggingConfig() const;
+
+  /**
+   * @brief Write every log line from here on, and those held so far, in the configured format.
+   *
+   * ApplyLoggingConfig() includes this, even when it fails to open the log file.
+   */
+  void ApplyLogFormat() const;
 
   /**
    * @brief Convert daemon-sensitive relative paths to absolute paths.
@@ -129,6 +137,9 @@ class ConfigurationManager {
   const std::string& GetSchemaFilePath() const { return schema_file_; }
 
  private:
+  /// Send the log to logging.file, creating its directory; does nothing for stdout.
+  Expected<void, mygram::utils::Error> OpenConfiguredLogFile() const;
+
   ConfigurationManager(std::string config_file, std::string schema_file, config::Config initial_config);
 
   std::string config_file_;

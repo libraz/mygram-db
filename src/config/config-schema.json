@@ -881,9 +881,9 @@
         },
         "format": {
           "type": "string",
-          "description": "Structured log output format: 'json' for JSON format {\"event\":\"name\"}, 'text' for key=value format (event=name)",
+          "description": "Log line format: 'json' for a timestamp and level prefix followed by a JSON object, 'text' for the same prefix followed by key=value pairs, 'jsonl' for one JSON object per line holding time and level as well",
           "default": "json",
-          "enum": ["json", "text"]
+          "enum": ["json", "text", "jsonl"]
         },
         "file": {
           "type": "string",

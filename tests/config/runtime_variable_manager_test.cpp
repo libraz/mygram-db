@@ -6,6 +6,7 @@
 #include "config/runtime_variable_manager.h"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
@@ -16,9 +17,13 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <mutex>
+#include <nlohmann/json.hpp>
 #include <optional>
+#include <sstream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <tuple>
 #include <vector>
@@ -30,8 +35,10 @@
 #include "query/query_normalizer.h"
 #include "query/query_parser.h"
 #include "support/cache_insert.h"
+#include "support/log_capture.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/log_manager.h"
 #include "utils/structured_log.h"
 
 using namespace mygramdb::config;
@@ -586,6 +593,30 @@ TEST(RuntimeVariableManagerTest, SetLoggingLevelAndFormatTakeEffect) {
   StructuredLog::SetFormat(previous_log_format);
 }
 
+TEST(RuntimeVariableManagerTest, SetLoggingFormatJsonlChangesTheNextLine) {
+  std::ostringstream output;
+  mygramdb::testing::ScopedDefaultLogger scope(
+      std::make_shared<spdlog::logger>("jsonl_switch", std::make_shared<spdlog::sinks::ostream_sink_mt>(output)));
+  LogManager::Instance().SetFormat(LogFormat::JSON);
+  auto manager = std::move(*RuntimeVariableManager::Create(CreateTestConfig()));
+
+  StructuredLog().Event("before").Info();
+  EXPECT_FALSE(nlohmann::json::accept(output.str())) << output.str();
+  output.str("");
+
+  ASSERT_TRUE(manager->SetVariable("logging.format", "jsonl"));
+  output.str("");
+  StructuredLog().Event("after").Info();
+  LogManager::Instance().SetFormat(LogFormat::JSON);
+
+  const auto line = nlohmann::json::parse(output.str(), nullptr, /*allow_exceptions=*/false);
+  ASSERT_TRUE(line.is_object()) << output.str();
+  EXPECT_EQ(line.value("event", ""), "after");
+  EXPECT_EQ(line.value("level", ""), "info");
+  EXPECT_TRUE(line.contains("time"));
+  EXPECT_EQ(manager->GetAllVariables("logging.format")["logging.format"].value, "jsonl");
+}
+
 /**
  * @brief SET refuses a value the operator --schema forbids, as the loader would
  */
@@ -652,7 +683,7 @@ TEST(RuntimeVariableManagerTest, SetLoggingFormatValid) {
   Config config = CreateTestConfig();
   auto manager = std::move(*RuntimeVariableManager::Create(config));
 
-  std::vector<std::string> valid_formats = {"json", "text"};
+  std::vector<std::string> valid_formats = {"text", "jsonl", "json"};
   for (const auto& format : valid_formats) {
     auto result = manager->SetVariable("logging.format", format);
     EXPECT_TRUE(result) << "Failed to set logging.format to " << format << ": " << result.error().to_string();
