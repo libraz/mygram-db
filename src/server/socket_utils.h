@@ -45,4 +45,12 @@ bool TrySetSockOpt(int fd, int level, int optname, const void* val, socklen_t le
  */
 bool TrySetSockOpt(int fd, int level, int optname, int val, std::string_view label);
 
+/**
+ * @brief Whether a failed accept(2) should wait before the next attempt.
+ *
+ * True for descriptor and kernel-memory exhaustion, which leave the pending
+ * connection queued, so an immediate retry fails again at once.
+ */
+bool AcceptErrorNeedsBackoff(int error_number);
+
 }  // namespace mygramdb::server::socket_utils

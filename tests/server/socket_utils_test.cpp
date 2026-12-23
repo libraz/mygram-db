@@ -22,6 +22,8 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <cerrno>
+
 namespace {
 
 // RAII for a freshly created TCP socket that closes itself on scope exit so
@@ -99,4 +101,15 @@ TEST(SocketUtilsTrySetSockOpt, ReturnsFalseOnUnsupportedOption) {
   ::close(fd);
 
   EXPECT_FALSE(ok);
+}
+
+TEST(SocketUtilsAcceptErrorNeedsBackoff, OnlyResourceExhaustionBacksOff) {
+  using mygramdb::server::socket_utils::AcceptErrorNeedsBackoff;
+  for (const int error_number : {EMFILE, ENFILE, ENOBUFS, ENOMEM}) {
+    EXPECT_TRUE(AcceptErrorNeedsBackoff(error_number)) << "errno " << error_number;
+  }
+  // The failed connection is gone, so the next one can be accepted at once.
+  for (const int error_number : {ECONNABORTED, EPROTO, EINTR, EAGAIN, EPERM}) {
+    EXPECT_FALSE(AcceptErrorNeedsBackoff(error_number)) << "errno " << error_number;
+  }
 }

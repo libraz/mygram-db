@@ -38,12 +38,9 @@
 namespace mygramdb::server {
 
 namespace {
-/// Backoff duration after `accept(2)` returns EMFILE/ENFILE (file descriptor
-/// exhaustion). Long enough that we don't busy-loop on a transient FD-table
-/// shortage, short enough that operators see new connections accepted soon
-/// after fds free up. The shutdown CV makes this *upper-bound only*: Stop()
-/// notifies the accept loop and the wait returns immediately.
-constexpr int kFdExhaustionRetrySleepMs = 100;
+/// Wait after an accept(2) failure caused by resource exhaustion. Long enough
+/// not to busy-loop, short enough to resume soon after resources free up.
+constexpr int kAcceptBackoffMs = 100;
 }  // namespace
 
 // ToSockaddr / ToSockaddrUn are provided by utils/network_utils.h
@@ -490,20 +487,15 @@ void ConnectionAcceptor::AcceptLoop() {
       }
       if (err == EMFILE || err == ENFILE) {
         mygram::utils::StructuredLog().Event("accept_fd_exhaustion").Field("errno", static_cast<int64_t>(err)).Error();
-        // Back off so we don't busy-loop, but stay shutdown-aware: a Stop()
-        // call publishes should_stop_=true and notifies stop_cv_, which lets
-        // wait_for return immediately instead of holding the accept thread
-        // hostage for the full backoff window. The predicate captures
-        // should_stop_ by reference; the wait_for return value is ignored
-        // because either outcome (predicate true OR timeout) leads back to
-        // the loop top, which re-checks should_stop_.
-        std::unique_lock<std::mutex> lock(stop_mutex_);
-        stop_cv_.wait_for(lock, std::chrono::milliseconds(kFdExhaustionRetrySleepMs),
-                          [this]() { return should_stop_.load(std::memory_order_acquire); });
-        continue;
+      } else {
+        mygram::utils::StructuredLog().Event("accept_failed").Field(log_fields::kFieldError, strerror(err)).Error();
       }
-      // Other errors
-      mygram::utils::StructuredLog().Event("accept_failed").Field(log_fields::kFieldError, strerror(err)).Error();
+      if (socket_utils::AcceptErrorNeedsBackoff(err)) {
+        // Stop() notifies stop_cv_, so shutdown never waits out the backoff.
+        std::unique_lock<std::mutex> lock(stop_mutex_);
+        stop_cv_.wait_for(lock, std::chrono::milliseconds(kAcceptBackoffMs),
+                          [this]() { return should_stop_.load(std::memory_order_acquire); });
+      }
       continue;
     }
 

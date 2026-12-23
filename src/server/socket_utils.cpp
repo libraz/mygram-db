@@ -28,4 +28,16 @@ bool TrySetSockOpt(int fd, int level, int optname, int val, std::string_view lab
   return TrySetSockOpt(fd, level, optname, &val, sizeof(val), label);
 }
 
+bool AcceptErrorNeedsBackoff(int error_number) {
+  switch (error_number) {
+    case EMFILE:
+    case ENFILE:
+    case ENOBUFS:
+    case ENOMEM:
+      return true;
+    default:
+      return false;
+  }
+}
+
 }  // namespace mygramdb::server::socket_utils
