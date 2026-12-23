@@ -10,7 +10,10 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <string>
 #include <string_view>
@@ -19,6 +22,7 @@
 
 #include "utils/error.h"
 #include "utils/namespace_compat.h"
+#include "utils/string_utils.h"
 
 namespace mygramdb::utils {
 
@@ -170,7 +174,9 @@ class StructuredLog {
    * @brief Add double field
    */
   StructuredLog& Field(std::string_view key, double value) {
-    std::string val_str = std::to_string(value);
+    // JSON has no literal for NaN or infinity; null is what the HTTP responses emit too.
+    const bool json_null = format_snapshot_ == LogFormat::JSON && !std::isfinite(value);
+    std::string val_str = json_null ? "null" : std::to_string(value);
     if (format_snapshot_ == LogFormat::JSON) {
       fields_.push_back(MakeJSONField(key, val_str, false));
     } else {
@@ -340,7 +346,7 @@ class StructuredLog {
     // Add event type
     if (!event_.empty()) {
       text += "event=";
-      text += EscapeText(event_);
+      text += Escape(event_);
       first = false;
     }
 
@@ -350,7 +356,7 @@ class StructuredLog {
         text += ' ';
       }
       text += "message=\"";
-      text += EscapeText(message_);
+      text += Escape(message_);
       text += '"';
       first = false;
     }
@@ -391,23 +397,25 @@ class StructuredLog {
 
   /**
    * @brief Create a text field (key=value or key="value")
+   *
+   * Quoted whenever the bare value would be empty, span more than one token,
+   * or hold a byte that the quoting itself uses.
    */
   static std::string MakeTextField(std::string_view key, const std::string& value) {
-    // Quote string values that contain spaces or special characters
+    const bool quoted = value.empty() || std::any_of(value.begin(), value.end(), [](char chr) {
+                          return chr == ' ' || chr == '=' || chr == '"' || IsControlByte(chr);
+                        });
     std::string result;
-    if (value.find(' ') != std::string::npos || value.find('"') != std::string::npos ||
-        value.find('\n') != std::string::npos) {
-      result.reserve(key.size() + value.size() + 3);
-      result.append(key);
-      result += "=\"";
-      result += EscapeText(value);
-      result += '"';
-      return result;
-    }
-    result.reserve(key.size() + value.size() + 1);
+    result.reserve(key.size() + value.size() + 3);
     result.append(key);
     result += '=';
-    result += value;
+    if (quoted) {
+      result += '"';
+      result += Escape(value);
+      result += '"';
+    } else {
+      result += mygram::utils::SanitizeUtf8(value);
+    }
     return result;
   }
 
@@ -438,39 +446,23 @@ class StructuredLog {
   }
 
  private:
-  /**
-   * @brief Escape text for text format (escape quotes and backslashes)
-   */
-  static std::string EscapeText(const std::string& str) {
-    std::string escaped;
-    escaped.reserve(str.size());
-    for (char chr : str) {
-      if (chr == '"' || chr == '\\') {
-        escaped += '\\';
-        escaped += chr;
-      } else if (chr == '\n') {
-        escaped += "\\n";
-      } else if (chr == '\r') {
-        escaped += "\\r";
-      } else if (chr == '\t') {
-        escaped += "\\t";
-      } else {
-        escaped += chr;
-      }
-    }
-    return escaped;
+  static bool IsControlByte(char chr) {
+    constexpr unsigned char kFirstPrintable = 0x20;
+    constexpr unsigned char kDelete = 0x7F;
+    const auto byte = static_cast<unsigned char>(chr);
+    return byte < kFirstPrintable || byte == kDelete;
   }
 
   /**
-   * @brief Escape JSON string
+   * @brief Escape a string for a double-quoted value, in either format
+   *
+   * The result is valid inside a JSON string: control bytes are escaped and
+   * invalid UTF-8 is replaced with U+FFFD.
    */
   static std::string Escape(const std::string& str) {
-    // Control character threshold for JSON escaping (0x20 = space)
-    constexpr char kControlCharThreshold = 0x20;
-
     std::string escaped;
     escaped.reserve(str.size());
-    for (char chr : str) {
+    for (char chr : mygram::utils::SanitizeUtf8(str)) {
       switch (chr) {
         case '"':
           escaped += R"(\")";
@@ -494,8 +486,7 @@ class StructuredLog {
           escaped += R"(\t)";
           break;
         default:
-          if (chr >= 0 && chr < kControlCharThreshold) {
-            // Control characters: \u00XX format
+          if (IsControlByte(chr)) {
             char buf[7];  // NOLINT(modernize-avoid-c-arrays)
             std::snprintf(buf, sizeof(buf), "\\u%04x", static_cast<unsigned char>(chr));
             escaped += buf;

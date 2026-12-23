@@ -62,7 +62,7 @@ add_executable(file_logging_test
 )
 
 target_link_libraries(file_logging_test PRIVATE
-  spdlog::spdlog
+  mygramdb_utils
   GTest::gtest_main
 )
 
@@ -133,12 +133,9 @@ add_executable(structured_log_test
   structured_log_test.cpp
 )
 
-target_include_directories(structured_log_test PRIVATE
-  ${CMAKE_SOURCE_DIR}/src
-)
-
 target_link_libraries(structured_log_test PRIVATE
-  spdlog::spdlog
+  mygramdb_utils
+  nlohmann_json::nlohmann_json
   GTest::gtest_main
 )
 

@@ -8,6 +8,12 @@
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
 
+#include <limits>
+#include <nlohmann/json.hpp>
+#include <string>
+#include <utility>
+#include <vector>
+
 #include "support/log_capture.h"
 
 using namespace mygramdb::utils;
@@ -85,7 +91,7 @@ TEST_F(StructuredLogTest, NullCStringFieldBecomesEmptyStringInTextFormat) {
   StructuredLog().Event("test_event").Field("nullable", value).Info();
 
   std::string output = GetLogOutput();
-  EXPECT_NE(output.find("nullable="), std::string::npos);
+  EXPECT_NE(output.find("nullable=\"\""), std::string::npos);
   StructuredLog::SetFormat(LogFormat::JSON);
 }
 
@@ -442,4 +448,66 @@ TEST_F(StructuredLogTest, ParseFormat) {
   EXPECT_EQ(StructuredLog::ParseFormat(""), LogFormat::JSON);
   EXPECT_EQ(StructuredLog::ParseFormat("TEXT"), LogFormat::JSON);  // Case sensitive
   EXPECT_EQ(StructuredLog::ParseFormat("JSON"), LogFormat::JSON);  // Case sensitive
+}
+
+TEST_F(StructuredLogTest, JsonBodyStaysValidForNonFiniteNumbers) {
+  StructuredLog()
+      .Event("ratio")
+      .Field("nan", std::numeric_limits<double>::quiet_NaN())
+      .Field("inf", std::numeric_limits<double>::infinity())
+      .Field("negative_inf", -std::numeric_limits<double>::infinity())
+      .Field("finite", 0.5)
+      .Info();
+
+  const auto body = nlohmann::json::parse(GetLogOutput(), nullptr, /*allow_exceptions=*/false);
+  ASSERT_FALSE(body.is_discarded()) << GetLogOutput();
+  EXPECT_TRUE(body["nan"].is_null());
+  EXPECT_TRUE(body["inf"].is_null());
+  EXPECT_TRUE(body["negative_inf"].is_null());
+  EXPECT_EQ(body["finite"], 0.5);
+}
+
+TEST_F(StructuredLogTest, JsonBodyReplacesInvalidUtf8AndKeepsEveryControlByte) {
+  std::string controls;
+  for (char byte = 1; byte < 0x20; ++byte) {
+    controls += byte;
+  }
+  controls += '\x7f';
+  StructuredLog()
+      .Event("bytes")
+      .Field("invalid", std::string("a\xff\xe3\x81") + "b")
+      .Field("valid", "\xE3\x81\x82")
+      .Field("controls", controls)
+      .Info();
+
+  const auto body = nlohmann::json::parse(GetLogOutput(), nullptr, /*allow_exceptions=*/false);
+  ASSERT_FALSE(body.is_discarded()) << GetLogOutput();
+  EXPECT_EQ(body["invalid"], "a\uFFFD\uFFFD\uFFFDb");
+  EXPECT_EQ(body["valid"], "\xE3\x81\x82");
+  EXPECT_EQ(body["controls"], controls);
+}
+
+TEST_F(StructuredLogTest, TextValuesAreQuotedWheneverTheBareFormIsAmbiguous) {
+  StructuredLog::SetFormat(LogFormat::TEXT);
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"plain", "plain"},
+      {"", R"("")"},
+      {"a b", R"("a b")"},
+      {"a=b", R"("a=b")"},
+      {R"(a"b)", R"("a\"b")"},
+      {"a\rb", R"("a\rb")"},
+      {"a\tb", R"("a\tb")"},
+      {"a\nb", R"("a\nb")"},
+      {"a\x1b[31m", R"("a\u001b[31m")"},
+      {R"(C:\dir)", R"(C:\dir)"},
+      {"\xE3\x81\x82", "\xE3\x81\x82"},
+      {"a\xff", "a\xEF\xBF\xBD"},
+  };
+  std::string expected;
+  for (const auto& [value, rendered] : cases) {
+    StructuredLog().Event("e").Field("k", value).Info();
+    expected += "event=e k=" + rendered + "\n";
+  }
+  EXPECT_EQ(GetLogOutput(), expected);
+  StructuredLog::SetFormat(LogFormat::JSON);
 }
