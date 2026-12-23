@@ -15,6 +15,7 @@
 
 #include "index/index.h"
 #include "query/query_parser.h"
+#include "server/operation_coordinator.h"
 #include "server/response_formatter.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
@@ -211,6 +212,31 @@ TEST_F(DebugHandlerTest, OptimizeBlockedWhenAlreadyRunning) {
 
   // Verify flag remained true
   EXPECT_TRUE(optimization_in_progress_);
+}
+
+// A SYNC can take the slot after the handler's own check for one has passed.
+TEST_F(DebugHandlerTest, OptimizeRefusalNamesTheOperationHoldingTheSlot) {
+  OperationCoordinator coordinator;
+  handler_ctx_->operation_coordinator = &coordinator;
+  query::Query query;
+  query.type = query::QueryType::OPTIMIZE;
+  query.table = "test_table";
+
+  {
+    const auto sync = coordinator.Acquire(LongOperation::kSync, "start SYNC", "articles");
+    ASSERT_TRUE(sync);
+    EXPECT_EQ(handler_->Handle(query, conn_ctx_),
+              "ERROR 4011 Cannot optimize while SYNC is in progress for tables: articles");
+  }
+  {
+    const auto dump = coordinator.Acquire(LongOperation::kDumpSave, "save dump", "a.dmp");
+    ASSERT_TRUE(dump);
+    EXPECT_EQ(handler_->Handle(query, conn_ctx_), "ERROR 6030 Cannot optimize while DUMP SAVE (a.dmp) is in progress");
+  }
+  EXPECT_EQ(handler_->Handle(query, conn_ctx_).rfind("OK OPTIMIZED", 0), 0U);
+
+  coordinator.BlockNewOperationsForShutdown();
+  EXPECT_EQ(handler_->Handle(query, conn_ctx_), "ERROR 6027 Cannot optimize for 'test_table': server is shutting down");
 }
 
 TEST_F(DebugHandlerTest, OptimizeAllowedWhenNoBlockingOperations) {

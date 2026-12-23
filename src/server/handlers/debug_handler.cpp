@@ -62,11 +62,9 @@ std::string DebugHandler::Handle(const query::Query& query, ConnectionContext& c
       OperationCoordinator::Token operation_token;
       if (ctx_.operation_coordinator != nullptr) {
         const std::string operation_detail = query.table.empty() ? "all tables" : query.table;
-        auto acquired = ctx_.operation_coordinator->TryAcquire(LongOperation::kOptimize, operation_detail);
-        if (!acquired.has_value()) {
-          return ResponseFormatter::FormatError(
-              "Cannot optimize while " + ctx_.operation_coordinator->DescribeActive() + " is in progress",
-              mygram::utils::ErrorCode::kServerBusy);
+        auto acquired = ctx_.operation_coordinator->Acquire(LongOperation::kOptimize, ops::kOptimize, operation_detail);
+        if (!acquired) {
+          return ResponseFormatter::FormatError(acquired.error());
         }
         operation_token = std::move(*acquired);
       }
