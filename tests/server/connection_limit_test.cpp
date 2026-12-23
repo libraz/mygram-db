@@ -17,6 +17,8 @@
 #include <thread>
 #include <vector>
 
+#include "config/config.h"
+#include "server/http_server.h"
 #include "server/tcp_server.h"
 #include "utils/network_utils.h"
 
@@ -261,15 +263,14 @@ TEST_F(ConnectionLimitTest, ACLRejectionTakesPrecedence) {
   EXPECT_TRUE(server.Stop());
 }
 
-// Test: Default max_connections value
-TEST_F(ConnectionLimitTest, DefaultMaxConnectionsValue) {
-  ServerConfig config;
-  config.host = "127.0.0.1";
-  config.port = 0;
-  config.allow_cidrs = {"127.0.0.1/32"};
-  // Note: max_connections should default to kDefaultMaxConnections (10000)
-
-  EXPECT_EQ(config.max_connections, kDefaultMaxConnections);
+// spec/config-keys.md documents 10000 for both listeners, and a server built
+// from a bare ServerConfig must match one built from the configuration file.
+TEST(ConnectionLimitDefaultTest, EveryConfigStructUsesTheDocumentedDefault) {
+  constexpr int kDocumentedDefault = 10000;
+  EXPECT_EQ(ServerConfig{}.max_connections, kDocumentedDefault);
+  EXPECT_EQ(HttpServerConfig{}.max_connections, kDocumentedDefault);
+  EXPECT_EQ(config::ApiConfig{}.tcp.max_connections, kDocumentedDefault);
+  EXPECT_EQ(config::ApiConfig{}.http.max_connections, kDocumentedDefault);
 }
 
 // Test: Connection limit with graceful shutdown
