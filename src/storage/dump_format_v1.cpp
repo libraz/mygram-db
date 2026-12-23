@@ -855,8 +855,11 @@ Expected<void, Error> ReadDumpV1(
       LogStorageError("deserialize_config", filepath, result.error().message());
       return result;
     }
+    uint32_t text_normalization_form = kUnrecordedTextNormalizationForm;
     if ((header.flags & dump_format::flags_v1::kHasCompatibilityMetadata) != 0U) {
-      if (auto result = DeserializeCompatibilityMetadata(config_stream, loaded_config); !result) {
+      if (auto result =
+              DeserializeCompatibilityMetadata(config_stream, loaded_config, nullptr, &text_normalization_form);
+          !result) {
         LogStorageError("deserialize_compatibility_metadata", filepath, result.error().message());
         return result;
       }
@@ -1107,6 +1110,11 @@ Expected<void, Error> ReadDumpV1(
       }
     }
 
+    if (auto result = dump_internal::ConvertTextNormalization(pending_table_loads, text_normalization_form,
+                                                              restore_limits.memory_budget_bytes, cancelled, filepath);
+        !result) {
+      return result;
+    }
     if (before_install) {
       before_install();
     }

@@ -10,6 +10,7 @@
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v1_internal.h"
 #include "utils/binary_io.h"
+#include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::storage::dump_v1 {
@@ -841,9 +842,18 @@ Expected<void, Error> DeserializeConfig(std::istream& input_stream, config::Conf
   return {};
 }
 
+namespace {
+
+// Version 1 holds memory.verify_text, 2 appends the source server UUID, and 3
+// appends the text normalization form.
+constexpr uint32_t kFirstMetadataVersionWithSourceUuid = 2;
+constexpr uint32_t kFirstMetadataVersionWithTextForm = 3;
+constexpr uint32_t kCompatibilityMetadataVersion = 3;
+
+}  // namespace
+
 Expected<void, Error> SerializeCompatibilityMetadata(std::ostream& output_stream, const config::Config& config,
                                                      std::string_view source_server_uuid) {
-  constexpr uint32_t kCompatibilityMetadataVersion = 2;
   if (auto result = ValidateSerializedString("memory.verify_text", config.memory.verify_text, kMaxIdentifierLength);
       !result) {
     return result;
@@ -863,18 +873,20 @@ Expected<void, Error> SerializeCompatibilityMetadata(std::ostream& output_stream
   if (!WriteString(output_stream, std::string(source_server_uuid))) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write source server UUID"));
   }
+  if (!WriteBinary(output_stream, mygramdb::utils::kTextNormalizationForm)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write text normalization form"));
+  }
   return {};
 }
 
 Expected<void, Error> DeserializeCompatibilityMetadata(std::istream& input_stream, config::Config& config,
-                                                       DumpSourceIdentity* source_identity) {
-  constexpr uint32_t kLegacyCompatibilityMetadataVersion = 1;
-  constexpr uint32_t kCompatibilityMetadataVersion = 2;
+                                                       DumpSourceIdentity* source_identity,
+                                                       uint32_t* text_normalization_form) {
   uint32_t version = 0;
   if (!ReadBinary(input_stream, version)) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read compatibility metadata version"));
   }
-  if (version != kLegacyCompatibilityMetadataVersion && version != kCompatibilityMetadataVersion) {
+  if (version == 0 || version > kCompatibilityMetadataVersion) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageVersionMismatch,
                                     "Unsupported compatibility metadata version: " + std::to_string(version)));
   }
@@ -885,7 +897,7 @@ Expected<void, Error> DeserializeCompatibilityMetadata(std::istream& input_strea
     // Version 1 predates the field, so it leaves the source unknown.
     *source_identity = {};
   }
-  if (version == kCompatibilityMetadataVersion) {
+  if (version >= kFirstMetadataVersionWithSourceUuid) {
     std::string loaded_source_server_uuid;
     if (!ReadString(input_stream, loaded_source_server_uuid, kMaxConfigValueLength)) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read source server UUID"));
@@ -894,6 +906,17 @@ Expected<void, Error> DeserializeCompatibilityMetadata(std::istream& input_strea
       source_identity->recorded = true;
       source_identity->uuid = std::move(loaded_source_server_uuid);
     }
+  }
+  uint32_t loaded_form = kUnrecordedTextNormalizationForm;
+  if (version >= kFirstMetadataVersionWithTextForm && !ReadBinary(input_stream, loaded_form)) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read text normalization form"));
+  }
+  if (loaded_form == 0 || loaded_form > mygramdb::utils::kTextNormalizationForm) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageVersionMismatch,
+                                    "Unsupported text normalization form: " + std::to_string(loaded_form)));
+  }
+  if (text_normalization_form != nullptr) {
+    *text_normalization_form = loaded_form;
   }
   return {};
 }

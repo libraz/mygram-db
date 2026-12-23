@@ -122,9 +122,9 @@ class DumpConfigValidationCallback {
 /**
  * @brief Tells a restore to give up; returns true once it is no longer wanted.
  *
- * Asked before each section, between a table's index and its documents, and a
- * last time before the validation callback. A restore that gives up returns
- * kCancelled and has changed nothing; from the validation on it runs to its end.
+ * Asked before each section, between a table's index and its documents, before
+ * the validation callback, and before every batch of a text conversion. A
+ * restore that gives up returns kCancelled and has changed nothing.
  * Not asked within the file CRC pass or while one index or document section decodes.
  */
 using DumpCancellationCallback = std::function<bool()>;
@@ -229,6 +229,9 @@ Expected<void, Error> SerializeConfig(std::ostream& output_stream, const config:
  */
 Expected<void, Error> DeserializeConfig(std::istream& input_stream, config::Config& config);
 
+/// Text normalization form of a dump that records none.
+inline constexpr uint32_t kUnrecordedTextNormalizationForm = 1;
+
 /** Serialize/deserialize versioned semantic compatibility metadata. */
 Expected<void, Error> SerializeCompatibilityMetadata(std::ostream& output_stream, const config::Config& config,
                                                      std::string_view source_server_uuid = {});
@@ -236,9 +239,12 @@ Expected<void, Error> SerializeCompatibilityMetadata(std::ostream& output_stream
  * @param source_identity Optional output for the recorded MySQL source. Left
  *                        unrecorded for metadata versions that predate the
  *                        field.
+ * @param text_normalization_form Optional output for the form of the dump's
+ *                        normalized text. A form newer than this build's is refused.
  */
 Expected<void, Error> DeserializeCompatibilityMetadata(std::istream& input_stream, config::Config& config,
-                                                       DumpSourceIdentity* source_identity = nullptr);
+                                                       DumpSourceIdentity* source_identity = nullptr,
+                                                       uint32_t* text_normalization_form = nullptr);
 
 /**
  * @brief Serialize DumpStatistics to output stream

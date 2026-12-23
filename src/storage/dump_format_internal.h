@@ -237,10 +237,23 @@ struct PendingTableLoad {
   std::unique_ptr<DocumentStore> loaded_doc_store;
 };
 
+/// An empty index with the settings of @p target, to be filled before it replaces @p target.
+std::unique_ptr<index::Index> MakeStagedIndex(const index::Index& target);
 Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream);
 Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream);
 /// kCancelled once @p cancelled asks the restore of @p filepath to give up.
 Expected<void, Error> CheckNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath);
+
+/**
+ * Convert staged tables whose text a dump holds in an older normalization form.
+ *
+ * Asks @p cancelled before every batch of documents. Refuses with
+ * kStorageVersionMismatch a table that lacks the text to convert it, and with
+ * kStorageDumpReadError tables that outgrow @p memory_budget_bytes.
+ */
+Expected<void, Error> ConvertTextNormalization(std::vector<PendingTableLoad>& tables, uint32_t dump_form,
+                                               uint64_t memory_budget_bytes, const std::function<bool()>& cancelled,
+                                               const std::string& filepath);
 
 Expected<void, Error> ApplyPendingTableLoads(const std::vector<PendingTableLoad>& pending_loads);
 Expected<void, Error> ValidateDumpTableSet(

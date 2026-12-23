@@ -191,6 +191,21 @@ gtest_discover_tests(dump_format_v1_test
   PROPERTIES RESOURCE_LOCK storage_io
 )
 
+# Dump text normalization conversion tests
+add_executable(dump_text_conversion_test
+  dump_text_conversion_test.cpp
+)
+
+target_link_libraries(dump_text_conversion_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+gtest_discover_tests(dump_text_conversion_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Dump restore cancellation tests
 add_executable(dump_restore_cancellation_test
   dump_restore_cancellation_test.cpp

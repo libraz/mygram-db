@@ -137,7 +137,8 @@ Both readers additionally enforce `RestoreLimits` — a memory budget and a per-
 | MySQL `host` / `port` / `database` | config section (`src/storage/dump_format_v1_config.cpp`) | Yes, by both load paths (`src/server/handlers/dump_handler.cpp`, `src/app/server_orchestrator.cpp`) |
 | MySQL `user` / `password` | **Not recorded.** Empty strings are written in their place by design (`src/storage/dump_format_v1_config.cpp`) | n/a |
 | `memory.verify_text` | compatibility metadata (`src/storage/dump_format_v1_config.cpp`) | Yes (§4) |
-| MySQL source server UUID | compatibility metadata v2 (`src/storage/dump_format_v1_config.cpp`) | Yes, when the dump records one (§4.3) |
+| MySQL source server UUID | compatibility metadata v2 and v3 (`src/storage/dump_format_v1_config.cpp`) | Yes, when the dump records one (§4.3) |
+| Text normalization form | compatibility metadata v3 (`src/storage/dump_format_v1_config.cpp`) | Yes. An older form is converted or refused (§4.4) |
 | Tokenizer and normalization settings | config section, per table (`src/storage/dump_format_v1_config.cpp`) | Yes (§4) |
 | `DumpStatistics`, `TableStatistics` | optional sections (`src/storage/dump_format.h`) | No. Descriptive only |
 
@@ -271,10 +272,12 @@ Only version 3 is written (`src/storage/document_store_persistence.cpp`). Versio
 | Document store payload | 0, or 4 and above | No | **No** | `src/storage/document_store_persistence.cpp` → `kStorageCorrupted` "Unsupported document store file version" |
 | Document store payload | any version, wrong magic | n/a | **No** | `src/storage/document_store_persistence.cpp` → `kStorageCorrupted` "Invalid document store file format (bad magic number)" |
 | Compatibility metadata | 1 | No | **Yes**. Records no source server UUID, which §4.3 treats as an unknown source | — |
-| Compatibility metadata | 2 | **Yes** (`src/storage/dump_format_v1_config.cpp`) | **Yes** | — |
+| Compatibility metadata | 2 | No | **Yes**. Records no text normalization form, which §4.4 treats as form 1 | — |
+| Compatibility metadata | 3 | **Yes** (`src/storage/dump_format_v1_config.cpp`) | **Yes** | — |
+| Compatibility metadata | 3 with a text normalization form of 0, or above the one this build produces | No | **No** | `src/storage/dump_format_v1_config.cpp` → `kStorageVersionMismatch` "Unsupported text normalization form" |
 | Compatibility metadata | anything else | No | **No** | `src/storage/dump_format_v1_config.cpp` → `kStorageVersionMismatch` "Unsupported compatibility metadata version" |
 
-Compatibility metadata version 1 carries only `memory.verify_text`; version 2 appends the MySQL source server UUID (`src/storage/dump_format_v1_config.cpp`).
+Compatibility metadata version 1 carries only `memory.verify_text`; version 2 appends the MySQL source server UUID, and version 3 appends the text normalization form as a `uint32` (`src/storage/dump_format_v1_config.cpp`).
 
 ### 4.3 Load-time refusals that apply on top of container acceptance
 
@@ -284,7 +287,7 @@ Container acceptance is necessary but not sufficient. Both server load paths ins
 
 Which dumps carry the field at all:
 
-- Only compatibility metadata version 2 records it (`src/storage/dump_format_v1_config.cpp`); version 1 leaves the source unrecorded.
+- Compatibility metadata versions 2 and 3 record it (`src/storage/dump_format_v1_config.cpp`); version 1 leaves the source unrecorded.
 - A V1 container never carries one whatever its metadata version says, because `ReadDumpV1` has no output parameter for it (`src/storage/dump_format_v1.h`) and the dispatcher leaves the field unrecorded before dispatching (`src/storage/dump_format_v2.cpp`).
 
 The rule those two paths then apply:
@@ -293,6 +296,27 @@ The rule those two paths then apply:
 - **A dump that recorded an empty UUID is refused** whenever the running server has one (`src/storage/dump_source_identity.h`), with the message `dump does not record its MySQL source server UUID`. The UUID passed to `WriteDump` comes from the binlog reader (`src/server/handlers/dump_handler.cpp`, `src/server/snapshot_scheduler.cpp`), so this is a dump taken with no binlog reader attached, or by a build without `USE_MYSQL`.
 - **A dump whose recorded UUID differs from the running server's is refused** (`src/storage/dump_source_identity.h`), with the message `dump MySQL source server UUID does not match the running MySQL source`.
 - **When the running server's own UUID is unknown the check is skipped** (`src/storage/dump_source_identity.h`). For `DUMP LOAD` that is the case with no binlog reader attached (`src/server/handlers/dump_handler.cpp`); startup restore reaches the validator only once `GetServerUUID` has succeeded (`src/app/server_orchestrator.cpp`).
+
+### 4.4 Text normalization form
+
+The text an index holds depends on the normalization settings and on the normalizer itself. `kTextNormalizationForm` (`src/utils/string_utils.h`) numbers what the normalizer produces, and a dump records it whatever its settings are. A dump that records none has form 1. The current form is 2: under `memory.normalize.width = narrow` it keeps a voiced kana as one character, where form 1 split it into two halfwidth characters. The two forms are identical under `keep` and `wide`.
+
+A dump with an older form is converted while it loads, for every table whose width is `narrow` (`src/storage/dump_text_conversion.cpp`). The conversion runs after the validation of §4.3 and before any live table is replaced, so a dump refused there does not pay for it. The text of each document comes from the first of these that applies:
+
+1. the stored original text, normalized again;
+2. the stored normalized text, normalized again, when `memory.normalize.nfkc` is on;
+3. empty, when the dump stores no text for the document and the index holds no posting for it, which is how an empty or NULL value is stored.
+
+What happens to the table follows from that:
+
+- Every text is determined and none changes: the table is used as it was read.
+- Every text is determined and at least one changes: the stored normalized texts are replaced and the index is built again from them.
+- A text is not determined, `memory.normalize.nfkc` is on, and no n-gram of the index changes under the current form: the postings stay, and the stored normalized texts that are determined are replaced.
+- Otherwise the load is refused with `kStorageVersionMismatch` (5005) and the message `dump was written with an older text normalization and does not hold the text needed to convert it; rebuild from the source database`.
+
+The converted tables must fit `dump.restore_memory_budget_mb` together, or the load is refused with `kStorageDumpReadError` (5011). Either refusal, and a shutdown during the conversion, leaves live table state and the dump file untouched.
+
+The dump file is never rewritten, so every load converts again until a `DUMP SAVE` replaces the file. Each conversion that changes a table logs `dump_text_normalization_converted`. A release that predates compatibility metadata version 3 refuses a dump that records a form.
 
 ## 5. Configuration compatibility on load
 

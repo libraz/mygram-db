@@ -26,6 +26,14 @@ struct DumpLoadAccess {
     DocumentStore* loaded_doc_store = nullptr;
   };
 
+  /// Whether @p predicate holds for any term of @p index.
+  template <typename Predicate>
+  [[nodiscard]] static bool AnyTerm(const index::Index& index, const Predicate& predicate) {
+    std::shared_lock lock(index.postings_mutex_);
+    return std::any_of(index.term_postings_.begin(), index.term_postings_.end(),
+                       [&predicate](const auto& entry) { return predicate(entry.first); });
+  }
+
   [[nodiscard]] static bool ReplaceLoadedTables(std::vector<LoadedTableReplacement> replacements) {
     std::sort(replacements.begin(), replacements.end(),
               [](const auto& lhs, const auto& rhs) { return lhs.table_name < rhs.table_name; });

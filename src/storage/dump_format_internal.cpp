@@ -418,11 +418,14 @@ PrefixedInputStream::PrefixedInputStream(std::string prefix, std::istream& rest)
   rdbuf(&buffer_);
 }
 
+std::unique_ptr<index::Index> MakeStagedIndex(const index::Index& target) {
+  return std::make_unique<index::Index>(target.GetNgramSize(), target.GetKanjiNgramSize(), target.GetRoaringThreshold(),
+                                        target.GetCrossBoundaryNgrams(), target.GetNormalizeNfkc(),
+                                        target.GetNormalizeWidth(), target.GetNormalizeLower());
+}
+
 Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream) {
-  auto loaded_index = std::make_unique<index::Index>(
-      pending.index->GetNgramSize(), pending.index->GetKanjiNgramSize(), pending.index->GetRoaringThreshold(),
-      pending.index->GetCrossBoundaryNgrams(), pending.index->GetNormalizeNfkc(), pending.index->GetNormalizeWidth(),
-      pending.index->GetNormalizeLower());
+  auto loaded_index = MakeStagedIndex(*pending.index);
   if (auto result = loaded_index->LoadFromStream(index_stream); !result) {
     return MakeUnexpected(
         MakeError(ErrorCode::kStorageDumpReadError, "LoadFromStream failed for index", result.error().message()));

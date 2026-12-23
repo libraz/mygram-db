@@ -1174,6 +1174,7 @@ Expected<void, Error> ReadDumpV2(
     // Read sections
     bool config_found = false;
     bool compatibility_metadata_found = false;
+    uint32_t text_normalization_form = dump_v1::kUnrecordedTextNormalizationForm;
     bool statistics_found = false;
     config::Config loaded_config;
     DumpStatistics loaded_stats;
@@ -1249,8 +1250,8 @@ Expected<void, Error> ReadDumpV2(
                                             "V2 CompatibilityMetadata section must follow the Config section"));
           }
           BoundedInputStream compatibility_stream(section_stream, envelope.data_length);
-          if (auto result =
-                  dump_v1::DeserializeCompatibilityMetadata(compatibility_stream, loaded_config, source_identity);
+          if (auto result = dump_v1::DeserializeCompatibilityMetadata(compatibility_stream, loaded_config,
+                                                                      source_identity, &text_normalization_form);
               !result) {
             LogStorageError("deserialize_compatibility_metadata_v2", filepath, result.error().message());
             return result;
@@ -1511,6 +1512,11 @@ Expected<void, Error> ReadDumpV2(
     }
 
     std::string loaded_gtid = std::move(header.gtid);
+    if (auto result = dump_internal::ConvertTextNormalization(pending_table_loads, text_normalization_form,
+                                                              restore_limits.memory_budget_bytes, cancelled, filepath);
+        !result) {
+      return result;
+    }
     if (before_install) {
       before_install();
     }
