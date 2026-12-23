@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "config/config.h"
+#include "mysql/binlog_replay_obstacles.h"
 #include "server/operation_coordinator.h"
 #include "server/replication_pause_counter.h"
 #include "server/server_types.h"
@@ -80,32 +81,40 @@ struct SyncState {
 namespace internal {
 
 /**
- * @brief Whether replication stopped on an event this build cannot decode
+ * @brief Why a SYNC of @p table cannot resume replication where it stopped
  *
- * Such an event is written into the binlog, so it is still there after the
- * server setting that produced it is changed. It is the one stop reason a
- * replay cannot get past, which is why it selects a different restart point.
+ * The automatic initial load only acts on an undecodable event: skipping an
+ * interval costs the other tables its commits, which is an operator's decision.
  *
- * @param reader Reader to inspect; a null reader is not stalled
+ * @param reader Reader that is not running; null has no obstacle
  */
-[[nodiscard]] bool StalledOnUndecodableEvent(const mysql::IBinlogReader* reader);
+[[nodiscard]] std::optional<mysql::ReplayObstacle> SyncReplayObstacle(const mysql::IBinlogReader* reader,
+                                                                      const std::string& table, SyncOrigin origin);
 
 /**
  * @brief Position replication resumes from once a SYNC has swapped in its snapshot
  *
  * Normally the drained pre-SYNC position, so tables other than the synced one
- * do not lose commits made while the snapshot was being built. When the stream
- * is stalled on an undecodable event that interval cannot be replayed at all,
- * and the snapshot marker is the only position the stream can move forward
- * from.
+ * do not lose commits made while the snapshot was being built. When that
+ * position cannot be replayed from, the snapshot marker is the only one the
+ * stream can move forward from.
  *
- * @param stalled_on_undecodable_event Result of StalledOnUndecodableEvent()
+ * @param drained_is_replayable Whether SyncReplayObstacle() found nothing
  * @param snapshot_gtid Position the candidate snapshot is consistent at
  * @param drained_gtid Position replication had applied before the SYNC
  */
-[[nodiscard]] const std::string& ChooseSyncRestartGtid(bool stalled_on_undecodable_event,
-                                                       const std::string& snapshot_gtid,
+[[nodiscard]] const std::string& ChooseSyncRestartGtid(bool drained_is_replayable, const std::string& snapshot_gtid,
                                                        const std::string& drained_gtid);
+
+/**
+ * @brief The error a SYNC reports when replication did not reach its snapshot
+ *
+ * Read before the roll-back, which clears the reader's error.
+ *
+ * @param wait_error Failure seen by the SYNC, used when the reader has not stopped on an error of its own
+ */
+[[nodiscard]] mygram::utils::Error SyncHandoffError(const mysql::IBinlogReader& reader,
+                                                    const mygram::utils::Error& wait_error);
 
 }  // namespace internal
 

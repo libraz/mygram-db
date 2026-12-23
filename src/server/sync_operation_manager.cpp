@@ -103,19 +103,35 @@ class OutcomeReporter {
 
 namespace internal {
 
-bool StalledOnUndecodableEvent(const mysql::IBinlogReader* reader) {
-  return reader != nullptr && reader->GetLastErrorCode() == mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent;
+std::optional<mysql::ReplayObstacle> SyncReplayObstacle(const mysql::IBinlogReader* reader, const std::string& table,
+                                                        SyncOrigin origin) {
+  if (reader == nullptr) {
+    return std::nullopt;
+  }
+  auto obstacle = reader->ReplayObstacleForSync(table);
+  if (origin == SyncOrigin::kStartupLoader && obstacle != mysql::ReplayObstacle::kUndecodableEvent) {
+    return std::nullopt;
+  }
+  return obstacle;
 }
 
-const std::string& ChooseSyncRestartGtid(bool stalled_on_undecodable_event, const std::string& snapshot_gtid,
+const std::string& ChooseSyncRestartGtid(bool drained_is_replayable, const std::string& snapshot_gtid,
                                          const std::string& drained_gtid) {
   // An empty snapshot marker carries no position, so it cannot be used to skip
   // anything; fall back to the drained position and let the stream stall again
   // rather than resume from the beginning of the binlog.
-  if (stalled_on_undecodable_event && !snapshot_gtid.empty()) {
+  if (!drained_is_replayable && !snapshot_gtid.empty()) {
     return snapshot_gtid;
   }
   return drained_gtid;
+}
+
+mygram::utils::Error SyncHandoffError(const mysql::IBinlogReader& reader, const mygram::utils::Error& wait_error) {
+  const auto code = reader.GetLastErrorCode();
+  if (reader.IsRunning() || code == mygram::utils::ErrorCode::kSuccess) {
+    return wait_error;
+  }
+  return mygram::utils::MakeError(code, reader.GetLastError());
 }
 
 }  // namespace internal
@@ -762,7 +778,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
   // Declared before the try block so they are accessible in catch.
   mysql::IBinlogReader* reader = binlog_reader_;
   bool replication_was_running = false;
-  bool stalled_on_undecodable_event = false;
+  std::optional<mysql::ReplayObstacle> replay_obstacle;
   std::string saved_gtid;
   std::optional<replication_pause::Scope> replication_pause_scope;
   TableContext* live_ctx = nullptr;
@@ -882,12 +898,9 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     // Save the current GTID so we can restore replication if SYNC is
     // cancelled or fails.
     //
-    // One stop reason makes the drained GTID unusable as a restart point: an
-    // event whose encoding this build cannot decode. Such an event stays in the
-    // binlog whatever the server setting that produced it is changed to, so
-    // replaying from before it stops the stream again at the same position.
-    // Read the reason here, before the restart path clears it.
-    stalled_on_undecodable_event = current_config->replication.enable && internal::StalledOnUndecodableEvent(reader);
+    // The drained GTID is unusable as a restart point when replaying from it
+    // would only stop again. The reader is asked once it has stopped, because
+    // it may stop on such an event up to the last moment.
     if (current_config->replication.enable && reader != nullptr && reader->IsRunning()) {
       if (replication_pause_counter_ != nullptr) {
         replication_pause_scope.emplace(*replication_pause_counter_);
@@ -923,6 +936,9 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
       // backlog. The target watermark below makes replay from this position
       // safe even after a schema-incompatible stop.
       saved_gtid = reader->GetCurrentGTID();
+    }
+    if (current_config->replication.enable) {
+      replay_obstacle = internal::SyncReplayObstacle(reader, table_name, origin);
     }
 
     // Build the initial load off to the side. Failure or cancellation simply
@@ -1066,23 +1082,21 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
           .Field("gtid", gtid)
           .Info();
 
-      // The one exception is a stream stalled on an event it cannot decode.
-      // Replaying that interval cannot succeed, so the snapshot marker is the
-      // only position the stream can move forward from. Non-target tables lose
-      // the interval, but they were never going to receive it: the stream could
-      // not have crossed the event to deliver it. Each of them needs its own
-      // SYNC, which the stop reason tells the operator to run.
-      const std::string& restart_gtid = internal::ChooseSyncRestartGtid(stalled_on_undecodable_event, gtid, saved_gtid);
-      const bool skipped_undecodable_interval = restart_gtid != saved_gtid;
-      if (skipped_undecodable_interval) {
+      // The exception is a position that cannot be replayed from, where the
+      // snapshot marker is the only one the stream can move forward from.
+      // Non-target tables lose the interval, but the stream could not have
+      // crossed it to deliver it. Each of them needs its own SYNC.
+      const std::string& restart_gtid = internal::ChooseSyncRestartGtid(!replay_obstacle.has_value(), gtid, saved_gtid);
+      if (replay_obstacle.has_value() && restart_gtid != saved_gtid) {
         mygram::utils::StructuredLog()
             .Event("sync_skipping_undecodable_interval")
             .Field(log_fields::kFieldTable, table_name)
+            .Field("reason", mysql::ToString(*replay_obstacle))
             .Field("stalled_gtid", saved_gtid)
             .Field("restart_gtid", gtid)
             .Field("message",
-                   "Replication restarts past an undecodable event; tables other than this one must be synced "
-                   "to pick up what the skipped interval wrote")
+                   "Replication restarts past an interval it cannot replay; tables other than this one must be "
+                   "synced to pick up what that interval wrote")
             .Warn();
       }
       const bool replication_handed_off = current_config->replication.enable && reader != nullptr;
@@ -1171,6 +1185,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         }
 
         if (handoff_error.has_value()) {
+          handoff_error = internal::SyncHandoffError(*reader, *handoff_error);
           // Do not expose a snapshot whose replication hand-off failed. Swap
           // the exact previous states back into place before reporting failure.
           const auto restart_error = roll_back_swap("sync_swap_rollback");
@@ -1251,6 +1266,9 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         return;
       }
       live_state_swapped = false;
+      if (replication_started) {
+        reader->ForgetReplayObstacles();
+      }
 
       if (completion_callback_) {
         completion_callback_(table_name);

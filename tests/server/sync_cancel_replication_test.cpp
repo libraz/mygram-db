@@ -14,6 +14,7 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <vector>
@@ -84,6 +85,17 @@ class MockBinlogReader : public mysql::IBinlogReader {
 
   void SetLastErrorForTest(const mygram::utils::Error& error) { last_error_ = error; }
 
+  std::optional<mysql::ReplayObstacle> ReplayObstacleForSync(const std::string& table) const override {
+    (void)table;
+    obstacle_queries_while_running_.push_back(running_);
+    return obstacle_;
+  }
+  void ForgetReplayObstacles() override { ++forget_count_; }
+
+  void SetReplayObstacle(mysql::ReplayObstacle obstacle) { obstacle_ = obstacle; }
+  const std::vector<bool>& obstacle_queries_while_running() const { return obstacle_queries_while_running_; }
+  int forget_count() const { return forget_count_; }
+
   uint64_t GetProcessedEvents() const override { return 0; }
 
   size_t GetQueueSize() const override { return 0; }
@@ -106,6 +118,9 @@ class MockBinlogReader : public mysql::IBinlogReader {
   bool running_ = false;
   bool start_should_fail_ = false;
   mygram::utils::Error last_error_;
+  std::optional<mysql::ReplayObstacle> obstacle_;
+  mutable std::vector<bool> obstacle_queries_while_running_;
+  int forget_count_ = 0;
   std::string current_gtid_;
   int start_call_count_ = 0;
   int stop_call_count_ = 0;
@@ -444,49 +459,62 @@ TEST_F(SyncCancelReplicationTest, NullReaderDoesNotCrash) {
   SUCCEED();
 }
 
-/**
- * @brief Only an undecodable event moves the restart point off the drained position
- *
- * Every other stop reason can be replayed once its cause is corrected, so the
- * drained position stays the lower bound that protects tables the SYNC did not
- * rebuild.
- */
-TEST_F(SyncCancelReplicationTest, OnlyAnUndecodableEventStallSelectsTheSnapshotRestartPoint) {
-  EXPECT_FALSE(internal::StalledOnUndecodableEvent(nullptr));
-  EXPECT_FALSE(internal::StalledOnUndecodableEvent(mock_reader_.get())) << "a reader with no error is not stalled";
+TEST_F(SyncCancelReplicationTest, AnObstacleTheReaderReportsSelectsTheSnapshotRestartPoint) {
+  EXPECT_FALSE(internal::SyncReplayObstacle(nullptr, "test_table", SyncOrigin::kOperator).has_value());
+  EXPECT_FALSE(internal::SyncReplayObstacle(mock_reader_.get(), "test_table", SyncOrigin::kOperator).has_value());
+
+  using mysql::ReplayObstacle;
+  for (const auto reason : {ReplayObstacle::kUndecodableEvent, ReplayObstacle::kPurged, ReplayObstacle::kSourceReset,
+                            ReplayObstacle::kDdl, ReplayObstacle::kRepeatLimit}) {
+    SCOPED_TRACE(mysql::ToString(reason));
+    mock_reader_->SetReplayObstacle(reason);
+    EXPECT_EQ(internal::SyncReplayObstacle(mock_reader_.get(), "test_table", SyncOrigin::kOperator), reason);
+    EXPECT_EQ(internal::SyncReplayObstacle(mock_reader_.get(), "test_table", SyncOrigin::kStartupLoader).has_value(),
+              reason == ReplayObstacle::kUndecodableEvent)
+        << "the automatic load must not cost other tables their commits";
+  }
+}
+
+TEST_F(SyncCancelReplicationTest, AStoppedReaderNamesTheHandoffFailure) {
+  using mygram::utils::ErrorCode;
+  const auto wait_error = mygram::utils::MakeError(ErrorCode::kMySQLBinlogError, "stopped before reaching the GTID");
+
+  EXPECT_EQ(internal::SyncHandoffError(*mock_reader_, wait_error).message(), wait_error.message());
 
   mock_reader_->SetLastErrorForTest(
-      mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLInvalidSchema, "SCHEMA_INCOMPATIBLE"));
-  EXPECT_FALSE(internal::StalledOnUndecodableEvent(mock_reader_.get()))
-      << "a schema stop is repaired at the source, so its interval can still be replayed";
+      mygram::utils::MakeError(ErrorCode::kMySQLInvalidSchema, "configured table was dropped (table db.b)"));
+  const auto stopped = internal::SyncHandoffError(*mock_reader_, wait_error);
+  EXPECT_EQ(stopped.code(), ErrorCode::kMySQLInvalidSchema);
+  EXPECT_NE(stopped.message().find("db.b"), std::string::npos);
 
-  mock_reader_->SetLastErrorForTest(
-      mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLDisconnected, "connection lost"));
-  EXPECT_FALSE(internal::StalledOnUndecodableEvent(mock_reader_.get()));
+  mock_reader_->SetRunning(true);
+  EXPECT_EQ(internal::SyncHandoffError(*mock_reader_, wait_error).code(), ErrorCode::kMySQLBinlogError)
+      << "a running reader is only late";
+}
 
-  mock_reader_->SetLastErrorForTest(
-      mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent, "compressed event"));
-  EXPECT_TRUE(internal::StalledOnUndecodableEvent(mock_reader_.get()));
+TEST_F(SyncTerminalStateTest, TheReaderIsAskedAfterItStoppedAndKeepsItsObstacleWhenTheSyncFails) {
+  RunSync();
+
+  ASSERT_EQ(mock_reader_->obstacle_queries_while_running().size(), 1U) << manager_->GetSyncStatus();
+  EXPECT_FALSE(mock_reader_->obstacle_queries_while_running().front());
+  EXPECT_EQ(mock_reader_->forget_count(), 0);
 }
 
 /**
- * @brief The stalled restart point advances past the event, and only then
- *
- * Restarting a stalled stream from the drained position replays the event that
- * stopped it, which is what makes the stall permanent.
+ * @brief The restart point moves to the snapshot only when the drained position cannot be replayed from
  */
 TEST_F(SyncCancelReplicationTest, StalledSyncRestartsAfterTheSnapshotInsteadOfReplayingTheEvent) {
   const std::string drained = "0-1-188";
   const std::string snapshot = "0-1-189";
 
-  EXPECT_EQ(internal::ChooseSyncRestartGtid(false, snapshot, drained), drained)
+  EXPECT_EQ(internal::ChooseSyncRestartGtid(true, snapshot, drained), drained)
       << "an ordinary SYNC must not skip the interval other tables still need";
-  EXPECT_EQ(internal::ChooseSyncRestartGtid(true, snapshot, drained), snapshot)
+  EXPECT_EQ(internal::ChooseSyncRestartGtid(false, snapshot, drained), snapshot)
       << "restarting a stalled stream from the drained position replays the event that stalled it";
 
   // Without a snapshot marker there is no position to skip to, and resuming
   // from an empty GTID would replay the binlog from its start.
-  EXPECT_EQ(internal::ChooseSyncRestartGtid(true, "", drained), drained);
+  EXPECT_EQ(internal::ChooseSyncRestartGtid(false, "", drained), drained);
 }
 
 /**
