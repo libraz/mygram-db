@@ -56,6 +56,13 @@ export MYGRAMDB_CONFIG
 # file define a service called "mysql", so without an explicit project the
 # teardown below would tear down whichever "mysql" the ambient
 # COMPOSE_PROJECT_NAME points at.
+cleanup() {
+    echo "Cleaning up MySQL container..."
+    docker compose -p "$COMPOSE_PROJECT" -f docker/docker-compose.yml down -v
+}
+# Set before the start, which can fail with the container already created.
+trap cleanup EXIT
+
 echo "Starting MySQL test container..."
 docker compose -p "$COMPOSE_PROJECT" -f docker/docker-compose.yml up -d --wait --wait-timeout 120
 
@@ -66,17 +73,10 @@ e2e_python_setup "$SCRIPT_DIR"
 # Create results directories
 mkdir -p results/reports results/metrics
 
-# Ensure cleanup happens even if pytest (or any later step) fails
-cleanup() {
-    echo "Cleaning up MySQL container..."
-    docker compose -p "$COMPOSE_PROJECT" -f docker/docker-compose.yml down -v
-}
-trap cleanup EXIT
-
 # Run tests (MygramDB binary is started/stopped by conftest.py)
 echo "Running tests..."
 set +e
-"$E2E_PYTHON_BIN" -m pytest "${PYTEST_ARGS[@]}"
+"$E2E_PYTHON_BIN" -m pytest ${PYTEST_ARGS[@]+"${PYTEST_ARGS[@]}"}
 EXIT_CODE=$?
 set -e
 
