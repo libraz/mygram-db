@@ -210,6 +210,38 @@ std::optional<MaterializedText> MaterializeRowText(const RowData& row, const Row
   return materialized;
 }
 
+/// One event of @p type per row of a WRITE or DELETE rows event; nullopt when a text value cannot be materialized.
+std::optional<std::vector<BinlogEvent>> EventsFromSingleImageRows(const std::vector<RowData>& rows,
+                                                                  const RowsEventContext& ctx, BinlogEventType type,
+                                                                  const char* image, const std::string& current_gtid,
+                                                                  const std::string& datetime_timezone) {
+  std::vector<BinlogEvent> events;
+  events.reserve(rows.size());
+
+  for (const auto& row : rows) {
+    auto materialized_text = MaterializeRowText(row, ctx, image);
+    if (!materialized_text.has_value()) {
+      return std::nullopt;
+    }
+    BinlogEvent event;
+    event.type = type;
+    event.table_name = ctx.table_key;
+    event.primary_key = row.primary_key;
+    event.primary_key_present = row.primary_key_present;
+    event.primary_key_null = row.primary_key_null;
+    event.text = std::move(materialized_text->value);
+    event.text_state = materialized_text->state;
+    event.gtid = current_gtid;
+
+    // Extract all filters (required + optional) from row data
+    event.filters =
+        BinlogFilterEvaluator::ExtractAllFilters(row, *ctx.current_config, datetime_timezone, event.unconverted);
+
+    events.push_back(std::move(event));
+  }
+  return events;
+}
+
 /**
  * @brief Host metadata for a parsed TABLE_MAP
  *
@@ -424,39 +456,19 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
         return {};
       }
 
-      // Create events for ALL rows (multi-row event support)
-      std::vector<BinlogEvent> events;
-      events.reserve(rows_result->size());
-
-      for (const auto& row : *rows_result) {
-        auto materialized_text = MaterializeRowText(row, ctx, "after");
-        if (!materialized_text.has_value()) {
-          return {};
-        }
-        BinlogEvent event;
-        event.type = BinlogEventType::INSERT;
-        event.table_name = ctx.table_key;
-        event.primary_key = row.primary_key;
-        event.primary_key_present = row.primary_key_present;
-        event.primary_key_null = row.primary_key_null;
-        event.text = std::move(materialized_text->value);
-        event.text_state = materialized_text->state;
-        event.gtid = current_gtid;
-
-        // Extract all filters (required + optional) from row data
-        event.filters =
-            BinlogFilterEvaluator::ExtractAllFilters(row, *ctx.current_config, datetime_timezone, event.unconverted);
-
-        events.push_back(std::move(event));
+      auto events = EventsFromSingleImageRows(*rows_result, ctx, BinlogEventType::INSERT, "after", current_gtid,
+                                              datetime_timezone);
+      if (!events.has_value()) {
+        return {};
       }
 
       mygram::utils::StructuredLog()
           .Event("binlog_debug")
           .Field("action", "parsed_write_rows")
-          .Field("row_count", static_cast<uint64_t>(events.size()))
+          .Field("row_count", static_cast<uint64_t>(events->size()))
           .Debug();
 
-      return events;
+      return std::move(*events);
     }
 
     case mybinlog::EventType::kUpdateRowsEventV1:
@@ -550,39 +562,19 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
         return {};
       }
 
-      // Create events for ALL rows (multi-row event support)
-      std::vector<BinlogEvent> events;
-      events.reserve(rows_result->size());
-
-      for (const auto& row : *rows_result) {
-        auto materialized_text = MaterializeRowText(row, ctx, "before");
-        if (!materialized_text.has_value()) {
-          return {};
-        }
-        BinlogEvent event;
-        event.type = BinlogEventType::DELETE;
-        event.table_name = ctx.table_key;
-        event.primary_key = row.primary_key;
-        event.primary_key_present = row.primary_key_present;
-        event.primary_key_null = row.primary_key_null;
-        event.text = std::move(materialized_text->value);
-        event.text_state = materialized_text->state;
-        event.gtid = current_gtid;
-
-        // Extract all filters from row data (before image for DELETE)
-        event.filters =
-            BinlogFilterEvaluator::ExtractAllFilters(row, *ctx.current_config, datetime_timezone, event.unconverted);
-
-        events.push_back(std::move(event));
+      auto events = EventsFromSingleImageRows(*rows_result, ctx, BinlogEventType::DELETE, "before", current_gtid,
+                                              datetime_timezone);
+      if (!events.has_value()) {
+        return {};
       }
 
       mygram::utils::StructuredLog()
           .Event("binlog_debug")
           .Field("action", "parsed_delete_rows")
-          .Field("row_count", static_cast<uint64_t>(events.size()))
+          .Field("row_count", static_cast<uint64_t>(events->size()))
           .Debug();
 
-      return events;
+      return std::move(*events);
     }
 
     case mybinlog::EventType::kQueryEvent: {
