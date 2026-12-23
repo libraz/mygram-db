@@ -434,7 +434,7 @@ docker-test:
 	docker build -t mygramdb:test .
 	@echo ""
 	@echo "3. Testing entrypoint script..."
-	docker run --rm -e MYSQL_HOST=testhost -e MYSQL_PASSWORD=entrypoint-smoke-test mygramdb:test test-config || echo "   Config test completed (expected to fail without MySQL)"
+	docker run --rm -e MYSQL_HOST=testhost -e MYSQL_PASSWORD=entrypoint-smoke-test mygramdb:test test-config
 	@echo ""
 	@echo "Docker environment test completed!"
 	@echo "Run 'make docker-up' to start the full environment"
