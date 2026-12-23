@@ -661,6 +661,9 @@ class BinlogReader final : public IBinlogReader {
    */
   void RejectUnsafeStatementEvent(const std::string& statement);
 
+  /// Join both threads, then drop the stream and connections. The caller holds stop_mutex_.
+  void JoinThreadsAndReleaseConnections();
+
   /**
    * @brief Fail closed for a rollback that follows rows already handed to the worker.
    */

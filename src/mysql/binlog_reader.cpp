@@ -82,17 +82,7 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
   // Since we hold stop_mutex_ here, and Stop() also requires stop_mutex_,
   // Stop() cannot be running concurrently. It's safe to join threads and reset.
   if (should_stop_.load()) {
-    if (reader_thread_ && reader_thread_->joinable()) {
-      reader_thread_->join();
-      reader_thread_.reset();
-    }
-    if (worker_thread_ && worker_thread_->joinable()) {
-      worker_thread_->join();
-      worker_thread_.reset();
-    }
-    binlog_stream_.reset();
-    binlog_connection_.reset();
-    metadata_connection_.reset();
+    JoinThreadsAndReleaseConnections();
     should_stop_.store(false, std::memory_order_relaxed);
     running_ = false;
     mygram::utils::StructuredLog().Event("binlog_reader_stale_state_cleaned").Info();
@@ -441,20 +431,7 @@ void BinlogReader::Stop() {
   // Wait for threads to finish (reader will exit due to read timeout + should_stop_ check)
   // Always attempt to join regardless of running_ state (#6) - threads may have
   // self-exited due to errors but still need to be joined to avoid std::terminate.
-  if (reader_thread_ && reader_thread_->joinable()) {
-    reader_thread_->join();
-    reader_thread_.reset();
-  }
-
-  if (worker_thread_ && worker_thread_->joinable()) {
-    worker_thread_->join();
-    worker_thread_.reset();
-  }
-
-  // Now it's safe to destroy connections and stream (all threads have exited)
-  binlog_stream_.reset();
-  binlog_connection_.reset();
-  metadata_connection_.reset();
+  JoinThreadsAndReleaseConnections();
 
   running_ = false;
   starting_.store(false, std::memory_order_release);
@@ -465,6 +442,21 @@ void BinlogReader::Stop() {
       .Event("binlog_reader_stopped")
       .Field("events_processed", static_cast<int64_t>(processed_events_.load()))
       .Info();
+}
+
+void BinlogReader::JoinThreadsAndReleaseConnections() {
+  if (reader_thread_ && reader_thread_->joinable()) {
+    reader_thread_->join();
+    reader_thread_.reset();
+  }
+  if (worker_thread_ && worker_thread_->joinable()) {
+    worker_thread_->join();
+    worker_thread_.reset();
+  }
+  // Only once both threads have exited is it safe to destroy what they use.
+  binlog_stream_.reset();
+  binlog_connection_.reset();
+  metadata_connection_.reset();
 }
 
 std::string BinlogReader::GetCurrentGTID() const {
