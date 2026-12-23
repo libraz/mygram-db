@@ -418,6 +418,7 @@ TEST(RequiredFiltersTest, EmptyStringValueIsPresentAndValidForStringTypes) {
 TEST(RequiredFiltersTest, EmptyValueIsRejectedForNonStringType) {
   const std::string json_content = R"({
   "mysql": {"user": "test_user", "database": "test"},
+  "replication": {"enable": false},
   "tables": [{
     "name": "articles",
     "text_source": {"column": "content"},
@@ -427,13 +428,17 @@ TEST(RequiredFiltersTest, EmptyValueIsRejectedForNonStringType) {
   const std::string temp_file = "/tmp/test_empty_numeric_required_filter.json";
   std::ofstream(temp_file) << json_content;
 
-  EXPECT_FALSE(config::LoadConfig(temp_file));
+  const auto config_result = config::LoadConfig(temp_file);
+  ASSERT_FALSE(config_result);
+  EXPECT_NE(config_result.error().message().find("valid only for string, varchar, and text"), std::string::npos)
+      << config_result.error().to_string();
   std::remove(temp_file.c_str());
 }
 
 TEST(RequiredFiltersTest, NullOperatorRejectsEvenEmptyValueField) {
   const std::string json_content = R"({
   "mysql": {"user": "test_user", "database": "test"},
+  "replication": {"enable": false},
   "tables": [{
     "name": "articles",
     "text_source": {"column": "content"},
@@ -443,7 +448,10 @@ TEST(RequiredFiltersTest, NullOperatorRejectsEvenEmptyValueField) {
   const std::string temp_file = "/tmp/test_null_operator_empty_value.json";
   std::ofstream(temp_file) << json_content;
 
-  EXPECT_FALSE(config::LoadConfig(temp_file));
+  const auto config_result = config::LoadConfig(temp_file);
+  ASSERT_FALSE(config_result);
+  EXPECT_NE(config_result.error().message().find("should not have a value"), std::string::npos)
+      << config_result.error().to_string();
   std::remove(temp_file.c_str());
 }
 
@@ -451,6 +459,7 @@ TEST(RequiredFiltersTest, UnsupportedJsonValueTypesAreRejected) {
   for (const std::string value : {"null", "[]", "{}"}) {
     const std::string json_content = R"({
   "mysql": {"user": "test_user", "database": "test"},
+  "replication": {"enable": false},
   "tables": [{
     "name": "articles",
     "text_source": {"column": "content"},
@@ -461,7 +470,10 @@ TEST(RequiredFiltersTest, UnsupportedJsonValueTypesAreRejected) {
     const std::string temp_file = "/tmp/test_invalid_required_filter_value.json";
     std::ofstream(temp_file) << json_content;
 
-    EXPECT_FALSE(config::LoadConfig(temp_file)) << value;
+    const auto config_result = config::LoadConfig(temp_file);
+    ASSERT_FALSE(config_result) << value;
+    EXPECT_NE(config_result.error().message().find("required_filters/0/value"), std::string::npos)
+        << config_result.error().to_string();
     std::remove(temp_file.c_str());
   }
 }
