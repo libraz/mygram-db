@@ -242,7 +242,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::
     std::stringstream err_msg;
     err_msg << "YAML parse error in configuration file: " << path << "\n";
     err_msg << "  Error details: " << e.what() << "\n";
-    if (e.mark.line != static_cast<size_t>(-1)) {
+    if (!e.mark.is_null()) {
       err_msg << "  Error location: line " << (e.mark.line + 1) << ", column " << (e.mark.column + 1) << "\n";
     }
     err_msg << "  Common issues:\n";
