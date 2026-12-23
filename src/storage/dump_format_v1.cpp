@@ -1022,10 +1022,6 @@ Expected<void, Error> ReadDumpV1(
         if (auto result = LoadPendingIndex(pending, index_stream); !result) {
           return result;
         }
-        if (index_stream.Remaining() != 0) {
-          return MakeUnexpected(
-              MakeError(ErrorCode::kStorageDumpReadError, "Index decoder did not consume its bounded payload"));
-        }
       }
       const uint64_t index_memory = pending.loaded_index->MemoryUsage();
       if (staged_memory_bytes > restore_limits.memory_budget_bytes ||

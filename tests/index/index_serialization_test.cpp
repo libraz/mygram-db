@@ -530,3 +530,31 @@ TEST(IndexSerializationTest, SaveRefusesTermLoadWouldRejectAndAcceptsOneAtTheLim
   EXPECT_EQ(save_result.error().code(), ErrorCode::kIndexSerializationFailed);
   EXPECT_NE(save_result.error().message().find("Term length"), std::string::npos) << save_result.error().message();
 }
+
+TEST(IndexSerializationTest, UnconsumedBytesAfterTheLastTermAreRejected) {
+  // V1 has no checksum of its own, so nothing else would notice them.
+  Index v1_target(2);
+  ASSERT_TRUE(v1_target.AddDocument(1, "live"));
+  std::istringstream v1_input(BuildLegacyIndexHeader(1, 2) + "x");
+  const auto v1_result = v1_target.LoadFromStream(v1_input);
+  ASSERT_FALSE(v1_result.has_value());
+  EXPECT_EQ(v1_result.error().code(), ErrorCode::kStorageCorrupted);
+  EXPECT_EQ(v1_target.Count("li"), 1U);
+
+  // The current version, with a checksum that covers the extra byte.
+  Index source(2);
+  ASSERT_TRUE(source.AddDocument(1, "hello"));
+  std::ostringstream serialized;
+  ASSERT_TRUE(source.SaveToStream(serialized));
+  std::string payload = serialized.str();
+  payload.resize(payload.size() - sizeof(uint32_t));
+  payload.push_back('x');
+  const uint32_t crc = mygram::utils::ToLittleEndian(mygram::utils::ComputeCRC32(payload));
+  payload.append(reinterpret_cast<const char*>(&crc), sizeof(crc));
+  std::istringstream input(payload);
+  Index target(2);
+  const auto result = target.LoadFromStream(input);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), ErrorCode::kStorageCorrupted);
+  EXPECT_EQ(target.TermCount(), 0U);
+}

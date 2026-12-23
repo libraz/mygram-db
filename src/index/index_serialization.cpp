@@ -611,6 +611,15 @@ Expected<void, Error> Index::LoadFromData(std::string all_data) {
       }
     }
 
+    if (pos != data_size) {
+      mygram::utils::StructuredLog()
+          .Event("index_io_error")
+          .Field("type", "trailing_bytes")
+          .Field("operation", "load_from_stream")
+          .Error();
+      return MakeUnexpected(MakeError(ErrorCode::kStorageCorrupted, "Index payload has unconsumed trailing bytes"));
+    }
+
     // Swap the loaded data in with minimal lock time
     {
       std::scoped_lock lock(postings_mutex_);
