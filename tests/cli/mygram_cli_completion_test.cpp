@@ -53,3 +53,27 @@ TEST(CliCompletionTest, SortContextStillOffersOnlySortKeywords) {
   const auto keywords = CompletionKeywordsFor("SEARCH app.threads golang SORT ");
   EXPECT_EQ(keywords, (std::vector<std::string>{"BY", "ASC", "DESC"}));
 }
+
+TEST(CliCompletionTest, SubcommandContextIgnoresLetterCase) {
+  EXPECT_EQ(CompletionKeywordsFor("show variables "), (std::vector<std::string>{"LIKE"}));
+  rl_attempted_completion_over = 1;
+  (void)CompletionKeywordsFor("dump save ");
+  EXPECT_EQ(rl_attempted_completion_over, 0) << "a dump path must fall through to filename completion";
+}
+
+TEST(CliCompletionTest, SortIsTheOnlyOrderingKeyword) {
+  // The server answers ORDER with an error that points at SORT.
+  const auto keywords = CompletionKeywordsFor("SEARCH app.threads golang ORDER ");
+  EXPECT_NE(std::find(keywords.begin(), keywords.end(), "SORT"), keywords.end());
+}
+
+TEST(CliCompletionTest, TableAndSubcommandArgumentsAreOffered) {
+  available_tables = {"app.threads"};
+  for (const auto* line : {"OPTIMIZE ", "cache clear ", "SYNC stop ", "GET ", "FACET "}) {
+    EXPECT_EQ(CompletionKeywordsFor(line), available_tables) << line;
+  }
+  available_tables.clear();
+  EXPECT_EQ(CompletionKeywordsFor("CONFIG "), (std::vector<std::string>{"HELP", "SHOW", "VERIFY"}));
+  const auto facet = CompletionKeywordsFor("FACET app.threads status ");
+  EXPECT_NE(std::find(facet.begin(), facet.end(), "FILTER"), facet.end());
+}

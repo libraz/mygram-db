@@ -16,10 +16,12 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <limits>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <thread>
+#include <utility>
 #include <vector>
 
 // Rename main() to avoid clashing with gtest's main.
@@ -173,7 +175,7 @@ TEST_F(CliConfigTest, InteractiveBannerAndPromptUseStderr) {
   StdoutCapture stdout_capture;
   StderrCapture stderr_capture;
 
-  client.RunInteractive();
+  EXPECT_EQ(client.RunInteractive(), 0);
 
   EXPECT_TRUE(stdout_capture.GetOutput().empty());
   const std::string diagnostics = stderr_capture.GetOutput();
@@ -286,6 +288,123 @@ TEST_F(CliConstantsTest, WaitReadyReconnectsAfterDroppedConnection) {
   server.join();
   close(listener);
   EXPECT_EQ(served.load(), 2);
+}
+
+/// Accepts connections until closed, reads one request on each and drops it without a reply.
+class DroppingServer {
+ public:
+  DroppingServer() : loopback_(OpenLoopbackListener(4)), thread_([this] { Serve(); }) {}
+  ~DroppingServer() { Stop(); }
+  DroppingServer(const DroppingServer&) = delete;
+  DroppingServer& operator=(const DroppingServer&) = delete;
+  DroppingServer(DroppingServer&&) = delete;
+  DroppingServer& operator=(DroppingServer&&) = delete;
+
+  [[nodiscard]] uint16_t port() const { return loopback_.port; }
+
+  /// Stop accepting and return the requests received so far.
+  std::vector<std::string> Stop() {
+    if (thread_.joinable()) {
+      stopping_ = true;
+      // A plain connection wakes accept() on every platform.
+      const int waker = socket(AF_INET, SOCK_STREAM, 0);
+      sockaddr_in address{};
+      address.sin_family = AF_INET;
+      address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+      address.sin_port = htons(loopback_.port);
+      (void)connect(waker, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+      thread_.join();
+      close(waker);
+      close(loopback_.fd);
+    }
+    return requests_;
+  }
+
+ private:
+  void Serve() {
+    while (true) {
+      const int connection = accept(loopback_.fd, nullptr, nullptr);
+      if (connection < 0 || stopping_) {
+        close(connection);
+        return;
+      }
+      std::array<char, 256> buffer{};
+      const ssize_t size = recv(connection, buffer.data(), buffer.size(), 0);
+      if (size > 0) {
+        requests_.emplace_back(buffer.data(), static_cast<size_t>(size));
+      }
+      close(connection);
+    }
+  }
+
+  LoopbackListener loopback_;
+  std::atomic<bool> stopping_{false};
+  std::vector<std::string> requests_;
+  std::thread thread_;
+};
+
+TEST_F(CliConstantsTest, WaitReadyResendsOnlyCommandsThatAreSafeToRepeat) {
+  const std::vector<std::pair<std::string, size_t>> expected_sends = {
+      {"INFO", 3},   {"dump status", 3}, {"SEARCH t x", 3},       {"REPLICATION STATUS", 3}, {"DUMP LOAD a.dmp", 1},
+      {"SYNC t", 1}, {"OPTIMIZE", 1},    {"REPLICATION STOP", 1}, {"SET a = 1", 1},          {"CACHE CLEAR", 1}};
+  for (const auto& [command, sends] : expected_sends) {
+    DroppingServer server;
+    Config config;
+    config.port = server.port();
+    config.wait_ready = true;
+    config.retry_count = 2;
+    config.retry_interval = 0;
+    MygramClient client(config);
+    ASSERT_TRUE(client.Connect());
+    StderrCapture capture;
+    EXPECT_EQ(client.RunSingleCommand(command), 1) << command;
+    EXPECT_EQ(server.Stop().size(), sends) << command;
+  }
+}
+
+TEST_F(CliConstantsTest, InteractiveSessionFailsWhenTheConnectionIsLost) {
+  DroppingServer server;
+  Config config;
+  config.port = server.port();
+  MygramClient client(config);
+  ASSERT_TRUE(client.Connect());
+  StdinRedirect input("INFO\nexit\n");
+  StderrCapture capture;
+  EXPECT_EQ(client.RunInteractive(), 1);
+  EXPECT_NE(capture.GetOutput().find("Connection to server lost"), std::string::npos);
+}
+
+TEST_F(CliConstantsTest, InteractiveLinesAreCleanedLikeArguments) {
+  DroppingServer server;
+  Config config;
+  config.port = server.port();
+  MygramClient client(config);
+  ASSERT_TRUE(client.Connect());
+  StdinRedirect input("SEARCH\tt\x7F x\x01\n");
+  StderrCapture capture;
+  (void)client.RunInteractive();
+  EXPECT_EQ(server.Stop(), (std::vector<std::string>{"SEARCH t x\r\n"}));
+}
+
+TEST_F(CliConstantsTest, WaitReadyDoesNotRetryAnUnusableEndpoint) {
+  Config config;
+  config.socket_path = std::string(4096, 'x');
+  config.wait_ready = true;
+  config.retry_count = 3;
+  config.retry_interval = 0;
+  MygramClient client(config);
+  StderrCapture capture;
+  EXPECT_FALSE(client.Connect());
+  EXPECT_EQ(capture.GetOutput().find("Retrying"), std::string::npos) << capture.GetOutput();
+}
+
+TEST_F(CliConstantsTest, LargestRetryCountStillConnectsOnce) {
+  DroppingServer server;
+  Config config;
+  config.port = server.port();
+  config.retry_count = std::numeric_limits<int>::max();
+  MygramClient client(config);
+  EXPECT_TRUE(client.Connect());
 }
 
 TEST_F(CliConstantsTest, WaitReadyFailsWhenRetriesRunOutWhileNotReady) {
@@ -452,6 +571,7 @@ TEST_F(CliConstantsTest, ConnectionRefusedHintListsStartupAndEndpointCauses) {
 
   const auto diagnostics = capture.GetOutput();
   EXPECT_NE(diagnostics.find("1. MygramDB server is not running"), std::string::npos);
+  EXPECT_NE(diagnostics.find("lsof -i -P | grep LISTEN | grep " + std::to_string(refused_port)), std::string::npos);
   EXPECT_NE(diagnostics.find("2. Wrong address or port (check config.yaml - default port is 11016)"),
             std::string::npos);
   EXPECT_NE(
@@ -565,6 +685,9 @@ TEST_F(CliStringHelperTest, ParsesDumpSaveFilepath) {
   EXPECT_EQ(ParseDumpSaveFilepath(R"(DUMP SAVE "/tmp/\xZZ\q.dmp")"), "/tmp/xZZq.dmp");
   // Outside quotes a backslash is a literal byte.
   EXPECT_EQ(ParseDumpSaveFilepath(R"(DUMP SAVE C:\dumps\a.dmp)"), R"(C:\dumps\a.dmp)");
+  // The server rejects an unterminated quote, so the line must reach it as typed.
+  EXPECT_FALSE(ParseDumpSaveFilepath(R"(DUMP SAVE "/tmp/a.dmp)").has_value());
+  EXPECT_FALSE(ParseDumpSaveFilepath("DUMP SAVE '").has_value());
 }
 
 TEST_F(CliStringHelperTest, HelpMatchesImplementedRuntimeSyntax) {
@@ -1519,3 +1642,13 @@ TEST_F(CliJoinArgsTest, PreservesEmbeddedQuotes) {
 }
 
 }  // namespace
+
+TEST_F(CliArgumentParsingTest, RejectsEmptySocketPath) {
+  // An empty path would silently fall back to TCP.
+  std::array<std::string, 4> args = {"mygram-cli", "-s", "", "INFO"};
+  std::array<char*, 4> argv = {args[0].data(), args[1].data(), args[2].data(), args[3].data()};
+  StderrCapture capture;
+  const auto result = ParseArguments(static_cast<int>(argv.size()), argv.data());
+  EXPECT_TRUE(result.exit_now);
+  EXPECT_EQ(result.exit_code, 1);
+}

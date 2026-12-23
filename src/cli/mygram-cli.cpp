@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include <algorithm>
+#include <array>
 #include <csignal>
 #include <cstdint>
 #include <cstdio>
@@ -153,6 +154,27 @@ std::string DecodeGetDocBodyForDisplay(std::string_view body) {
   return result;
 }
 
+/**
+ * @brief Make typed text sendable as one request line
+ *
+ * A tab separates words like a space; other control bytes, which the client
+ * rejects because they would break the frame, are dropped.
+ */
+std::string CleanCommandText(std::string_view text) {
+  constexpr unsigned char kAsciiDelete = 0x7F;
+  std::string result;
+  result.reserve(text.size());
+  for (char character : text) {
+    const auto byte = static_cast<unsigned char>(character);
+    if (character == '\t') {
+      result += ' ';
+    } else if (byte >= kAsciiPrintableMin && byte != kAsciiDelete) {
+      result += character;
+    }
+  }
+  return result;
+}
+
 std::string JoinArgsForCommand(const std::vector<std::string>& args) {
   std::string result;
   for (size_t i = 0; i < args.size(); ++i) {
@@ -161,17 +183,8 @@ std::string JoinArgsForCommand(const std::vector<std::string>& args) {
     }
     // argv already preserves the caller's argument boundaries. Re-quoting an
     // argument containing spaces changes boolean groups such as
-    // "(golang OR python)" into a literal phrase. Preserve the text exactly,
-    // except that a tab separates words like a space and other control bytes,
-    // which would break the frame, are dropped.
-    for (char character : args[i]) {
-      const auto byte = static_cast<unsigned char>(character);
-      if (character == '\t') {
-        result += ' ';
-      } else if (byte >= kAsciiPrintableMin || byte >= 0x80U) {
-        result += character;
-      }
-    }
+    // "(golang OR python)" into a literal phrase.
+    result += CleanCommandText(args[i]);
   }
   return result;
 }
@@ -187,6 +200,11 @@ std::optional<std::string> ParseDumpSaveFilepath(std::string_view command) {
   // flag leaves the line to the server so it answers with its own error.
   std::string filepath;
   for (size_t i = 2; i < tokens.size(); ++i) {
+    // A closed quote ends before its closing character, so text reaching the end of the line has none.
+    const auto& text = tokens[i].text;
+    if (tokens[i].quoted && text.data() + text.size() == command.data() + command.size()) {
+      return std::nullopt;
+    }
     std::string token = lib::detail::DecodeRequestToken(tokens[i]);
     if (token.empty()) {
       continue;
@@ -197,6 +215,44 @@ std::optional<std::string> ParseDumpSaveFilepath(std::string_view command) {
     filepath = std::move(token);
   }
   return filepath;
+}
+
+/**
+ * @brief Commands that can be sent again when it is unknown whether the first copy ran
+ *
+ * The one list every retry path consults. Anything absent may have changed
+ * server state before the reply was lost. An empty subcommand covers all forms.
+ */
+struct ResendableCommand {
+  std::string_view verb;
+  std::string_view subcommand;
+};
+constexpr std::array<ResendableCommand, 15> kResendableCommands = {{{"SEARCH", ""},
+                                                                    {"COUNT", ""},
+                                                                    {"GET", ""},
+                                                                    {"FACET", ""},
+                                                                    {"INFO", ""},
+                                                                    {"SHOW", ""},
+                                                                    {"CONFIG", ""},
+                                                                    {"AUTH", ""},
+                                                                    {"DEBUG", ""},
+                                                                    {"DUMP", "STATUS"},
+                                                                    {"DUMP", "INFO"},
+                                                                    {"DUMP", "VERIFY"},
+                                                                    {"SYNC", "STATUS"},
+                                                                    {"CACHE", "STATS"},
+                                                                    {"REPLICATION", "STATUS"}}};
+
+bool IsSafeToResend(std::string_view command) {
+  const auto tokens = lib::detail::TokenizeRequest(command);
+  if (tokens.empty()) {
+    return false;
+  }
+  return std::any_of(kResendableCommands.begin(), kResendableCommands.end(), [&tokens](const ResendableCommand& entry) {
+    return lib::detail::EqualsIgnoreAsciiCase(tokens[0].text, entry.verb) &&
+           (entry.subcommand.empty() ||
+            (tokens.size() > 1 && lib::detail::EqualsIgnoreAsciiCase(tokens[1].text, entry.subcommand)));
+  });
 }
 
 // =============================================================================
@@ -300,11 +356,11 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
 
   if (command == "SEARCH") {
     std::string prev = PreviousTokenUpper(tokens);
-    if (prev == "ORDER" || prev == "SORT") {
+    if (prev == "SORT") {
       current_keywords = {"BY", "ASC", "DESC"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
-    if (prev == "BY" && (TokenListContains(tokens, "ORDER") || TokenListContains(tokens, "SORT"))) {
+    if (prev == "BY" && TokenListContains(tokens, "SORT")) {
       current_keywords = {"ASC", "DESC"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
@@ -338,7 +394,12 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return rl_completion_matches(text, KeywordGeneratorWrapper);
   }
 
-  if (command == "GET" || command == "FACET") {
+  if (command == "FACET" && token_count > 2) {
+    current_keywords = {"AND", "OR", "NOT", "FILTER", "LIMIT"};
+    return rl_completion_matches(text, KeywordGeneratorWrapper);
+  }
+
+  if (command == "GET" || command == "FACET" || command == "OPTIMIZE") {
     if (token_count == 1) {
       if (!available_tables.empty()) {
         current_keywords = available_tables;
@@ -348,12 +409,23 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
     return nullptr;
   }
 
+  if (command == "CONFIG") {
+    if (token_count == 1) {
+      current_keywords = {"HELP", "SHOW", "VERIFY"};
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    if (token_count == 2 && PreviousTokenUpper(tokens) == "VERIFY") {
+      rl_attempted_completion_over = 0;
+    }
+    return nullptr;
+  }
+
   if (command == "SHOW") {
     if (token_count == 1) {
       current_keywords = {"VARIABLES"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
-    if (token_count == 2 && tokens[1] == "VARIABLES") {
+    if (token_count == 2 && PreviousTokenUpper(tokens) == "VARIABLES") {
       current_keywords = {"LIKE"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
@@ -383,6 +455,10 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
       current_keywords = {"STATS", "CLEAR", "ENABLE", "DISABLE"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
+    if (token_count == 2 && PreviousTokenUpper(tokens) == "CLEAR" && !available_tables.empty()) {
+      current_keywords = available_tables;
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
     return nullptr;
   }
 
@@ -391,8 +467,9 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
       current_keywords = {"SAVE", "LOAD", "VERIFY", "INFO", "STATUS"};
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
+    const std::string subcommand = PreviousTokenUpper(tokens);
     if (token_count == 2 &&
-        (tokens[1] == "SAVE" || tokens[1] == "LOAD" || tokens[1] == "VERIFY" || tokens[1] == "INFO")) {
+        (subcommand == "SAVE" || subcommand == "LOAD" || subcommand == "VERIFY" || subcommand == "INFO")) {
       // Defer to filename completion
       rl_attempted_completion_over = 0;
       return nullptr;
@@ -406,6 +483,10 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
       if (!available_tables.empty()) {
         current_keywords.insert(current_keywords.end(), available_tables.begin(), available_tables.end());
       }
+      return rl_completion_matches(text, KeywordGeneratorWrapper);
+    }
+    if (token_count == 2 && PreviousTokenUpper(tokens) == "STOP" && !available_tables.empty()) {
+      current_keywords = available_tables;
       return rl_completion_matches(text, KeywordGeneratorWrapper);
     }
     return nullptr;
@@ -492,9 +573,9 @@ class MygramClient {
   MygramClient& operator=(MygramClient&&) = default;
 
   bool Connect() {
-    int max_attempts = 1 + config_.retry_count;
+    const int64_t max_attempts = int64_t{1} + config_.retry_count;
 
-    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+    for (int64_t attempt = 0; attempt < max_attempts; ++attempt) {
       if (attempt > 0) {
         std::cerr << "\nRetrying in " << config_.retry_interval << " seconds... (attempt " << (attempt + 1) << "/"
                   << max_attempts << ")\n";
@@ -518,9 +599,10 @@ class MygramClient {
                      message.find("No such file or directory") != std::string::npos;
 
       std::cerr << message << '\n';
-      PrintConnectionHints(message);
+      PrintConnectionHints(message, config_.port);
 
-      if (!refused && !config_.wait_ready) {
+      const bool unusable = result.error().code() == mygram::utils::ErrorCode::kClientInvalidArgument;
+      if (unusable || (!refused && !config_.wait_ready)) {
         return false;  // Not retriable
       }
       // Otherwise loop and retry
@@ -605,6 +687,7 @@ class MygramClient {
                "  1. Server was shut down gracefully\n"
                "  2. Server crashed or encountered a fatal error\n"
                "  3. Server restarted and dropped all connections\n"
+               "  4. Server refused this client (network.allow_cidrs, connection limit) or closed it as idle\n"
                "\nTry reconnecting to check if the server is still running.";
       case ErrorCode::kClientConnectionFailed:
       case ErrorCode::kClientSendFailed:
@@ -629,7 +712,8 @@ class MygramClient {
     }
   }
 
-  void RunInteractive() const {
+  /** @return Process exit status: failure when the connection was lost. */
+  [[nodiscard]] int RunInteractive() const {
     if (!config_.socket_path.empty()) {
       std::cerr << "mygram-cli " << config_.socket_path << '\n';
     } else {
@@ -647,12 +731,12 @@ class MygramClient {
     rl_outstream = stderr;
 #endif
 
+    const std::string prompt = config_.socket_path.empty() ? config_.host + ":" + std::to_string(config_.port) + "> "
+                                                           : config_.socket_path + "> ";
     while (true) {
       std::string line;
 
 #ifdef USE_READLINE
-      std::string prompt = config_.socket_path.empty() ? config_.host + ":" + std::to_string(config_.port) + "> "
-                                                       : config_.socket_path + "> ";
       // NOLINTNEXTLINE(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
       char* raw_input = readline(prompt.c_str());
       if (raw_input == nullptr) {
@@ -669,7 +753,7 @@ class MygramClient {
         add_history(line.c_str());
       }
 #else
-      std::cerr << config_.host << ":" << config_.port << "> ";
+      std::cerr << prompt;
       std::cerr.flush();
       if (!std::getline(std::cin, line)) {
         break;
@@ -692,23 +776,24 @@ class MygramClient {
       }
 
       std::optional<mygram::utils::ErrorCode> error_code;
-      std::string response = SendCommand(line, &error_code);
+      std::string response = SendCommand(CleanCommandText(line), &error_code);
 
       const bool disconnected =
           error_code.has_value() && !StartsWith(response, proto::kErrorPrefix) && IsConnectionFailureCode(*error_code);
       PrintResponse(response);
       if (disconnected) {
         std::cerr << "\nConnection to server lost. Exiting...\n";
-        break;
+        return kExitFailure;
       }
     }
+    return kExitSuccess;
   }
 
   [[nodiscard]] int RunSingleCommand(const std::string& command) {
     std::string response;
     std::optional<mygram::utils::ErrorCode> error_code;
-    const int max_attempts = config_.wait_ready ? (1 + config_.retry_count) : 1;
-    for (int attempt = 0; attempt < max_attempts; ++attempt) {
+    const int64_t max_attempts = config_.wait_ready ? int64_t{1} + config_.retry_count : 1;
+    for (int64_t attempt = 0; attempt < max_attempts; ++attempt) {
       if (attempt > 0) {
         std::cerr << "Server is not ready; retrying in " << config_.retry_interval << " seconds... (attempt "
                   << (attempt + 1) << "/" << max_attempts << ")\n";
@@ -726,6 +811,11 @@ class MygramClient {
       response = SendCommand(command, &error_code);
       if (!IsWaitReadyRetryableResponse(response, error_code)) {
         break;
+      }
+      if (config_.wait_ready && MayHaveRun(response, error_code) && !IsSafeToResend(command)) {
+        PrintResponse(response);
+        std::cerr << "Not sending the command again: it may have run before the connection was lost\n";
+        return kExitFailure;
       }
     }
     PrintResponse(response);
@@ -865,6 +955,14 @@ class MygramClient {
     return failure ? kExitFailure : kExitSuccess;
   }
 
+  /** @brief Whether the request may have reached the server although no reply arrived */
+  [[nodiscard]] static bool MayHaveRun(std::string_view response, std::optional<mygram::utils::ErrorCode> error_code) {
+    using mygram::utils::ErrorCode;
+    return error_code.has_value() && !StartsWith(response, proto::kErrorPrefix) &&
+           IsConnectionFailureCode(*error_code) && *error_code != ErrorCode::kClientNotConnected &&
+           *error_code != ErrorCode::kClientConnectionFailed;
+  }
+
   [[nodiscard]] static bool IsWaitReadyRetryableResponse(std::string_view response) {
     std::optional<mygram::utils::ErrorCode> code;
     if (auto server_error = lib::ParseServerErrorResponse(response); server_error.has_value()) {
@@ -992,7 +1090,7 @@ class MygramClient {
     }
   }
 
-  static void PrintConnectionHints(const std::string& message) {
+  static void PrintConnectionHints(const std::string& message, uint16_t port) {
     if (message.find("Connection refused") != std::string::npos) {
       std::cerr << "\nPossible reasons:\n"
                 << "  1. MygramDB server is not running\n"
@@ -1000,7 +1098,7 @@ class MygramClient {
                 << "  3. Server has just started and is not yet listening (for example, while restoring a dump)\n"
                 << "\nTo check server status:\n"
                 << "  ps aux | grep mygramdb\n"
-                << "  lsof -i -P | grep LISTEN | grep " << kDefaultPort << "\n";
+                << "  lsof -i -P | grep LISTEN | grep " << port << "\n";
     } else if (message.find("Operation timed out") != std::string::npos ||
                message.find("timed out") != std::string::npos) {
       std::cerr << "\nServer is not responding. Check if the server is running and network is accessible.\n";
@@ -1027,7 +1125,8 @@ class MygramClient {
               << "  COUNT <db.table> [<text>] [(AND|OR|NOT) <term>...] [FILTER <col=val>...]\n"
               << "  GET <db.table> <primary_key>\n"
               << "  INFO              - Show server statistics\n"
-              << "  CONFIG            - Show current configuration\n"
+              << "  CONFIG HELP [<path>]|SHOW [<path>]|VERIFY <file>\n"
+              << "                    - Describe, show or check configuration\n"
               << "  SET <variable> = <value> [, ...]         - Change runtime variables\n"
               << "  SHOW VARIABLES [LIKE <pattern>]         - Show runtime variables\n"
               << "  FACET <db.table> <column> [text] [FILTER <col=val>...] [LIMIT <n>]\n"
@@ -1035,7 +1134,7 @@ class MygramClient {
               << "  REPLICATION STATUS|STOP|START\n"
               << "  DEBUG ON|OFF      - Toggle per-connection debug output\n"
               << "  OPTIMIZE [db.table]  - Compact posting lists for one or all tables\n"
-              << "  CACHE STATS|CLEAR|ENABLE|DISABLE\n"
+              << "  CACHE STATS|CLEAR [db.table]|ENABLE|DISABLE\n"
               << "  DUMP SAVE|LOAD|VERIFY|INFO|STATUS\n"
               << "  SYNC <db.table>|STOP [db.table]|STATUS\n"
               << "  AUTH <token>      - Unlock administrative commands on this connection\n"
@@ -1256,6 +1355,12 @@ ParseResult ParseArguments(int argc, char* argv[]) {
       }
       // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
       result.config.socket_path = argv[++i];
+      if (result.config.socket_path.empty()) {
+        std::cerr << "Error: -s requires a non-empty path\n";
+        result.exit_now = true;
+        result.exit_code = 1;
+        return result;
+      }
     } else if (arg == "--timeout") {
       if (i + 1 >= argc) {
         std::cerr << "Error: --timeout requires an argument\n";
@@ -1361,9 +1466,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (parsed.config.interactive) {
-    client.RunInteractive();
-  } else {
-    return client.RunSingleCommand(JoinArgsForCommand(parsed.command_args));
+    return client.RunInteractive();
   }
-  return 0;
+  return client.RunSingleCommand(JoinArgsForCommand(parsed.command_args));
 }
