@@ -619,7 +619,7 @@ pkg-test-rpm-el9:
 		echo '=== Verifying installation ===' && \
 		test -x /usr/bin/mygramdb && echo 'mygramdb: OK' && \
 		test -x /usr/bin/mygram-cli && echo 'mygram-cli: OK' && \
-		ldd /usr/bin/mygramdb | grep -v 'not found' > /dev/null && echo 'Dependencies: OK' && \
+		! ldd /usr/bin/mygramdb | grep 'not found' && echo 'Dependencies: OK' && \
 		echo '=== Installation test passed! ==='"
 
 pkg-test-rpm-el10:
@@ -634,7 +634,7 @@ pkg-test-rpm-el10:
 		echo '=== Verifying installation ===' && \
 		test -x /usr/bin/mygramdb && echo 'mygramdb: OK' && \
 		test -x /usr/bin/mygram-cli && echo 'mygram-cli: OK' && \
-		ldd /usr/bin/mygramdb | grep -v 'not found' > /dev/null && echo 'Dependencies: OK' && \
+		! ldd /usr/bin/mygramdb | grep 'not found' && echo 'Dependencies: OK' && \
 		echo '=== Installation test passed! ==='"
 
 pkg-test-deb-jammy:
@@ -648,7 +648,7 @@ pkg-test-deb-jammy:
 		echo '=== Verifying installation ===' && \
 		test -x /usr/bin/mygramdb && echo 'mygramdb: OK' && \
 		test -x /usr/bin/mygram-cli && echo 'mygram-cli: OK' && \
-		ldd /usr/bin/mygramdb | grep -v 'not found' > /dev/null && echo 'Dependencies: OK' && \
+		! ldd /usr/bin/mygramdb | grep 'not found' && echo 'Dependencies: OK' && \
 		echo '=== Installation test passed! ==='"
 
 pkg-test-deb-noble:
@@ -662,7 +662,7 @@ pkg-test-deb-noble:
 		echo '=== Verifying installation ===' && \
 		test -x /usr/bin/mygramdb && echo 'mygramdb: OK' && \
 		test -x /usr/bin/mygram-cli && echo 'mygram-cli: OK' && \
-		ldd /usr/bin/mygramdb | grep -v 'not found' > /dev/null && echo 'Dependencies: OK' && \
+		! ldd /usr/bin/mygramdb | grep 'not found' && echo 'Dependencies: OK' && \
 		echo '=== Installation test passed! ==='"
 
 # --- Full verification (install + start + MySQL + search) ---
