@@ -358,12 +358,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   void DrainPendingFramesForTest(size_t count) {
     std::lock_guard<std::mutex> lock(frame_mutex_);
     while (count-- > 0 && !pending_frames_.empty()) {
-      pending_frame_bytes_ -= pending_frames_.front().size();
-      pending_frame_overhead_bytes_ -= kQueueEntryOverheadBytes;
-      if (memory_budget_ != nullptr) {
-        memory_budget_->Release(pending_frames_.front().size() + kQueueEntryOverheadBytes);
-      }
-      pending_frames_.pop_front();
+      ReleaseBudget(PopFrameLocked().size() + kQueueEntryOverheadBytes);
     }
     (void)MaybeResumeReadsLocked();
   }
@@ -396,6 +391,12 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
 
  private:
   ReadAppendStatus AppendReadBytes(const char* data, size_t len, size_t& enqueued);
+  /// Charge the shared budget, logging the refusal under @p kind. Always succeeds without a budget.
+  [[nodiscard]] bool ReserveBudget(size_t bytes, std::string_view kind);
+  void ReleaseBudget(size_t bytes);
+  /// Take the oldest pending frame off the queue and its counters. The caller releases its budget charge.
+  /// Must be called with `frame_mutex_` held and the queue not empty.
+  std::string PopFrameLocked();
   /// Publish a terminal close before deciding whether an error can be sent.
   /// Returns true when the caller may unregister immediately; false means an
   /// already-accepted write remains queued and must drain first, with read

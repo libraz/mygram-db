@@ -307,6 +307,35 @@ bool ReactorConnection::CloseIfPeerFinished() {
   return true;
 }
 
+bool ReactorConnection::ReserveBudget(size_t bytes, std::string_view kind) {
+  if (memory_budget_ == nullptr || memory_budget_->TryReserve(bytes)) {
+    return true;
+  }
+  mygram::utils::StructuredLog()
+      .Event("reactor_global_buffer_budget_exhausted")
+      .Field("fd", static_cast<int64_t>(fd_))
+      .Field("kind", kind)
+      .Field("attempted_bytes", static_cast<uint64_t>(bytes))
+      .Field("used_bytes", static_cast<uint64_t>(memory_budget_->UsedBytes()))
+      .Field("cap_bytes", static_cast<uint64_t>(memory_budget_->LimitBytes()))
+      .Warn();
+  return false;
+}
+
+void ReactorConnection::ReleaseBudget(size_t bytes) {
+  if (memory_budget_ != nullptr) {
+    memory_budget_->Release(bytes);
+  }
+}
+
+std::string ReactorConnection::PopFrameLocked() {
+  std::string frame = std::move(pending_frames_.front());
+  pending_frames_.pop_front();
+  pending_frame_bytes_ -= frame.size();
+  pending_frame_overhead_bytes_ -= kQueueEntryOverheadBytes;
+  return frame;
+}
+
 bool ReactorConnection::OnError() {
   MarkClosingImmediately();
   return false;
@@ -320,23 +349,11 @@ ReactorConnection::ReadAppendStatus ReactorConnection::AppendReadBytes(const cha
   if (len > read_buf_.max_size() - read_buf_.size()) {
     return ReadAppendStatus::kReadBufferOverflow;
   }
-  if (memory_budget_ != nullptr && !memory_budget_->TryReserve(len)) {
+  if (!ReserveBudget(len, "incomplete_request")) {
     RejectFramesLocked(ReadAppendStatus::kFrameQueueOverflow);
-    mygram::utils::StructuredLog()
-        .Event("reactor_global_buffer_budget_exhausted")
-        .Field("fd", static_cast<int64_t>(fd_))
-        .Field("kind", "incomplete_request")
-        .Field("attempted_bytes", static_cast<uint64_t>(len))
-        .Field("used_bytes", static_cast<uint64_t>(memory_budget_->UsedBytes()))
-        .Field("cap_bytes", static_cast<uint64_t>(memory_budget_->LimitBytes()))
-        .Warn();
     return ReadAppendStatus::kFrameQueueOverflow;
   }
-  auto read_reservation_guard = mygram::utils::ScopeGuard([this, len]() {
-    if (memory_budget_ != nullptr) {
-      memory_budget_->Release(len);
-    }
-  });
+  auto read_reservation_guard = mygram::utils::ScopeGuard([this, len]() { ReleaseBudget(len); });
   read_buf_.insert(read_buf_.end(), data, data + len);
   read_buffer_budget_bytes_ += len;
   read_reservation_guard.Release();
@@ -635,23 +652,12 @@ size_t ReactorConnection::ExtractFramesLocked() {
       break;
     }
     const size_t frame_budget_bytes = frame_len + kQueueEntryOverheadBytes;
-    if (memory_budget_ != nullptr && !memory_budget_->TryReserve(frame_budget_bytes)) {
+    if (!ReserveBudget(frame_budget_bytes, "request_frame")) {
       RejectFramesLocked(ReadAppendStatus::kFrameQueueOverflow);
-      mygram::utils::StructuredLog()
-          .Event("reactor_global_buffer_budget_exhausted")
-          .Field("fd", static_cast<int64_t>(fd_))
-          .Field("kind", "request_frame")
-          .Field("attempted_bytes", static_cast<uint64_t>(frame_budget_bytes))
-          .Field("used_bytes", static_cast<uint64_t>(memory_budget_->UsedBytes()))
-          .Field("cap_bytes", static_cast<uint64_t>(memory_budget_->LimitBytes()))
-          .Warn();
       break;
     }
-    auto reservation_guard = mygram::utils::ScopeGuard([this, frame_budget_bytes]() {
-      if (memory_budget_ != nullptr) {
-        memory_budget_->Release(frame_budget_bytes);
-      }
-    });
+    auto reservation_guard =
+        mygram::utils::ScopeGuard([this, frame_budget_bytes]() { ReleaseBudget(frame_budget_bytes); });
     pending_frames_.emplace_back(read_buf_.data() + consumed, frame_len);
     reservation_guard.Release();
     pending_frame_bytes_ += frame_len;
@@ -687,9 +693,7 @@ size_t ReactorConnection::ExtractFramesLocked() {
       });
       std::vector<char> tail(read_buf_.begin() + static_cast<std::ptrdiff_t>(consumed), read_buf_.end());
       read_buf_.swap(tail);
-      if (memory_budget_ != nullptr) {
-        memory_budget_->Release(read_buffer_budget_bytes_);
-      }
+      ReleaseBudget(read_buffer_budget_bytes_);
       read_buffer_budget_bytes_ = tail_size;
       tail_reservation_guard.Release();
       compacted = true;
@@ -739,20 +743,14 @@ void ReactorConnection::DrainTask() {
         if (pending_frames_.empty()) {
           break;
         }
-        frame_budget_bytes = pending_frames_.front().size();
-        pending_frame_bytes_ -= frame_budget_bytes;
-        pending_frame_overhead_bytes_ -= kQueueEntryOverheadBytes;
-        frame = std::move(pending_frames_.front());
-        pending_frames_.pop_front();
+        frame = PopFrameLocked();
+        frame_budget_bytes = frame.size() + kQueueEntryOverheadBytes;
         if (!MaybeResumeReadsLocked()) {
           resume_status = frame_reject_status_;
         }
       }
-      auto frame_budget_guard = mygram::utils::ScopeGuard([this, frame_budget_bytes]() {
-        if (memory_budget_ != nullptr) {
-          memory_budget_->Release(frame_budget_bytes + kQueueEntryOverheadBytes);
-        }
-      });
+      auto frame_budget_guard =
+          mygram::utils::ScopeGuard([this, frame_budget_bytes]() { ReleaseBudget(frame_budget_bytes); });
       if (resume_status != ReadAppendStatus::kOk) {
         (void)CloseWithReadRejection(resume_status);
         break;
@@ -892,23 +890,12 @@ bool ReactorConnection::EnqueueResponseLocked(std::string response, bool termina
     return false;
   }
   const size_t response_budget_bytes = payload_bytes + kQueueEntryOverheadBytes;
-  if (memory_budget_ != nullptr && !memory_budget_->TryReserve(response_budget_bytes)) {
-    mygram::utils::StructuredLog()
-        .Event("reactor_global_buffer_budget_exhausted")
-        .Field("fd", static_cast<int64_t>(fd_))
-        .Field("kind", "write_queue")
-        .Field("attempted_bytes", static_cast<uint64_t>(response_budget_bytes))
-        .Field("used_bytes", static_cast<uint64_t>(memory_budget_->UsedBytes()))
-        .Field("cap_bytes", static_cast<uint64_t>(memory_budget_->LimitBytes()))
-        .Warn();
+  if (!ReserveBudget(response_budget_bytes, "write_queue")) {
     MarkClosingImmediatelyLocked();
     return false;
   }
-  auto reservation_guard = mygram::utils::ScopeGuard([this, response_budget_bytes]() {
-    if (memory_budget_ != nullptr) {
-      memory_budget_->Release(response_budget_bytes);
-    }
-  });
+  auto reservation_guard =
+      mygram::utils::ScopeGuard([this, response_budget_bytes]() { ReleaseBudget(response_budget_bytes); });
 
   response.append(kResponseTerminator, kResponseTerminatorLen);
   write_queue_.emplace_back(std::move(response));
@@ -984,16 +971,12 @@ bool ReactorConnection::DrainWriteQueueLocked() {
         write_queue_bytes_ = sent_bytes;
       }
       write_queue_bytes_ -= sent_bytes;
-      if (memory_budget_ != nullptr) {
-        memory_budget_->Release(sent_bytes);
-      }
+      ReleaseBudget(sent_bytes);
       pending_write_bytes_.store(write_queue_bytes_, std::memory_order_relaxed);
       if (front_offset_ == front.size()) {
         write_queue_.pop_front();
         write_queue_overhead_bytes_ -= kQueueEntryOverheadBytes;
-        if (memory_budget_ != nullptr) {
-          memory_budget_->Release(kQueueEntryOverheadBytes);
-        }
+        ReleaseBudget(kQueueEntryOverheadBytes);
         front_offset_ = 0;
       }
       continue;
