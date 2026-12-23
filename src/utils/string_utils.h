@@ -54,9 +54,20 @@ inline bool EqualsAsciiCaseInsensitive(std::string_view lhs, std::string_view rh
 }
 
 /**
+ * @brief Version of the text NormalizeText produces, recorded in dumps
+ *
+ * Raise it with any change to that text: an index holds normalized text, so a
+ * dump written in another form has to be converted before it is searched.
+ * Form 1 split a voiced kana into two halfwidth characters under "narrow".
+ */
+inline constexpr uint32_t kTextNormalizationForm = 2;
+
+/**
  * @brief Normalize text according to configuration
  *
- * Applies NFKC normalization, width conversion, and case conversion
+ * Applies NFKC normalization, width conversion, and case conversion.
+ * "narrow" replaces width variants with ordinary characters: fullwidth letters
+ * become ASCII, halfwidth kana become composed kana.
  * Uses ICU library if available, otherwise uses simple fallback
  *
  * @param text Input text

@@ -19,6 +19,7 @@
 #include <unicode/locid.h>
 #include <unicode/normalizer2.h>
 #include <unicode/translit.h>
+#include <unicode/uniset.h>
 #include <unicode/unistr.h>
 #endif
 
@@ -306,9 +307,59 @@ struct CachedTransliterator {
   std::unique_ptr<icu::Transliterator> instance;
 };
 
-CachedTransliterator& NarrowTransliterator() {
-  thread_local CachedTransliterator transliterator("Fullwidth-Halfwidth");
-  return transliterator;
+/**
+ * @brief Replaces every width variant with the ordinary character it stands for
+ *
+ * Only one decomposition step is taken: full NFKC would go on to split U+FFE3
+ * into a space and a combining macron. Composing afterwards turns a halfwidth
+ * voiced kana, which is two characters, into its single ordinary one.
+ */
+class WidthFolder {
+ public:
+  WidthFolder()
+      : variants_(icu::UnicodeString(u"[[:dt=Wide:][:dt=Narrow:]]"), status_),
+        kana_(icu::UnicodeString(u"[\\u3041-\\u3096\\u3099\\u309A\\u309D\\u309E\\u30A1-\\u30FE]"), status_),
+        nfkc_(icu::Normalizer2::getNFKCInstance(status_)) {
+    const icu::Normalizer2* nfc = icu::Normalizer2::getNFCInstance(status_);
+    if (U_SUCCESS(status_)) {
+      variants_.freeze();
+      kana_.freeze();
+      compose_kana_ = std::make_unique<icu::FilteredNormalizer2>(*nfc, kana_);
+    }
+  }
+
+  icu::UnicodeString Fold(const icu::UnicodeString& text, UErrorCode& status) const {
+    if (U_FAILURE(status_)) {
+      status = status_;
+      return {};
+    }
+    if (variants_.containsNone(text)) {
+      return compose_kana_->normalize(text, status);
+    }
+    icu::UnicodeString ordinary;
+    icu::UnicodeString mapped;
+    for (int32_t i = 0; i < text.length(); i = text.moveIndex32(i, 1)) {
+      const UChar32 character = text.char32At(i);
+      if (variants_.contains(character) && nfkc_->getRawDecomposition(character, mapped) != 0) {
+        ordinary.append(mapped);
+      } else {
+        ordinary.append(character);
+      }
+    }
+    return compose_kana_->normalize(ordinary, status);
+  }
+
+ private:
+  UErrorCode status_ = U_ZERO_ERROR;  // initialized first: the sets below report into it
+  icu::UnicodeSet variants_;
+  icu::UnicodeSet kana_;
+  const icu::Normalizer2* nfkc_;
+  std::unique_ptr<const icu::Normalizer2> compose_kana_;
+};
+
+const WidthFolder& SharedWidthFolder() {
+  static const WidthFolder folder;
+  return folder;
 }
 
 CachedTransliterator& WideTransliterator() {
@@ -344,12 +395,12 @@ std::string NormalizeTextICU(std::string_view text, bool nfkc, std::string_view 
 
   // Width conversion
   if (width == "narrow") {
-    auto& transliterator = NarrowTransliterator();
-    if (U_FAILURE(transliterator.status) || transliterator.instance == nullptr) {
-      RecordTextNormalizationFailure("width_narrow", u_errorName(transliterator.status), text.size());
+    status = U_ZERO_ERROR;
+    ustr = SharedWidthFolder().Fold(ustr, status);
+    if (U_FAILURE(status)) {
+      RecordTextNormalizationFailure("width_narrow", u_errorName(status), text.size());
       return {};
     }
-    transliterator.instance->transliterate(ustr);
   } else if (width == "wide") {
     auto& transliterator = WideTransliterator();
     if (U_FAILURE(transliterator.status) || transliterator.instance == nullptr) {

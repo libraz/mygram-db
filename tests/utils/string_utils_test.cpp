@@ -9,9 +9,16 @@
 
 #include <cerrno>
 #include <clocale>
+#include <memory>
+#include <string>
+#include <string_view>
 
 #ifdef USE_ICU
 #include <unicode/locid.h>
+#include <unicode/normalizer2.h>
+#include <unicode/translit.h>
+#include <unicode/uchar.h>
+#include <unicode/uniset.h>
 #include <unicode/utypes.h>
 #endif
 
@@ -270,6 +277,82 @@ TEST(StringUtilsTest, NormalizeTextWidthConversion) {
   // Keep original width
   normalized = NormalizeText("ABC", false, "keep", false);
   EXPECT_EQ(normalized, "ABC");
+}
+
+TEST(StringUtilsTest, NarrowKeepsVoicedKanaApartFromUnvoiced) {
+  for (const bool nfkc : {true, false}) {
+    SCOPED_TRACE(nfkc ? "nfkc on" : "nfkc off");
+    const auto narrow = [nfkc](std::string_view text) { return NormalizeText(text, nfkc, "narrow", false); };
+    EXPECT_EQ(narrow("ガ"), "ガ");
+    EXPECT_EQ(narrow("ｶﾞ"), "ガ");
+    EXPECT_EQ(narrow("カﾞ"), "ガ");
+    EXPECT_EQ(narrow("カ\u3099"), "ガ");
+    EXPECT_EQ(narrow("ﾊﾟ"), "パ");
+    EXPECT_EQ(narrow("カ"), "カ");
+    EXPECT_EQ(narrow("ｶ"), "カ");
+    EXPECT_EQ(narrow("ｰ｡｢｣､･"), "ー。「」、・");
+    EXPECT_EQ(narrow("ＡＢＣ　１２３"), "ABC 123");
+  }
+  // Without NFKC only the width changes.
+  EXPECT_EQ(NormalizeText("①", false, "narrow", false), "①");
+  EXPECT_EQ(NormalizeText("￣", false, "narrow", false), "¯");
+  EXPECT_EQ(NormalizeText("ﾡￂ", false, "narrow", false), "ㄱㅏ");
+}
+
+TEST(StringUtilsTest, WideAndKeepLeaveVoicedKanaComposed) {
+  for (const std::string_view width : {"keep", "wide"}) {
+    EXPECT_EQ(NormalizeText("ガ", true, width, false), "ガ");
+    EXPECT_EQ(NormalizeText("ｶﾞ", true, width, false), "ガ");
+    EXPECT_EQ(NormalizeText("ガ", false, width, false), "ガ");
+  }
+  EXPECT_EQ(NormalizeText("ｶﾞ", false, "wide", false), "ガ");
+  EXPECT_EQ(NormalizeText("ｶﾞ", false, "keep", false), "ｶﾞ");
+}
+
+TEST(StringUtilsTest, NarrowFoldsEveryWidthVariantToOneCharacter) {
+  UErrorCode status = U_ZERO_ERROR;
+  const icu::UnicodeSet variants(icu::UnicodeString(u"[[:dt=Wide:][:dt=Narrow:]]"), status);
+  ASSERT_TRUE(U_SUCCESS(status));
+  ASSERT_GT(variants.size(), 200);
+  for (int32_t i = 0; i < variants.size(); ++i) {
+    std::string text;
+    icu::UnicodeString(variants.charAt(i)).toUTF8String(text);
+    SCOPED_TRACE(text);
+    const std::string folded = NormalizeText(text, false, "narrow", false);
+    const auto folded_text = icu::UnicodeString::fromUTF8(folded);
+    EXPECT_EQ(folded_text.countChar32(), 1);
+    EXPECT_TRUE(variants.containsNone(folded_text));
+    EXPECT_EQ(NormalizeText(folded, false, "narrow", false), folded);
+  }
+}
+
+// Dumps written in form 1 are converted by normalizing their stored text again,
+// which is exact only while this holds for every character.
+TEST(StringUtilsTest, NormalizingFormOneTextGivesTheCurrentForm) {
+  UErrorCode status = U_ZERO_ERROR;
+  const icu::Normalizer2* nfkc = icu::Normalizer2::getNFKCInstance(status);
+  const std::unique_ptr<icu::Transliterator> form_one_width(
+      icu::Transliterator::createInstance("Fullwidth-Halfwidth", UTRANS_FORWARD, status));
+  ASSERT_TRUE(U_SUCCESS(status));
+  int changed = 0;
+  for (UChar32 character = 1; character <= UCHAR_MAX_VALUE; ++character) {
+    if (U_IS_SURROGATE(character) || u_isdefined(character) == 0) {
+      continue;
+    }
+    const icu::UnicodeString composed = nfkc->normalize(icu::UnicodeString(character), status);
+    icu::UnicodeString form_one = composed;
+    form_one_width->transliterate(form_one);
+    std::string original;
+    std::string stored;
+    std::string expected;
+    icu::UnicodeString(character).toUTF8String(original);
+    form_one.toUTF8String(stored);
+    composed.toUTF8String(expected);
+    changed += form_one != composed ? 1 : 0;
+    ASSERT_EQ(NormalizeText(original, true, "narrow", false), expected) << "U+" << std::hex << character;
+    ASSERT_EQ(NormalizeText(stored, true, "narrow", false), expected) << "U+" << std::hex << character;
+  }
+  EXPECT_GT(changed, 0) << "the form 1 conversion changed nothing, so this compared nothing";
 }
 
 /**
