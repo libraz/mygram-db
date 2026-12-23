@@ -1790,26 +1790,6 @@ size_t CacheStaleSampleSize(size_t result_count) {
   return std::min(result_count, std::min(kCacheStaleMaxSamples, proportional_samples));
 }
 
-void InsertToCache(cache::CacheManager* cache_manager, const query::Query& query,
-                   const std::vector<storage::DocId>& results, const std::vector<SearchTermInfo>& term_infos,
-                   double query_time_ms, int ngram_size, int kanji_ngram_size, bool cross_boundary,
-                   std::optional<uint64_t> data_version, bool invalidate_on_any_text_change) {
-  if (cache_manager == nullptr || !cache_manager->IsEnabled()) {
-    return;
-  }
-  if (ContainsEmptyPostingTerm(term_infos, invalidate_on_any_text_change)) {
-    return;
-  }
-  auto all_ngrams = MergeSortedTermNgramsForCache(term_infos);
-  if (data_version.has_value()) {
-    cache_manager->InsertIfVersion(query, results, all_ngrams, query_time_ms, *data_version, ngram_size,
-                                   kanji_ngram_size, cross_boundary, invalidate_on_any_text_change);
-  } else {
-    cache_manager->Insert(query, results, all_ngrams, query_time_ms, ngram_size, kanji_ngram_size, cross_boundary,
-                          invalidate_on_any_text_change);
-  }
-}
-
 namespace {
 
 SynonymTermGroup GenerateNormalizedTermWithSynonymsNgrams(std::string_view normalized,
