@@ -132,7 +132,7 @@ TEST(ConnectionValidateIntegrationTest, ValidatesRealKeyMetadataAndEncodesInputs
   EXPECT_TRUE(connection.ValidateUniqueColumn(config.database, table, "id"));
   EXPECT_TRUE(connection.ValidateUniqueColumn(config.database, table, "email"));
 
-  for (const std::string& column : {"part_a", "part_b", "plain"}) {
+  for (const std::string column : {"part_a", "part_b", "plain"}) {
     auto result = connection.ValidateUniqueColumn(config.database, table, column);
     ASSERT_FALSE(result) << column;
     EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kMySQLDuplicateColumn) << column;
@@ -170,7 +170,7 @@ TEST(ConnectionValidateIntegrationTest, CompositePrimaryKeyColumnIsRejected) {
                                " ENGINE=InnoDB"));
 
   // Rows sharing one part of a composite key would collapse into one document.
-  for (const std::string& column : {"tenant", "id"}) {
+  for (const std::string column : {"tenant", "id"}) {
     auto result = connection.ValidateUniqueColumn(config.database, table, column);
     ASSERT_FALSE(result) << column;
     EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kMySQLDuplicateColumn) << column;

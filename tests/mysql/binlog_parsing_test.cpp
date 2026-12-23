@@ -151,7 +151,7 @@ TableMetadata CreateConcatTableMetadata(uint64_t table_id) {
   id.type = ColumnType::kLong;
   metadata.columns.push_back(id);
 
-  for (const std::string& name : {"title", "body", "tags"}) {
+  for (const std::string name : {"title", "body", "tags"}) {
     ColumnMetadata column;
     column.name = name;
     column.type = ColumnType::kVarchar;

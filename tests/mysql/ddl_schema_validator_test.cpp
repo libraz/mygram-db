@@ -232,7 +232,7 @@ TEST(DDLSchemaValidatorTest, RejectsBinaryTextAndFilterColumns) {
   EXPECT_NE(filter_result.error().message().find("uses binary type 'varbinary(64)'"), std::string::npos);
 
   // No binary width is reachable by a string filter.
-  for (const std::string& binary_type : {"binary(16)", "varbinary(64)", "tinyblob", "blob", "mediumblob", "longblob"}) {
+  for (const std::string binary_type : {"binary(16)", "varbinary(64)", "tinyblob", "blob", "mediumblob", "longblob"}) {
     for (const char* filter_type : {"string", "varchar", "text"}) {
       auto config = MakeConfig();
       config.filters[0].type = filter_type;
@@ -247,7 +247,7 @@ TEST(DDLSchemaValidatorTest, RejectsBinaryTextAndFilterColumns) {
 }
 
 TEST(DDLSchemaValidatorTest, RejectsNonUtf8ConfiguredTextCharsets) {
-  for (const std::string& collation :
+  for (const std::string collation :
        {"cp932_japanese_ci", "sjis_japanese_ci", "eucjpms_japanese_ci", "latin1_swedish_ci"}) {
     auto columns = MakeColumns();
     columns[1].collation = collation;
@@ -260,7 +260,7 @@ TEST(DDLSchemaValidatorTest, RejectsNonUtf8ConfiguredTextCharsets) {
 }
 
 TEST(DDLSchemaValidatorTest, AcceptsUtf8AliasesAndAsciiConfiguredTextCharsets) {
-  for (const std::string& collation :
+  for (const std::string collation :
        {"utf8mb4_0900_ai_ci", "utf8mb3_general_ci", "utf8_general_ci", "ascii_general_ci"}) {
     auto columns = MakeColumns();
     columns[1].collation = collation;
