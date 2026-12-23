@@ -41,6 +41,8 @@ jobs:
               - 'third_party/**'
               - 'Makefile'
               - 'e2e/**'
+              - 'support/**'
+              - 'examples/**'
               - '.github/workflows/ci.yml'
             docker:
               - 'src/**'
@@ -319,6 +321,10 @@ jobs:
 
     - name: Install E2E dependencies
       run: python3 -m pip install -e e2e
+
+    # Scripts, units and templates the packages and the image ship.
+    - name: Run unit tests of the shipped files
+      run: python3 -m pytest e2e/tests/unit
 
     - name: Run HTTP/TCP parity E2E
       run: bash e2e/run-all.sh tests/search/test_http_parity.py
