@@ -33,6 +33,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="$PROJECT_ROOT/build"
 CONFIG_FILE="$PROJECT_ROOT/.test-diff.conf"
+EXCLUDED_LABELS="SLOW|LOAD"
 
 # Options
 DRY_RUN=false
@@ -337,99 +338,45 @@ find_affected_tests() {
     fi
 }
 
-# Verify test executables exist
-verify_test_executables() {
-    local test_list="$1"
-    local verified_tests=()
-    local missing_tests=()
-
-    while IFS= read -r test_name; do
-        [[ -z "$test_name" ]] && continue
-
-        local test_path="$BUILD_DIR/bin/$test_name"
-        if [[ -f "$test_path" ]]; then
-            verified_tests+=("$test_name")
-            log_verbose "Found test executable: $test_name"
-        else
-            missing_tests+=("$test_name")
-            log_verbose "Test executable not found: $test_name"
-        fi
-    done <<< "$test_list"
-
-    if [[ ${#missing_tests[@]} -gt 0 ]]; then
-        log_warning "Some test executables not found (may not exist):"
-        for test in "${missing_tests[@]}"; do
-            log_warning "  - $test"
-        done
-    fi
-
-    if [[ ${#verified_tests[@]} -gt 0 ]]; then
-        printf '%s\n' "${verified_tests[@]}"
-    fi
+# List the build's tests as "<index> <executable>", or only the executables.
+# Indexes count within the fast tier, which is how ctest reads -I next to -LE.
+list_fast_tests() {
+    (cd "$BUILD_DIR" && ctest --show-only=json-v1 --label-exclude "$EXCLUDED_LABELS") |
+        jq -r '.tests | to_entries[] | select(.value.command)
+               | "\(.key + 1) \(.value.command[0] | split("/") | last)"'
 }
 
-# Convert snake_case_test to PascalCaseTest
-# health_endpoint_test -> HealthEndpointTest
-convert_to_test_suite_name() {
-    local test_name="$1"
-
-    # Remove _test suffix
-    test_name=${test_name%_test}
-
-    # Convert to PascalCase using awk (portable across BSD and GNU)
-    echo "$test_name" | awk -F_ '{
-        for (i=1; i<=NF; i++) {
-            printf "%s", toupper(substr($i,1,1)) substr($i,2)
-        }
-        printf "Test\n"
-    }'
+list_test_executables() {
+    (cd "$BUILD_DIR" && ctest --show-only=json-v1) |
+        jq -r '.tests[] | select(.command) | .command[0] | split("/") | last' | sort -u
 }
 
-# Build test filter regex for ctest
-build_test_filter() {
-    local test_list="$1"
-    local filter=""
-
-    while IFS= read -r test_name; do
-        [[ -z "$test_name" ]] && continue
-
-        # Extract test suite name (remove _test suffix and convert to TestCase format)
-        # string_utils_test -> StringUtilsTest
-        local suite_name=$(convert_to_test_suite_name "$test_name")
-
-        if [[ -z "$filter" ]]; then
-            filter="^${suite_name}\\..*"
-        else
-            filter="${filter}|^${suite_name}\\..*"
-        fi
-    done <<< "$test_list"
-
-    echo "$filter"
-}
-
-# Run tests
+# Run the fast tests of the named executables, or all of them for an empty list
 run_tests() {
-    local filter="$1"
+    local test_list="$1"
+    local ctest_args=(--label-exclude "$EXCLUDED_LABELS")
 
-    cd "$BUILD_DIR"
-
-    if [[ -z "$filter" ]]; then
+    if [[ -z "$test_list" ]]; then
         log_info "Running ALL tests..."
-        if [[ "$DRY_RUN" == true ]]; then
-            log_info "[DRY RUN] Would run: ctest --output-on-failure"
-            ctest --show-only --label-exclude "SLOW|LOAD"
-        else
-            ctest --output-on-failure --label-exclude "SLOW|LOAD"
-        fi
     else
         log_info "Running filtered tests..."
-        if [[ "$DRY_RUN" == true ]]; then
-            log_info "[DRY RUN] Would run: ctest --output-on-failure -R \"$filter\""
-            ctest --show-only -R "$filter" --label-exclude "SLOW|LOAD"
-        else
-            ctest --output-on-failure -R "$filter" --label-exclude "SLOW|LOAD"
+        local fast_tests indexes
+        fast_tests=$(list_fast_tests)
+        indexes=$(awk 'NR == FNR { wanted[$1]; next } $2 in wanted { printf ",%s", $1 }' \
+            <(echo "$test_list") <(echo "$fast_tests"))
+        if [[ -z "$indexes" ]]; then
+            log_warning "The affected executables hold only $EXCLUDED_LABELS tests, which this script leaves out"
+            return 0
         fi
+        ctest_args+=(-I "0,0,0$indexes")
     fi
+
+    if [[ "$DRY_RUN" == true ]]; then
+        ctest_args+=(--show-only)
+    else
+        ctest_args+=(--output-on-failure)
+    fi
+    (cd "$BUILD_DIR" && ctest --no-tests=error "${ctest_args[@]}")
 }
 
 # Main execution
@@ -474,23 +421,22 @@ main() {
         exit 0
     fi
 
-    # Verify test executables exist
-    affected_tests=$(verify_test_executables "$affected_tests")
-
-    if [[ -z "$affected_tests" ]]; then
-        log_warning "None of the expected test executables were found"
-        exit 0
+    # A name without an executable means the file is covered by tests this
+    # mapping cannot name, so nothing short of the whole tier is known to cover it.
+    local executables unmapped
+    executables=$(list_test_executables)
+    unmapped=$(comm -23 <(echo "$affected_tests" | sort) <(echo "$executables" | sort))
+    if [[ -n "$unmapped" ]]; then
+        log_warning "Running ALL tests: no test executable is named"
+        echo "$unmapped" | sed 's/^/  - /' >&2
+        affected_tests=""
+    else
+        log_info "Affected test executables:"
+        echo "$affected_tests" | sed 's/^/  - /' >&2
     fi
 
-    log_info "Affected test executables:"
-    echo "$affected_tests" | sed 's/^/  - /' >&2
-    echo "" >&2
-
-    # Build filter and run tests
-    local filter=$(build_test_filter "$affected_tests")
-    run_tests "$filter"
-
-    local exit_code=$?
+    local exit_code=0
+    run_tests "$affected_tests" || exit_code=$?
 
     if [[ $exit_code -eq 0 ]]; then
         log_success "All tests passed!"
