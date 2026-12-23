@@ -81,13 +81,26 @@ Properties of how the reader consumes the binlog that an operator can observe (`
 - **Name matching.** The reader reads `lower_case_table_names` from the source. With `0`, database and table names from the binlog match the configured names byte-exactly; with any other value they match ASCII case-insensitively. Row events and DDL statements follow the same rule.
 - **Statement lexing.** A `QUERY_EVENT` is lexed under the `sql_mode` it was logged with: `ANSI_QUOTES` makes a double-quoted span an identifier, `NO_BACKSLASH_ESCAPES` makes a backslash in a string literal an ordinary character. When the status variables cannot be walked to the mode, the statement is judged under every combination and the strictest result applies. The source logs a stored-program definition (`CREATE`/`ALTER` of a `PROCEDURE`, `FUNCTION`, `TRIGGER`, `EVENT` or `PACKAGE`) as a single event, so from the definition's header the whole rest of the event is that definition: nothing in or after its body is classified (documented limit), and the event is one statement that is safe to ignore. Statements before the definition in the same event classify normally.
 - **Unknown event types.** An event type this build does not recognize is skipped when its header carries `LOG_EVENT_IGNORABLE_F` (`0x80`), as the source's own replicas do; without the flag it stops replication with `2017`.
+- **DDL that changes rows without row events.** Some statements remove or replace rows of a configured table and write no row event for them: partition and tablespace maintenance, `CREATE OR REPLACE TABLE`, and `ALTER IGNORE TABLE` as described next (`src/mysql/ddl_classifier.cpp`). Each stops replication with `2017` unless the table's SYNC snapshot covers it.
+- **ALTER IGNORE.** `IGNORE` deletes every row that the new definition rejects. `ALTER IGNORE TABLE` on a configured table stops replication with `2017` unless every clause is one of:
+  - `ADD COLUMN` that is nullable or has a default, without `KEY`, `PRIMARY KEY`, `UNIQUE`, `CHECK` or `REFERENCES`. The types `JSON` (implies a check) and `SERIAL` (implies a unique key), and any type the classifier does not know, also stop.
+  - `DROP COLUMN` (a configured column stops with `2012`, see below)
+  - `ADD INDEX` or `ADD KEY`, `DROP INDEX` or `DROP KEY`, `RENAME INDEX` or `RENAME KEY`
+  - `ALTER COLUMN ... SET DEFAULT` or `DROP DEFAULT`
+  - `RENAME TO` and `RENAME COLUMN`, which follow the rules for `ALTER TABLE` without `IGNORE`
+  - `ADD PARTITION`
+  - the table options `COMMENT` and `AUTO_INCREMENT`
+
+  Limitation: rows that already violate an existing `CHECK`, written with `check_constraint_checks=OFF`, can be deleted even by a listed clause, and replication does not stop for that.
+- **Dropped or renamed columns.** `ALTER TABLE` that drops or renames a configured column stops replication with `2012`, even when the same statement adds a column of that name, because the new values arrive without row events. A column dropped in one statement and added again in a later one also needs a `SYNC` of the table.
+- **Rollback after rows.** Rows are applied as they arrive. A `ROLLBACK`, with or without `TO SAVEPOINT`, that follows rows of a configured table in the same transaction stops replication with `2017`, because the index may hold rows the source discarded. MariaDB logs the discarded rows with the rollback when a `ROLLBACK TO SAVEPOINT` follows a change to a non-transactional table, and when the transaction created or dropped a temporary table. A rollback that the source does not log is not affected.
 - **Dump errors.** The source reports every fatal dump error as MySQL error `1236`. Only a message saying that the GTIDs the replica requires were purged is reported as an unavailable position, which tells the operator to run `SYNC`. The first `SYNC` establishes a new position for every table, so run it for each replicated table. Every other `1236` (replica ahead of the source, oversized packet, corrupt or truncated binlog) stops replication with `2008` carrying the server's message.
 
 ### Table requirements
 
 Checked for each monitored table at startup and again after every DDL on it (`src/mysql/ddl_schema_validator.cpp`, `src/mysql/connection.cpp`). Failure is `2012` unless noted.
 
-- The primary-key column is a single-column `PRIMARY KEY`, or a single-column `UNIQUE` key declared `NOT NULL` (a nullable `UNIQUE` column fails with `2012`; a column that is not unique fails with `2011`).
+- The primary-key column is a single-column `PRIMARY KEY`, or a single-column `UNIQUE` key declared `NOT NULL` (a nullable `UNIQUE` column fails with `2012`; a column that is not unique fails with `2011`). A key on a prefix of the column counts. A key with a second part does not, even when that part is an expression.
 - The table is not the child of a foreign key with `ON UPDATE` or `ON DELETE` `CASCADE`, `SET NULL` or `SET DEFAULT`, because InnoDB applies those changes without writing row events. MySQL 9.0 or later with `innodb_native_foreign_keys=OFF` is exempt: the server layer writes a row event for every child row.
 - No column, configured or not, is an old-format MariaDB `TIME(n)`, `DATETIME(n)` or `TIMESTAMP(n)` with `n > 0` (`SHOW COLUMNS` shows `/* mariadb-5.3 */`); the width of such a column is not described by TABLE_MAP, so no row of the table can be decoded. The same types with `n = 0` are accepted.
 - No configured column is declared `year(2)`.

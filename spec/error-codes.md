@@ -111,7 +111,7 @@ A snapshot load preserves classified source errors, including 2000, 2001, 2002, 
 | 2014 | `kMySQLInvalidMetadata` | Invalid field metadata | `internal` — row-decode only; the outer handler reports 2008 instead | `src/mysql/value_canonicalizer.cpp`, `src/mysql/rows_parser.cpp` (10 sites total) |
 | 2015 | `kMySQLUnsupportedType` | Unsupported column type | `internal` — row-decode only; the outer handler reports 2008 instead | `src/mysql/value_canonicalizer.cpp`, `src/mysql/rows_parser.cpp` |
 | 2016 | `kMySQLBinlogChecksumMismatch` | Binlog checksum mismatch | `status field` | `src/mysql/binlog_reader_threads.cpp` |
-| 2017 | `kMySQLUndecodableBinlogEvent` | Undecodable binlog event | `status field` (reader-thread path) | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/binlog_event_parser.cpp` (11 sites total) |
+| 2017 | `kMySQLUndecodableBinlogEvent` | Undecodable binlog event | `status field` (reader-thread path) | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/binlog_event_parser.cpp` (12 sites total) |
 | 2020 | `kMariaDBInvalidGTID` | Invalid MariaDB GTID | `undetermined` — constructed when the validator compares MariaDB GTID positions; no single call chain traced to a surface | `src/mysql/connection_validator.cpp` |
 | 2021 | `kMariaDBProtocolError` | MariaDB protocol error | `status field` — reaches `SetLastError` through `SetupSession`/`Open` (`src/mysql/binlog_reader_threads.cpp`) | `src/mysql/mariadb_binlog_stream.cpp` (6 sites total) |
 | 2022 | `kMariaDBUnsupportedVersion` | MariaDB version not supported | `unreferenced` | — |
