@@ -87,6 +87,16 @@ ServerOrchestrator::~ServerOrchestrator() {
   startup_loader_.reset();
 }
 
+std::function<void()> MakeBinlogReaderStopAction(mysql::IBinlogReader* binlog_reader) {
+  if (binlog_reader == nullptr) {
+    return {};
+  }
+  return [binlog_reader]() {
+    mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_binlog_reader").Debug();
+    binlog_reader->Stop();
+  };
+}
+
 Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const ServerShutdownActions& actions) {
   if (actions.stop_http_server) {
     actions.stop_http_server();
@@ -409,9 +419,7 @@ void ServerOrchestrator::RollbackPartialStartup() noexcept {
     actions.stop_tcp_server = [this]() { return tcp_server_->Stop(); };
   }
 #ifdef USE_MYSQL
-  if (binlog_reader_ && binlog_reader_->IsRunning()) {
-    actions.stop_binlog_reader = [this]() { binlog_reader_->Stop(); };
-  }
+  actions.stop_binlog_reader = MakeBinlogReaderStopAction(binlog_reader_.get());
   if (mysql_connection_) {
     actions.close_mysql_connection = [this]() { mysql_connection_->Close(); };
   }
@@ -440,12 +448,7 @@ Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
     actions.stop_tcp_server = [this]() { return tcp_server_->Stop(); };
   }
 #ifdef USE_MYSQL
-  if (binlog_reader_ && binlog_reader_->IsRunning()) {
-    actions.stop_binlog_reader = [this]() {
-      mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_binlog_reader").Debug();
-      binlog_reader_->Stop();
-    };
-  }
+  actions.stop_binlog_reader = MakeBinlogReaderStopAction(binlog_reader_.get());
   if (mysql_connection_) {
     actions.close_mysql_connection = [this]() { mysql_connection_->Close(); };
   }

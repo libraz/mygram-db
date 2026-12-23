@@ -917,6 +917,35 @@ TEST(ServerOrchestratorShutdownTest, TcpFailureStillTearsDownEveryDependentCompo
   EXPECT_EQ(calls, (std::vector<std::string>{"http", "tcp", "binlog", "mysql"}));
 }
 
+TEST(ServerOrchestratorShutdownTest, ReaderRestartedWhileTcpDrainsIsStoppedAfterwards) {
+  class PausedReader final : public mygramdb::mysql::IBinlogReader {
+   public:
+    mygram::utils::Expected<void, mygram::utils::Error> Start() override {
+      running_ = true;
+      return {};
+    }
+    void Stop() override { running_ = false; }
+    bool IsRunning() const override { return running_; }
+    std::string GetCurrentGTID() const override { return {}; }
+    void SetCurrentGTID(const std::string&) override {}
+    std::string GetLastError() const override { return {}; }
+    uint64_t GetProcessedEvents() const override { return 0; }
+    size_t GetQueueSize() const override { return 0; }
+
+   private:
+    bool running_ = false;
+  };
+  PausedReader reader;
+  mygramdb::app::ServerShutdownActions actions;
+  actions.stop_tcp_server = [&reader]() { return reader.Start(); };
+  actions.stop_binlog_reader = mygramdb::app::MakeBinlogReaderStopAction(&reader);
+
+  ASSERT_TRUE(mygramdb::app::StopServerComponentsBestEffort(actions));
+
+  EXPECT_FALSE(reader.IsRunning()) << "a running reader would use the cache the TCP server is about to destroy";
+  EXPECT_FALSE(mygramdb::app::MakeBinlogReaderStopAction(nullptr));
+}
+
 TEST(ServerOrchestratorShutdownTest, MissingComponentsAreSkippedAndSuccessfulShutdownReturnsSuccess) {
   std::vector<std::string> calls;
   mygramdb::app::ServerShutdownActions actions{

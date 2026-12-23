@@ -132,6 +132,15 @@ struct ServerShutdownActions {
 };
 
 /**
+ * @brief Shutdown action that stops @p binlog_reader, empty only when there is none.
+ *
+ * A reader paused when shutdown begins can be restarted while the TCP server
+ * drains, and it must not outlive that server's cache, so its state is not
+ * consulted here; stopping a stopped reader does nothing.
+ */
+[[nodiscard]] std::function<void()> MakeBinlogReaderStopAction(mysql::IBinlogReader* binlog_reader);
+
+/**
  * @brief Run every configured shutdown action in dependency-safe order.
  *
  * TCP shutdown currently supplies the only fallible action. Its first error
