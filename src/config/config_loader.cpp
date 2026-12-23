@@ -50,7 +50,22 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ReadCustomSchema(cons
   if (schema_path.empty()) {
     return std::string{};
   }
-  return internal::ReadFileToString(schema_path);
+  std::ifstream file(schema_path);
+  if (!file.is_open()) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kConfigFileNotFound,
+        "Failed to open schema file: " + schema_path + "\n  Please verify that the file exists and is readable",
+        schema_path));
+  }
+  std::stringstream buffer;
+  buffer << file.rdbuf();
+  std::string schema = buffer.str();
+  auto usable = internal::CheckCustomSchema(schema);
+  if (!usable) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        usable.error().code(), "Invalid schema file: " + schema_path + "\n  " + usable.error().message(), schema_path));
+  }
+  return schema;
 }
 
 }  // namespace

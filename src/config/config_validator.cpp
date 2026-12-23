@@ -81,6 +81,19 @@ class FirstErrorCollector : public nlohmann::json_schema::error_handler {
   std::optional<Violation> first_;
 };
 
+mygram::utils::Expected<nlohmann::json_schema::json_validator, mygram::utils::Error> CompileCustomSchema(
+    const std::string& custom_schema) {
+  try {
+    nlohmann::json_schema::json_validator validator;
+    validator.set_root_schema(json::parse(custom_schema));
+    return validator;
+  } catch (const std::exception& error) {
+    return mygram::utils::MakeUnexpected(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kConfigSchemaError,
+                                 "The custom schema is not a usable JSON Schema: " + std::string(error.what())));
+  }
+}
+
 bool IsValidIpLiteral(const std::string& address) {
 #ifndef _WIN32
   in_addr ipv4_addr{};
@@ -216,6 +229,14 @@ mygram::utils::Expected<json, mygram::utils::Error> ValidateConfigValue(std::str
   return parsed_value;
 }
 
+mygram::utils::Expected<void, mygram::utils::Error> CheckCustomSchema(const std::string& custom_schema) {
+  auto validator = CompileCustomSchema(custom_schema);
+  if (!validator) {
+    return mygram::utils::MakeUnexpected(validator.error());
+  }
+  return {};
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> ValidateAgainstCustomSchema(const json& document,
                                                                                 const std::string& custom_schema,
                                                                                 std::string* offending_key) {
@@ -223,11 +244,13 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateAgainstCustomSchema(
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
+  auto validator = CompileCustomSchema(custom_schema);
+  if (!validator) {
+    return MakeUnexpected(validator.error());
+  }
   FirstErrorCollector errors;
   try {
-    nlohmann::json_schema::json_validator validator;
-    validator.set_root_schema(json::parse(custom_schema));
-    validator.validate(document, errors);
+    validator->validate(document, errors);
   } catch (const std::exception& error) {
     return MakeUnexpected(MakeError(ErrorCode::kConfigSchemaError,
                                     "Failed to apply custom configuration schema: " + std::string(error.what())));
@@ -384,11 +407,8 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateConfigJson(const std
   try {
     json config_json = json::parse(config_json_str);
 
-    auto validate_against = [&](const json& schema,
-                                const std::string& schema_name) -> mygram::utils::Expected<void, Error> {
-      json_validator validator;
-      validator.set_root_schema(schema);
-
+    auto validate_with = [&](const json_validator& validator,
+                             const std::string& schema_name) -> mygram::utils::Expected<void, Error> {
       try {
         validator.validate(config_json);
       } catch (const std::exception& e) {
@@ -412,12 +432,18 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateConfigJson(const std
     // A custom schema adds deployment-specific constraints; it must never
     // replace the built-in safety contract and relax ranges, enums, required
     // fields, or additionalProperties checks understood by the executable.
-    auto built_in_result = validate_against(internal::BuiltInSchema(), "built-in schema");
+    json_validator built_in_validator;
+    built_in_validator.set_root_schema(internal::BuiltInSchema());
+    auto built_in_result = validate_with(built_in_validator, "built-in schema");
     if (!built_in_result) {
       return MakeUnexpected(built_in_result.error());
     }
     if (!schema_json_str.empty()) {
-      auto custom_result = validate_against(json::parse(schema_json_str), "custom schema");
+      auto custom_validator = internal::CompileCustomSchema(schema_json_str);
+      if (!custom_validator) {
+        return MakeUnexpected(custom_validator.error());
+      }
+      auto custom_result = validate_with(*custom_validator, "custom schema");
       if (!custom_result) {
         return MakeUnexpected(custom_result.error());
       }

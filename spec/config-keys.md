@@ -462,7 +462,7 @@ The process exits with the status for the stage that fails. Config-file problems
 - YAML syntax error — `src/config/config_loader.cpp`
 - JSON syntax error — `src/config/config_loader.cpp`
 - Unrecognized extension and the content parses as neither YAML nor JSON — `src/config/config_loader.cpp`
-- A `--schema` file that cannot be read — `src/config/config_loader.cpp`
+- A `--schema` file that cannot be read (1000 `kConfigFileNotFound`), or that is empty, is not JSON, or is not a usable JSON Schema (1005 `kConfigSchemaError`); the message names the schema file — `src/config/config_loader.cpp`
 
 **Schema**
 

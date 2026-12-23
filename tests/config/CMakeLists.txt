@@ -148,6 +148,21 @@ gtest_discover_tests(runtime_custom_schema_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Faults in the --schema document itself
+add_executable(custom_schema_error_test
+  custom_schema_error_test.cpp
+)
+
+target_link_libraries(custom_schema_error_test PRIVATE
+  mygramdb_config
+  GTest::gtest_main
+)
+
+gtest_discover_tests(custom_schema_error_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # YAML and JSON configurations give the same scalar the same meaning
 add_executable(config_format_parity_test
   config_format_parity_test.cpp
@@ -159,6 +174,10 @@ target_link_libraries(config_format_parity_test PRIVATE
 )
 
 gtest_discover_tests(config_format_parity_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Values the schema must refuse because the running server cannot use them
 add_executable(config_schema_range_test
   config_schema_range_test.cpp

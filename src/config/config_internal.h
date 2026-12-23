@@ -26,6 +26,12 @@ mygram::utils::Expected<nlohmann::json, mygram::utils::Error> ValidateConfigValu
                                                                                   std::string_view raw_value);
 
 /**
+ * @brief Check that the text of an operator --schema is a usable JSON Schema.
+ * @return kConfigSchemaError when it is not JSON or does not compile
+ */
+mygram::utils::Expected<void, mygram::utils::Error> CheckCustomSchema(const std::string& custom_schema);
+
+/**
  * @brief Validate a whole configuration document against the operator --schema.
  * @param document Configuration in the shape the loader validates
  * @param custom_schema Text of the --schema document
