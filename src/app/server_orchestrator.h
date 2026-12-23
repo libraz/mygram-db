@@ -117,13 +117,13 @@ struct StartupDump {
  * match the configuration, the MySQL source and, with replication, carry a GTID.
  *
  * @param expected_source_server_uuid UUID of the connected MySQL server
- * @param before_replace Called once the dump is accepted, right before @p tables change
+ * @param before_install Called once nothing can refuse the dump any more, right before @p tables change
  * @param cancelled Asked between parts of the dump until then; true ends the restore with kCancelled
  */
 [[nodiscard]] Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
     std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables,
-    const std::function<void()>& before_replace = {}, const std::function<bool()>& cancelled = {});
+    const std::function<void()>& before_install = {}, const std::function<bool()>& cancelled = {});
 
 /**
  * @brief Collect configured table identities for MySQL reconnection validation.

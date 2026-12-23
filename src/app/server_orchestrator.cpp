@@ -653,7 +653,7 @@ Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
 Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
     std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables,
-    const std::function<void()>& before_replace, const std::function<bool()>& cancelled) {
+    const std::function<void()>& before_install, const std::function<bool()>& cancelled) {
   auto filepath = server::ResolveDumpFilepath(config.dump.default_filename, dump_dir);
   if (!filepath) {
     return mygram::utils::MakeUnexpected(filepath.error());
@@ -689,15 +689,12 @@ Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
               mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpReadError,
                                        "startup dump has no GTID from which replication can resume"));
         }
-        if (before_replace) {
-          before_replace();
-        }
         return {};
       },
       storage::dump_v2::RestoreLimits{
           static_cast<uint64_t>(config.dump.restore_memory_budget_mb) * mygram::constants::kBytesPerMegabyte,
           static_cast<uint64_t>(config.dump.restore_max_section_mb) * mygram::constants::kBytesPerMegabyte},
-      &loaded_source_identity, cancelled);
+      &loaded_source_identity, cancelled, before_install);
   if (!restored) {
     return mygram::utils::MakeUnexpected(restored.error());
   }

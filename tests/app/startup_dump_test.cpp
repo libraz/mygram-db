@@ -6,8 +6,12 @@
 #include <gtest/gtest.h>
 #include <unistd.h>
 
+#include <chrono>
 #include <filesystem>
+#include <future>
 #include <memory>
+#include <mutex>
+#include <shared_mutex>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -16,8 +20,11 @@
 #include "app/server_orchestrator.h"
 #include "config/config.h"
 #include "index/index.h"
+#include "server/server_types.h"
+#include "server/statistics_service.h"
 #include "storage/document_store.h"
 #include "storage/dump_format_v2.h"
+#include "support/deterministic_gate.h"
 
 namespace mygramdb::app {
 namespace {
@@ -150,6 +157,81 @@ TEST_F(StartupDumpTest, CancelledRestoreLeavesTheTablesUnchangedAndIsNotAReadFai
   EXPECT_EQ(restored.error().code(), mygram::utils::ErrorCode::kCancelled) << restored.error().to_string();
   EXPECT_FALSE(announced);
   EXPECT_EQ(live.documents.Size(), 0U);
+}
+
+/// A restore stopped at its last cancellation check, which nothing but the install follows.
+class StartupDumpStoppedBeforeInstallTest : public StartupDumpTest {
+ protected:
+  void SetUp() override {
+    StartupDumpTest::SetUp();
+    WriteDumpTo(root_ / "dumps" / "default.dmp");
+    int checks = 0;
+    Tables counted;
+    ASSERT_TRUE(ReadStartupDump(config_, (root_ / "dumps").string(), kSourceUuid, counted.contexts, {}, [&checks]() {
+      ++checks;
+      return false;
+    }));
+    ASSERT_GT(checks, 0);
+
+    live_.name = "app.posts";
+    live_.index = std::make_unique<index::Index>();
+    live_.doc_store = std::make_unique<storage::DocumentStore>();
+    restore_ = std::async(std::launch::async, [this, checks]() {
+      std::vector<std::unique_lock<std::shared_mutex>> locks;
+      std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>> contexts{
+          {live_.name, {live_.index.get(), live_.doc_store.get()}}};
+      int remaining = checks;
+      return ReadStartupDump(
+          config_, (root_ / "dumps").string(), kSourceUuid, contexts,
+          [&]() { locks.emplace_back(*live_.generation_mutex); },
+          [&]() {
+            if (--remaining == 0) {
+              last_check_.ArriveAndWait();
+              return cancel_;
+            }
+            return false;
+          });
+    });
+    ASSERT_TRUE(last_check_.WaitUntilArrived(std::chrono::seconds(10)));
+  }
+
+  void TearDown() override {
+    last_check_.Release();
+    if (restore_.valid()) {
+      restore_.wait();
+    }
+    StartupDumpTest::TearDown();
+  }
+
+  server::TableContext live_;
+  mygramdb::testing::DeterministicGate last_check_;
+  bool cancel_ = false;  // Written before the gate opens, read after it.
+  std::future<mygram::utils::Expected<StartupDump, mygram::utils::Error>> restore_;
+};
+
+TEST_F(StartupDumpStoppedBeforeInstallTest, StatisticsAnswer) {
+  const std::unordered_map<std::string, server::TableContext*> tables{{live_.name, &live_}};
+  auto metrics =
+      std::async(std::launch::async, [&tables]() { return server::StatisticsService::AggregateMetrics(tables); });
+  EXPECT_EQ(metrics.wait_for(std::chrono::seconds(5)), std::future_status::ready)
+      << "statistics waited for the dump to be read";
+
+  last_check_.Release();
+  const auto restored = restore_.get();
+  ASSERT_TRUE(restored) << restored.error().to_string();
+  metrics.wait();
+  EXPECT_EQ(live_.doc_store->Size(), 1U);
+}
+
+TEST_F(StartupDumpStoppedBeforeInstallTest, CancellingThereLeavesTheLocksFree) {
+  cancel_ = true;
+  last_check_.Release();
+  const auto restored = restore_.get();
+  ASSERT_FALSE(restored);
+  EXPECT_EQ(restored.error().code(), mygram::utils::ErrorCode::kCancelled);
+  EXPECT_EQ(live_.doc_store->Size(), 0U);
+  std::unique_lock<std::shared_mutex> free(*live_.generation_mutex, std::try_to_lock);
+  EXPECT_TRUE(free.owns_lock());
 }
 
 }  // namespace
