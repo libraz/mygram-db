@@ -154,4 +154,23 @@ TEST(CacheAdmissionTest, EntryInvalidatedAgainBeforeItIsErasedCountsOnce) {
   EXPECT_EQ(stats.invalidations_deferred, 1U);
 }
 
+TEST(CacheAdmissionTest, ResultComputedBeforeADisabledWindowIsNotAdmittedAfterIt) {
+  config::CacheConfig config;
+  config.enabled = true;
+  config.max_memory_bytes = 1024 * 1024;
+  config.min_query_cost_ms = 0.0;
+  CacheManager manager(config, {});
+  const auto query = CanonicalQuery("foo");
+  auto pending = manager.BeginInsert(query, {"foo"}, 3, 2, true, false);
+  ASSERT_TRUE(pending.has_value());
+
+  // The mutation is not recorded while disabled; Disable itself drops the pending insert.
+  manager.Disable();
+  manager.Invalidate("posts", "", "foo", false);
+  ASSERT_TRUE(manager.Enable());
+
+  EXPECT_FALSE(manager.InsertIfPending(std::move(*pending), query, {1}, 10.0));
+  EXPECT_FALSE(manager.Lookup(query).has_value());
+}
+
 }  // namespace mygramdb::cache
