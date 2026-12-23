@@ -175,27 +175,21 @@ std::optional<std::vector<DocId>> QueryCache::LookupInternal(const CacheKey& key
   const CacheEntryIdentity entry_identity{key, iter->second.first.metadata.entry_generation};
 
   // Check TTL expiration (if TTL is enabled)
-  int current_ttl = ttl_seconds_.load(std::memory_order_relaxed);
-  if (current_ttl > 0) {
-    const auto& entry = iter->second.first;
-    auto now = std::chrono::steady_clock::now();
-    auto age = std::chrono::duration_cast<std::chrono::seconds>(now - entry.metadata.created_at).count();
-    if (age >= current_ttl) {
-      // Entry expired - enqueue for cleanup by RefreshLRU. The expiration is
-      // counted once per incarnation: only by the lookup that enqueues it, or,
-      // when the pending set is full, by the RefreshLRU scan that removes it.
-      bool first_detection = false;
-      {
-        std::lock_guard<std::mutex> expired_lock(expired_keys_mutex_);
-        if (pending_expired_keys_.size() < kMaxPendingKeys) {
-          first_detection = pending_expired_keys_.insert(entry_identity).second;
-        }
+  if (IsTtlExpired(iter->second.first, std::chrono::steady_clock::now())) {
+    // Entry expired - enqueue for cleanup by RefreshLRU. The expiration is
+    // counted once per incarnation: only by the lookup that enqueues it, or,
+    // when the pending set is full, by whichever path removes it.
+    bool first_detection = false;
+    {
+      std::lock_guard<std::mutex> expired_lock(expired_keys_mutex_);
+      if (pending_expired_keys_.size() < kMaxPendingKeys) {
+        first_detection = pending_expired_keys_.insert(entry_identity).second;
       }
-      if (first_detection) {
-        RecordExpiration();
-      }
-      return record_miss(LookupOutcome::kTTLExpired);
     }
+    if (first_detection) {
+      RecordExpiration();
+    }
+    return record_miss(LookupOutcome::kTTLExpired);
   }
 
   // Cache hit - copy shared_ptr under lock, decompress outside
@@ -344,7 +338,8 @@ bool QueryCache::InsertPrepared(const CacheKey& key, PreparedPayload payload, co
                                 double query_cost_ms) {
   {
     std::shared_lock lock(mutex_);
-    if (cache_map_.find(key) != cache_map_.end()) {
+    auto resident = cache_map_.find(key);
+    if (resident != cache_map_.end() && !IsUnservableLocked(key, resident->second.first)) {
       stats_.rejection_duplicate.fetch_add(1, std::memory_order_relaxed);
       return false;
     }
@@ -376,10 +371,14 @@ bool QueryCache::InsertPrepared(const CacheKey& key, PreparedPayload payload, co
     // Exclusive lock for write
     std::unique_lock lock(mutex_);
 
-    // Check if already exists
-    if (cache_map_.find(key) != cache_map_.end()) {
-      stats_.rejection_duplicate.fetch_add(1, std::memory_order_relaxed);
-      return false;
+    // A servable resident wins; one that only awaits its sweep is replaced.
+    auto resident = cache_map_.find(key);
+    if (resident != cache_map_.end()) {
+      if (!IsUnservableLocked(key, resident->second.first)) {
+        stats_.rejection_duplicate.fetch_add(1, std::memory_order_relaxed);
+        return false;
+      }
+      RemoveUnservableLocked(resident, &evicted_entries);
     }
 
     // Evict entries if needed
@@ -760,6 +759,43 @@ void QueryCache::RemoveEntryLocked(decltype(cache_map_)::iterator iter, RemovalR
   cache_map_.erase(iter);
 }
 
+bool QueryCache::IsTtlExpired(const CacheEntry& entry, std::chrono::steady_clock::time_point now) const {
+  const int current_ttl = ttl_seconds_.load(std::memory_order_relaxed);
+  return current_ttl > 0 &&
+         std::chrono::duration_cast<std::chrono::seconds>(now - entry.metadata.created_at).count() >= current_ttl;
+}
+
+bool QueryCache::IsUnservableLocked(const CacheKey& key, const CacheEntry& entry) const {
+  if (entry.invalidated.load() || IsTtlExpired(entry, std::chrono::steady_clock::now())) {
+    return true;
+  }
+  std::lock_guard<std::mutex> pending_lock(expired_keys_mutex_);
+  return pending_decompression_keys_.count(CacheEntryIdentity{key, entry.metadata.entry_generation}) != 0;
+}
+
+void QueryCache::RemoveUnservableLocked(decltype(cache_map_)::iterator iter,
+                                        std::vector<CacheEntryIdentity>* evicted_entries) {
+  const CacheEntryIdentity identity{iter->first, iter->second.first.metadata.entry_generation};
+  bool expiration_counted = false;
+  bool decompression_counted = false;
+  {
+    // Dropped here so the next sweep cannot act on the replacement.
+    std::lock_guard<std::mutex> pending_lock(expired_keys_mutex_);
+    expiration_counted = pending_expired_keys_.erase(identity) != 0;
+    decompression_counted = pending_decompression_keys_.erase(identity) != 0;
+  }
+
+  RemovalReason reason = RemovalReason::kTTLExpired;
+  if (iter->second.first.invalidated.load()) {
+    reason = RemovalReason::kInvalidated;
+  } else if (decompression_counted) {
+    reason = RemovalReason::kDecompressionFailureAlreadyCounted;
+  } else if (expiration_counted) {
+    reason = RemovalReason::kTTLExpiredAlreadyCounted;
+  }
+  RemoveEntryLocked(iter, reason, evicted_entries);
+}
+
 void QueryCache::RemoveTableIndexEntryLocked(const CacheKey& key, const std::string& table) {
   auto table_iter = table_to_cache_keys_.find(table);
   if (table_iter == table_to_cache_keys_.end()) {
@@ -803,7 +839,6 @@ void QueryCache::RefreshLRU() {
     }
 
     auto now = std::chrono::steady_clock::now();
-    int current_ttl = ttl_seconds_.load(std::memory_order_relaxed);
 
     // Track keys detected as expired during Lookup (stats already counted)
     // Scan-detected expired keys will be collected separately
@@ -850,15 +885,12 @@ void QueryCache::RefreshLRU() {
       }
 
       // Check TTL expiration
-      if (current_ttl > 0) {
-        auto age = std::chrono::duration_cast<std::chrono::seconds>(now - entry.metadata.created_at).count();
-        if (age >= current_ttl) {
-          // Only add to scan set if not already detected by Lookup
-          if (lookup_expired_entries.find(identity) == lookup_expired_entries.end()) {
-            scan_expired_entries.insert(identity);
-          }
-          continue;  // Skip LRU update for expired entries
+      if (IsTtlExpired(entry, now)) {
+        // Only add to scan set if not already detected by Lookup
+        if (lookup_expired_entries.find(identity) == lookup_expired_entries.end()) {
+          scan_expired_entries.insert(identity);
         }
+        continue;  // Skip LRU update for expired entries
       }
 
       if (entry.metadata.accessed_since_refresh.exchange(false, std::memory_order_relaxed)) {

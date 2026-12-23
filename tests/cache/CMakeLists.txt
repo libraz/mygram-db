@@ -163,6 +163,24 @@ mygramdb_add_split_gtests(cache_manager_test
     CacheManagerTest.DisableEnableCycleInvalidationStillWorks
 )
 
+# Admission into a cache whose budget or key is still held by residents
+add_executable(cache_admission_test
+  cache_admission_test.cpp
+)
+
+target_link_libraries(cache_admission_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+mygramdb_add_split_gtests(cache_admission_test
+  SOURCE cache_admission_test.cpp
+  RESOURCE_LOCK cache_state
+  SLOW_TIMEOUT 30
+  SLOW_TESTS
+    CacheAdmissionTest.ExpiredResidentIsReplacedAndCountedOnce
+)
+
 # InvalidationQueue test
 add_executable(invalidation_queue_test
   invalidation_queue_test.cpp

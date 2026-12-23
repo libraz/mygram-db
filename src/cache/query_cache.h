@@ -318,6 +318,9 @@ class QueryCache {
 
   /**
    * @brief Insert a payload produced by PreparePayload
+   *
+   * A resident entry that is invalidated, expired or undecodable is replaced;
+   * only a servable one makes the insert a duplicate.
    * @return true if inserted, false if rejected (oversize, duplicate or eviction failure)
    */
   bool InsertPrepared(const CacheKey& key, PreparedPayload payload, const CacheMetadata& metadata,
@@ -613,6 +616,21 @@ class QueryCache {
    */
   void RemoveEntryLocked(decltype(cache_map_)::iterator iter, RemovalReason reason,
                          std::vector<CacheEntryIdentity>* evicted_entries = nullptr);
+
+  /// Whether @p entry has outlived the current TTL at @p now.
+  [[nodiscard]] bool IsTtlExpired(const CacheEntry& entry, std::chrono::steady_clock::time_point now) const;
+
+  /**
+   * @brief Whether a resident entry can no longer produce a hit and only awaits its sweep.
+   * @pre Caller must hold mutex_ (shared or exclusive)
+   */
+  [[nodiscard]] bool IsUnservableLocked(const CacheKey& key, const CacheEntry& entry) const;
+
+  /**
+   * @brief Remove an entry IsUnservableLocked() reported, counting it as its sweep would have.
+   * @pre Caller must hold exclusive lock on mutex_
+   */
+  void RemoveUnservableLocked(decltype(cache_map_)::iterator iter, std::vector<CacheEntryIdentity>* evicted_entries);
 
   /**
    * @brief Remove a key from the table reverse index while holding exclusive lock.
