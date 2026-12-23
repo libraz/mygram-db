@@ -997,6 +997,10 @@ Expected<void, Error> ReadDumpV1(
       pending.table_name = table_name;
       pending.index = ctx_pair.first;
       pending.doc_store = ctx_pair.second;
+      if (pending.index == nullptr || pending.doc_store == nullptr) {
+        return MakeUnexpected(
+            MakeError(ErrorCode::kStorageDumpReadError, "Null index or doc_store for table: " + table_name));
+      }
 
       // Read index data
       uint64_t index_len = 0;
@@ -1096,7 +1100,7 @@ Expected<void, Error> ReadDumpV1(
     }
 
     config = std::move(loaded_config);
-    if (stats != nullptr) {
+    if (stats != nullptr && stats_len > 0) {
       *stats = loaded_stats;
     }
     if (table_stats != nullptr) {

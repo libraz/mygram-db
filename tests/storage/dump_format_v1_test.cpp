@@ -729,6 +729,42 @@ void WriteMinimalDumpV1(const std::string& filepath) {
 
 }  // namespace
 
+TEST(DumpFormatV1Test, DumpWithoutStatisticsLeavesTheCallersStatisticsAlone) {
+  const std::string filepath = TestTempFilePath("no_stats");
+  WriteMinimalDumpV1(filepath);
+
+  std::string gtid;
+  mygramdb::config::Config config;
+  std::unordered_map<std::string, std::pair<mygramdb::index::Index*, mygramdb::storage::DocumentStore*>> contexts;
+  mygramdb::storage::DumpStatistics stats;
+  stats.total_documents = 999;
+  const auto result = ReadDumpV1(filepath, gtid, config, contexts, &stats, nullptr, nullptr);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(stats.total_documents, 999U);
+
+  CleanupTestFile(filepath);
+}
+
+TEST(DumpFormatV1Test, ReadRejectsANullRestoreTarget) {
+  const std::string filepath = TestTempFilePath("null_target");
+  mygramdb::config::Config config;
+  config.mysql.database = "testdb";
+  mygramdb::index::Index index;
+  mygramdb::storage::DocumentStore store;
+  std::unordered_map<std::string, std::pair<mygramdb::index::Index*, mygramdb::storage::DocumentStore*>> contexts;
+  contexts["articles"] = {&index, &store};
+  ASSERT_TRUE(WriteDumpV1(filepath, "GTID:1", config, contexts));
+
+  contexts["articles"] = {nullptr, nullptr};
+  std::string gtid = "unchanged";
+  const auto result = ReadDumpV1(filepath, gtid, config, contexts, nullptr, nullptr, nullptr);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageDumpReadError);
+  EXPECT_EQ(gtid, "unchanged");
+
+  CleanupTestFile(filepath);
+}
+
 /**
  * @brief Test that VerifyDumpIntegrity propagates ReadHeaderV1 error details
  */
