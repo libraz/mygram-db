@@ -19,6 +19,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
+import mysql.connector
 import pytest
 
 from lib.mygramdb_client import MygramdbClient
@@ -508,3 +509,98 @@ def test_sync_recovers_after_the_source_reset_its_gtid_history(replica: Replica)
     replica.assert_sync_completes(replica.a)
     assert replica.has(replica.a, marker)
     replica.wait_applied(replica.b)
+
+
+def _run_in_one_session(source: MysqlClient, statements: list[str]) -> None:
+    """Run the statements on one connection, so they share a transaction."""
+    conn = source._connect()
+    try:
+        cursor = conn.cursor()
+        for statement in statements:
+            cursor.execute(statement)
+        cursor.close()
+    finally:
+        conn.close()
+
+
+@pytest.fixture
+def non_transactional_table(source: MysqlClient) -> Generator[str, None, None]:
+    """A table that no config names and that cannot roll back."""
+    table = f"log_{uuid.uuid4().hex[:8]}"
+    source.execute(f"CREATE TABLE {table} (id INT) ENGINE=MyISAM")
+    yield table
+    source.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.mariadb_only
+@pytest.mark.parametrize("case", ["savepoint", "temporary-table"])
+def test_logged_rollback_of_applied_rows_stops_until_a_sync(
+    replica: Replica, non_transactional_table: str, case: str
+) -> None:
+    """The source logs these rolled-back rows, and the replica has already applied them."""
+    discarded = f"m{uuid.uuid4().hex}"
+    insert = f"INSERT INTO {replica.a} (content) VALUES ('{discarded}')"
+    if case == "savepoint":
+        body = [
+            f"INSERT INTO {non_transactional_table} VALUES (1)",
+            "SAVEPOINT sp",
+            insert,
+            "ROLLBACK TO SAVEPOINT sp",
+            "COMMIT",
+        ]
+    else:
+        body = ["CREATE TEMPORARY TABLE scratch (id INT)", insert, "ROLLBACK"]
+    _run_in_one_session(replica.source, ["START TRANSACTION", *body])
+
+    replica.wait_stopped(UNDECODABLE)
+
+    replica.assert_sync_completes(replica.a)
+    assert not replica.has(replica.a, discarded)
+    replica.wait_applied(replica.a)
+    replica.wait_applied(replica.b)
+
+
+@pytest.mark.parametrize("partial", [False, True], ids=["whole", "savepoint"])
+def test_rollback_on_transactional_tables_alone_does_not_stop(
+    replica: Replica, partial: bool
+) -> None:
+    """The source discards these rows without logging them."""
+    kept, discarded = (f"m{uuid.uuid4().hex}" for _ in range(2))
+    insert = f"INSERT INTO {replica.a} (content) VALUES ('{{}}')"
+    if partial:
+        body = [
+            insert.format(kept),
+            "SAVEPOINT sp",
+            insert.format(discarded),
+            "ROLLBACK TO SAVEPOINT sp",
+            "COMMIT",
+        ]
+    else:
+        body = [insert.format(discarded), "ROLLBACK"]
+    _run_in_one_session(replica.source, ["START TRANSACTION", *body])
+
+    replica.wait_applied(replica.a)
+    assert replica.client.replication_is_running(), replica.client.replication_status()
+    assert not replica.has(replica.a, discarded)
+    if partial:
+        assert replica.has(replica.a, kept)
+
+
+@pytest.mark.mysql_only
+def test_source_refuses_to_mix_engines_in_a_transaction(
+    replica: Replica, non_transactional_table: str
+) -> None:
+    """With GTID consistency enforced MySQL never logs the mixed transaction."""
+    with pytest.raises(mysql.connector.Error) as refused:
+        _run_in_one_session(
+            replica.source,
+            [
+                "START TRANSACTION",
+                f"INSERT INTO {replica.a} (content) VALUES ('x')",
+                f"INSERT INTO {non_transactional_table} VALUES (1)",
+            ],
+        )
+    assert refused.value.errno == 1785  # ER_GTID_UNSAFE_NON_TRANSACTIONAL_TABLE
+
+    replica.wait_applied(replica.a)
+    assert replica.client.replication_is_running(), replica.client.replication_status()
