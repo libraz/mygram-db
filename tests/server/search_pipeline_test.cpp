@@ -1461,19 +1461,61 @@ TEST_F(FullPipelineTest, ParserQuotedPhraseWithBooleanWordSearchesLiteralPhrase)
   EXPECT_EQ(output->results, (std::vector<storage::DocId>{*phrase_doc}));
 }
 
-TEST_F(FullPipelineTest, ParenthesizedSingleTermDoesNotEnableBooleanMode) {
+TEST_F(FullPipelineTest, LeadingGroupIsBooleanSyntax) {
+  const auto run = [&](const std::string& command) {
+    query::QueryParser parser;
+    auto parsed = parser.Parse(command);
+    EXPECT_TRUE(parsed.has_value()) << command;
+    auto output = ExecuteFullPipeline(*parsed, MakeParams());
+    EXPECT_TRUE(output.has_value()) << command;
+    return output ? output->results : std::vector<storage::DocId>{};
+  };
+  const auto literal = doc_store_->AddDocument("pk_literal", {}, "see (learning) here");
+  ASSERT_TRUE(literal.has_value());
+  index_->AddDocument(*literal, "see (learning) here");
+
+  const auto plain = run("SEARCH test learning LIMIT 100");
+  ASSERT_GT(plain.size(), 1U);
+  EXPECT_EQ(run("SEARCH test (learning) LIMIT 100"), plain);
+  EXPECT_EQ(run("SEARCH test \"(learning)\" LIMIT 100"), (std::vector<storage::DocId>{*literal}));
+
+  EXPECT_EQ(run("SEARCH test (machine) AND learning LIMIT 100"), run("SEARCH test learning AND (machine) LIMIT 100"));
+  EXPECT_EQ(run("SEARCH test (learning machine) LIMIT 100"), run("SEARCH test learning AND machine LIMIT 100"));
+  EXPECT_FALSE(run("SEARCH test (learning machine) LIMIT 100").empty());
+}
+
+TEST_F(FullPipelineTest, ParenthesisInsideATermStaysLiteral) {
+  const auto call = doc_store_->AddDocument("pk_call", {}, "int main() returns");
+  ASSERT_TRUE(call.has_value());
+  index_->AddDocument(*call, "int main() returns");
+
   query::Query query;
   query.type = query::QueryType::SEARCH;
   query.table = "test";
-  query.search_text = "(learning)";
   query.limit = 100;
+  for (const char* text : {"main()", "main() OR absentword"}) {
+    query.search_text = text;
+    auto output = ExecuteFullPipeline(query, MakeParams());
+    ASSERT_TRUE(output.has_value()) << text << ": " << output.error().message();
+    EXPECT_EQ(output->results, (std::vector<storage::DocId>{*call})) << text;
+  }
+}
 
-  auto params = MakeParams();
-  auto output = ExecuteFullPipeline(query, params);
-
-  ASSERT_TRUE(output.has_value()) << (output.has_value() ? std::string{} : output.error().message());
-  ASSERT_EQ(output->all_search_terms.size(), 1);
-  EXPECT_EQ(output->all_search_terms[0], "(learning)");
+TEST_F(FullPipelineTest, UnreadableBooleanExpressionIsAnErrorAndUnreadableTextIsLiteral) {
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = "test";
+  query.limit = 100;
+  for (const char* text : {"alpha OR beta\x01", "\x01 alpha OR beta", "alpha OR beta's"}) {
+    query.search_text = text;
+    auto output = ExecuteFullPipeline(query, MakeParams());
+    ASSERT_FALSE(output.has_value()) << text;
+    EXPECT_EQ(output.error().code(), mygram::utils::ErrorCode::kQueryExpressionParseError) << text;
+  }
+  for (const char* text : {"alpha\x01 beta", "it's fine"}) {
+    query.search_text = text;
+    EXPECT_TRUE(ExecuteFullPipeline(query, MakeParams()).has_value()) << text;
+  }
 }
 
 TEST_F(FullPipelineTest, LowercaseBooleanWordsEnableBooleanMode) {

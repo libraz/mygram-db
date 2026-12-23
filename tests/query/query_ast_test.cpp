@@ -979,5 +979,21 @@ TEST(QueryASTParserBugFixTest, ModerateParenNestingAccepted) {
   EXPECT_NE(result, nullptr) << "31 levels of paren nesting should be accepted";
 }
 
+TEST(QueryASTTest, ParenthesesGluedToATermBelongToIt) {
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"b OR f(x)", R"x(OR(TERM("b"), TERM("f(x)")))x"},
+      {"(a OR main())", R"x(OR(TERM("a"), TERM("main()")))x"},
+      {"a OR f(g(x))", R"x(OR(TERM("a"), TERM("f(g(x))")))x"},
+      {"a OR NOT(b)", R"x(OR(TERM("a"), NOT(TERM("b"))))x"},
+      {"(a)(b)", R"x(AND(TERM("a"), TERM("b")))x"},
+  };
+  for (const auto& [expression, tree] : cases) {
+    QueryASTParser parser;
+    auto ast = parser.Parse(expression);
+    ASSERT_NE(ast, nullptr) << expression << ": " << parser.GetError();
+    EXPECT_EQ(ast->ToString(), tree) << expression;
+  }
+}
+
 }  // namespace query
 }  // namespace mygramdb

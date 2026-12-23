@@ -3424,3 +3424,18 @@ TEST(QueryParserTextlessTest, ClausesNeedingSearchTextAreRefusedInOrder) {
   EXPECT_TRUE(ParseOk("SEARCH t AND a HIGHLIGHT FUZZY SORT _score").highlight.has_value());
   EXPECT_TRUE(ParseOk("SEARCH t a HIGHLIGHT FUZZY SORT _score").fuzzy_max_distance.has_value());
 }
+
+// A group starts with a token that begins with an unquoted parenthesis; "main()" is an ordinary term.
+TEST(QueryParserTest, ParenthesisInsideATermIsNotAGroupedOperand) {
+  const Query call = ParseOk("SEARCH t printf AND main()");
+  EXPECT_EQ(call.search_text, "printf");
+  EXPECT_EQ(call.and_terms, (std::vector<std::string>{"main()"}));
+
+  const Query argument = ParseOk("SEARCH t b NOT f(x)");
+  EXPECT_EQ(argument.search_text, "b");
+  EXPECT_EQ(argument.not_terms, (std::vector<std::string>{"f(x)"}));
+
+  const Query group = ParseOk("SEARCH t b AND (f OR x)");
+  EXPECT_EQ(group.search_text, "b AND (f OR x)");
+  EXPECT_TRUE(group.and_terms.empty());
+}

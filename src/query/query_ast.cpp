@@ -10,6 +10,7 @@
 #include <sstream>
 
 #include "index/index.h"
+#include "query/query_parser_internal.h"
 #include "query/substring_search.h"
 #include "storage/document_store.h"
 #include "utils/string_utils.h"
@@ -250,19 +251,59 @@ std::string Tokenizer::ReadQuotedString(char quote_char) {
   return "";
 }
 
-std::string Tokenizer::ReadTerm() {
-  std::string result;
-  while (pos_ < input_.size() && IsTermChar(pos_)) {
-    result += input_[pos_++];
+namespace {
+
+bool IsOperatorKeyword(std::string_view word) {
+  return internal::EqualsIgnoreCase(word, "AND") || internal::EqualsIgnoreCase(word, "OR") ||
+         internal::EqualsIgnoreCase(word, "NOT");
+}
+
+}  // namespace
+
+size_t Tokenizer::GluedGroupEnd(size_t open_pos) const {
+  int depth = 0;
+  for (size_t pos = open_pos; pos < input_.size(); ++pos) {
+    if (input_[pos] == '(') {
+      ++depth;
+    } else if (input_[pos] == ')') {
+      if (--depth == 0) {
+        return pos + 1;
+      }
+    } else if (!IsTermChar(pos)) {
+      break;
+    }
   }
-  return result;
+  return open_pos;
+}
+
+std::string Tokenizer::ReadTerm() {
+  const size_t start = pos_;
+  while (pos_ < input_.size()) {
+    if (IsTermChar(pos_)) {
+      ++pos_;
+      continue;
+    }
+    // "main()" and "f(x)" are one term; "NOT(x)" keeps its operator.
+    const std::string_view read = std::string_view(input_).substr(start, pos_ - start);
+    if (input_[pos_] != '(' || IsOperatorKeyword(read)) {
+      break;
+    }
+    const size_t group_end = GluedGroupEnd(pos_);
+    if (group_end == pos_) {
+      break;
+    }
+    pos_ = group_end;
+  }
+  return input_.substr(start, pos_ - start);
 }
 
 std::vector<Token> Tokenizer::Tokenize() {
   std::vector<Token> tokens;
   error_.clear();
+  has_group_ = false;
 
   while (pos_ < input_.size()) {
+    const size_t before_whitespace = pos_;
     SkipWhitespace();
 
     if (pos_ >= input_.size()) {
@@ -273,6 +314,7 @@ std::vector<Token> Tokenizer::Tokenize() {
 
     // Parentheses
     if (character == '(') {
+      has_group_ = has_group_ || pos_ == 0 || pos_ > before_whitespace;
       tokens.emplace_back(TokenType::LPAREN);
       pos_++;
       continue;
@@ -288,7 +330,7 @@ std::vector<Token> Tokenizer::Tokenize() {
     if (character == '"' || character == '\'') {
       std::string term = ReadQuotedString(character);
       if (!error_.empty()) {
-        return {};  // Error already set
+        return tokens;  // Error already set
       }
       tokens.emplace_back(TokenType::TERM, term);
       continue;
@@ -311,9 +353,11 @@ std::vector<Token> Tokenizer::Tokenize() {
       continue;
     }
 
-    // Unknown character
-    SetError(std::string("Unexpected character: '") + character + "'");
-    return {};
+    // Unknown character. Keep reading so the caller still sees the operators after it.
+    if (error_.empty()) {
+      SetError(std::string("Unexpected character: '") + character + "'");
+    }
+    ++pos_;
   }
 
   tokens.emplace_back(TokenType::END);

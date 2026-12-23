@@ -161,9 +161,11 @@ std::vector<std::string> FlattenSynonymVariants(const std::vector<SynonymTermGro
 
 bool ContainsBooleanSyntax(const std::string& search_text) {
   query::Tokenizer tokenizer(search_text);
-  auto tokens = tokenizer.Tokenize();
-  if (!tokenizer.GetError().empty()) {
-    return false;
+  // Text the tokenizer rejects is still boolean when it carries an operator or a group, so that
+  // the expression parser reports it instead of the text being searched literally.
+  const auto tokens = tokenizer.Tokenize();
+  if (tokenizer.HasGroup()) {
+    return true;
   }
 
   auto is_boolean_operator = [](const query::Token& token) {

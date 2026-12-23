@@ -96,9 +96,9 @@ static mygram::utils::Expected<size_t, mygram::utils::Error> ParseSearchTextToke
       }
       const std::string upper = ToUpper(tokens[i]);
       auto [open, close] = detail::CountParensInToken(tokens[i]);
-      // A group that opens at the top level after a boolean operator is a
-      // grouped operand and requires whole-expression AST parsing.
-      if (scan_paren_depth == 0 && open > 0 && seen_top_level_operator) {
+      // A token that begins with a parenthesis opens a group; one that merely
+      // contains a parenthesis, such as "main()", is an ordinary term.
+      if (scan_paren_depth == 0 && tokens[i].front() == '(' && seen_top_level_operator) {
         has_grouped_operand = true;
       }
       scan_paren_depth += open - close;

@@ -117,7 +117,7 @@ class Tokenizer {
 
   /**
    * @brief Get all tokens from input
-   * @return Vector of tokens, or empty on error
+   * @return Vector of tokens; after an error, the tokens that could be read
    */
   [[nodiscard]] std::vector<Token> Tokenize();
 
@@ -126,10 +126,16 @@ class Tokenizer {
    */
   [[nodiscard]] const std::string& GetError() const { return error_; }
 
+  /**
+   * @brief Whether the last Tokenize() saw a group: a parenthesis that begins a word
+   */
+  [[nodiscard]] bool HasGroup() const { return has_group_; }
+
  private:
   std::string input_;
   size_t pos_ = 0;
   std::string error_;
+  bool has_group_ = false;
 
   /**
    * @brief Skip whitespace characters
@@ -142,9 +148,15 @@ class Tokenizer {
   std::string ReadQuotedString(char quote_char);
 
   /**
-   * @brief Read unquoted term
+   * @brief Read unquoted term, including balanced parentheses glued to it
    */
   std::string ReadTerm();
+
+  /**
+   * @brief Position after the parenthesis that closes @p open_pos within the same word
+   * @return @p open_pos when the word ends first
+   */
+  [[nodiscard]] size_t GluedGroupEnd(size_t open_pos) const;
 
   /**
    * @brief Check if the byte at the given position starts a valid unquoted-term

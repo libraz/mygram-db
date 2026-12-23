@@ -347,15 +347,25 @@ boolean expression (`src/query/query_parser_commands.cpp`):
 - *Legacy mode* (default): stops at `AND`, `OR`, `NOT`, `FILTER`, `SORT`, `LIMIT`, `OFFSET`,
   `HIGHLIGHT`, `FUZZY`, `FACET`.
 - *Boolean-expression mode*, entered when the expression contains a top-level `OR`, a
-  parenthesized operand after a top-level boolean operator, or a leading unary `NOT`
+  group after a top-level boolean operator, or a leading unary `NOT`
   (`src/query/query_parser_commands.cpp`): stops only at `FILTER`, `SORT`, `LIMIT`,
   `OFFSET`, `HIGHLIGHT`, `FUZZY`, `FACET`, so `AND`/`OR`/`NOT` remain part of the expression
   and are parsed by `QueryASTParser` (`src/server/search_pipeline.cpp`).
 
+**Groups.** An unquoted token that begins with `(` opens a group, and a group is boolean syntax
+wherever it stands: `(alpha) AND beta` and `beta AND (alpha)` select the same rows, and
+`(machine learning)` requires both words. Words next to each other inside a group are combined
+with `AND`. A parenthesis later in a token belongs to the term, so `main()` and `f(x)` are
+ordinary terms, except directly after an operator word: `OR NOT(x)` inside an expression negates
+`x`. To search for text that begins with a parenthesis, quote it: `"(alpha)"`
+(`src/query/query_parser_commands.cpp`, `src/query/query_ast.cpp`).
+
 An all-empty search text (e.g. `SEARCH t ""`) →
 `ERROR 3000 SEARCH requires non-empty search text` (`src/query/query_parser_commands.cpp`).
 A malformed boolean expression →
-`ERROR 3010 Invalid boolean search expression: <detail>` (`src/server/search_pipeline.cpp`).
+`ERROR 3010 Invalid boolean search expression: <detail>` (`src/server/search_pipeline.cpp`). This
+includes an empty group, an unquoted control character and an unpaired quote. The same characters
+in text without boolean syntax are searched literally.
 Invalid UTF-8 in any search term → `ERROR 3001 Invalid UTF-8 in query text`
 (`src/server/search_pipeline.cpp`).
 
