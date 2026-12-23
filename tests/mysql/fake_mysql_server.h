@@ -1,0 +1,226 @@
+/**
+ * @file fake_mysql_server.h
+ * @brief Loopback server speaking just enough of the MySQL protocol to connect a client
+ *
+ * Every statement is acknowledged with OK except the ones a session script
+ * overrides, so a test can cut a connection at an exact statement without a
+ * live source. The account must use an empty password.
+ */
+
+#pragma once
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <stdexcept>
+#include <string>
+#include <thread>
+#include <utility>
+#include <vector>
+
+namespace mygramdb::mysql::testing {
+
+class FakeMysqlServer {
+ public:
+  /// How one accepted connection treats statements containing `match`.
+  struct Session {
+    std::string match;        ///< Empty = no statement is treated specially
+    uint16_t error_code = 0;  ///< Error to answer with; 0 = close the socket instead of answering
+  };
+
+  /// Connections beyond the end of @p sessions behave like the last one.
+  explicit FakeMysqlServer(std::vector<Session> sessions) : sessions_(std::move(sessions)) {
+    if (sessions_.empty()) {
+      throw std::invalid_argument("FakeMysqlServer needs at least one session");
+    }
+    listen_fd_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t length = sizeof(address);
+    if (listen_fd_ < 0 || ::bind(listen_fd_, reinterpret_cast<sockaddr*>(&address), length) != 0 ||
+        ::listen(listen_fd_, 8) != 0 ||
+        ::getsockname(listen_fd_, reinterpret_cast<sockaddr*>(&address), &length) != 0) {
+      if (listen_fd_ >= 0) {
+        ::close(listen_fd_);
+      }
+      throw std::runtime_error("FakeMysqlServer could not listen on loopback");
+    }
+    port_ = ntohs(address.sin_port);
+    thread_ = std::thread([this]() { Serve(); });
+  }
+
+  ~FakeMysqlServer() {
+    stop_.store(true);
+    thread_.join();
+    ::close(listen_fd_);
+  }
+
+  FakeMysqlServer(const FakeMysqlServer&) = delete;
+  FakeMysqlServer& operator=(const FakeMysqlServer&) = delete;
+  FakeMysqlServer(FakeMysqlServer&&) = delete;
+  FakeMysqlServer& operator=(FakeMysqlServer&&) = delete;
+
+  uint16_t port() const { return port_; }
+
+  /// Connections accepted so far.
+  size_t accepted() const { return accepted_.load(); }
+
+  /// Every statement received, in order, across all connections.
+  std::vector<std::string> statements() const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    return statements_;
+  }
+
+ private:
+  static constexpr int kPollMs = 20;
+  static constexpr uint8_t kComQuit = 0x01;
+  static constexpr uint8_t kComQuery = 0x03;
+  static constexpr uint16_t kUnknownSystemVariable = 1193;
+
+  bool WaitReadable(int fd) const {
+    while (!stop_.load()) {
+      pollfd entry{fd, POLLIN, 0};
+      if (::poll(&entry, 1, kPollMs) > 0) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool ReadExact(int fd, void* buffer, size_t size) const {
+    auto* out = static_cast<uint8_t*>(buffer);
+    while (size > 0) {
+      if (!WaitReadable(fd)) {
+        return false;
+      }
+      const ssize_t got = ::recv(fd, out, size, 0);
+      if (got <= 0) {
+        return false;
+      }
+      out += got;
+      size -= static_cast<size_t>(got);
+    }
+    return true;
+  }
+
+  bool ReadPacket(int fd, std::string& payload, uint8_t& sequence) const {
+    uint8_t header[4];
+    if (!ReadExact(fd, header, sizeof(header))) {
+      return false;
+    }
+    sequence = header[3];
+    payload.assign(header[0] | (static_cast<size_t>(header[1]) << 8) | (static_cast<size_t>(header[2]) << 16), '\0');
+    return payload.empty() || ReadExact(fd, payload.data(), payload.size());
+  }
+
+  static void WritePacket(int fd, const std::string& payload, uint8_t sequence) {
+    std::string packet;
+    packet.push_back(static_cast<char>(payload.size() & 0xFF));
+    packet.push_back(static_cast<char>((payload.size() >> 8) & 0xFF));
+    packet.push_back(static_cast<char>((payload.size() >> 16) & 0xFF));
+    packet.push_back(static_cast<char>(sequence));
+    packet += payload;
+#ifdef MSG_NOSIGNAL
+    constexpr int kFlags = MSG_NOSIGNAL;
+#else
+    constexpr int kFlags = 0;
+#endif
+    static_cast<void>(::send(fd, packet.data(), packet.size(), kFlags));
+  }
+
+  static std::string Greeting() {
+    std::string greeting;
+    greeting.push_back(0x0A);                  // protocol version
+    greeting.append("8.4.0").push_back('\0');  // server version
+    greeting.append("\x01\x00\x00\x00", 4);    // connection id
+    greeting.append(8, 'a').push_back('\0');   // scramble, first part
+    greeting.append("\x09\xA2", 2);            // LONG_PASSWORD, CONNECT_WITH_DB, PROTOCOL_41, TRANSACTIONS, SECURE
+    greeting.push_back(0x2D);                  // utf8mb4
+    greeting.append("\x02\x00", 2);            // autocommit
+    greeting.append("\x08\x00", 2);            // PLUGIN_AUTH
+    greeting.push_back(21);                    // scramble length including its terminator
+    greeting.append(10, '\0');                 // reserved
+    greeting.append(12, 'b').push_back('\0');  // scramble, second part
+    greeting.append("caching_sha2_password").push_back('\0');
+    return greeting;
+  }
+
+  static std::string OkPayload() { return std::string("\x00\x00\x00\x02\x00\x00\x00", 7); }
+
+  static std::string ErrorPayload(uint16_t code, const std::string& message) {
+    std::string payload;
+    payload.push_back(static_cast<char>(0xFF));
+    payload.push_back(static_cast<char>(code & 0xFF));
+    payload.push_back(static_cast<char>(code >> 8));
+    return payload + "#HY000" + message;
+  }
+
+  void Serve() {
+    while (WaitReadable(listen_fd_)) {
+      const int client = ::accept(listen_fd_, nullptr, nullptr);
+      if (client < 0) {
+        continue;
+      }
+#ifdef SO_NOSIGPIPE
+      const int enabled = 1;
+      ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
+#endif
+      const size_t index = accepted_.fetch_add(1);
+      ServeSession(client, sessions_[index < sessions_.size() ? index : sessions_.size() - 1]);
+      ::close(client);
+    }
+  }
+
+  void ServeSession(int client, const Session& session) {
+    std::string payload;
+    uint8_t sequence = 0;
+    WritePacket(client, Greeting(), 0);
+    if (!ReadPacket(client, payload, sequence)) {
+      return;
+    }
+    WritePacket(client, OkPayload(), static_cast<uint8_t>(sequence + 1));
+    while (ReadPacket(client, payload, sequence)) {
+      const uint8_t command = payload.empty() ? kComQuit : static_cast<uint8_t>(payload[0]);
+      if (command == kComQuit) {
+        return;
+      }
+      if (command == kComQuery) {
+        const std::string statement = payload.substr(1);
+        {
+          std::lock_guard<std::mutex> lock(mutex_);
+          statements_.push_back(statement);
+        }
+        if (!session.match.empty() && statement.find(session.match) != std::string::npos) {
+          if (session.error_code == 0) {
+            return;
+          }
+          WritePacket(client, ErrorPayload(session.error_code, "refused by the test"), 1);
+          continue;
+        }
+        if (statement.find("gtid_binlog_pos") != std::string::npos) {
+          WritePacket(client, ErrorPayload(kUnknownSystemVariable, "Unknown system variable 'gtid_binlog_pos'"), 1);
+          continue;
+        }
+      }
+      WritePacket(client, OkPayload(), 1);
+    }
+  }
+
+  std::vector<Session> sessions_;
+  int listen_fd_ = -1;
+  uint16_t port_ = 0;
+  std::atomic<bool> stop_{false};
+  std::atomic<size_t> accepted_{0};
+  mutable std::mutex mutex_;
+  std::vector<std::string> statements_;
+  std::thread thread_;
+};
+
+}  // namespace mygramdb::mysql::testing
