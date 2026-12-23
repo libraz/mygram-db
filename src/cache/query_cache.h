@@ -313,8 +313,7 @@ class QueryCache {
    * a caller's own admission checks still run before them.
    * @return The encoded payload, or nullopt when the insert is rejected
    */
-  std::optional<PreparedPayload> PreparePayload(const CacheKey& key, const std::vector<DocId>& result,
-                                                double query_cost_ms);
+  std::optional<PreparedPayload> PreparePayload(const std::vector<DocId>& result, double query_cost_ms);
 
   /**
    * @brief Insert a payload produced by PreparePayload

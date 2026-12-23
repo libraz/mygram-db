@@ -3282,17 +3282,17 @@ TEST(QueryCacheTest, PreparedPayloadMatchesInsert) {
   const auto key = CacheKeyGenerator::Generate("prepared");
   const std::vector<DocId> result = {3, 1, 4, 1, 5};
 
-  EXPECT_FALSE(cache.PreparePayload(key, result, /*query_cost_ms=*/1.0).has_value());
+  EXPECT_FALSE(cache.PreparePayload(result, /*query_cost_ms=*/1.0).has_value());
   EXPECT_EQ(cache.GetStatistics().rejection_count, 1U);
 
-  auto payload = cache.PreparePayload(key, result, 10.0);
+  auto payload = cache.PreparePayload(result, 10.0);
   ASSERT_TRUE(payload.has_value());
   ASSERT_TRUE(cache.InsertPrepared(key, std::move(*payload), meta, 10.0));
   auto cached = cache.Lookup(key);
   ASSERT_TRUE(cached.has_value());
   EXPECT_EQ(*cached, result);
 
-  auto duplicate = cache.PreparePayload(key, result, 10.0);
+  auto duplicate = cache.PreparePayload(result, 10.0);
   ASSERT_TRUE(duplicate.has_value());
   EXPECT_FALSE(cache.InsertPrepared(key, std::move(*duplicate), meta, 10.0));
   EXPECT_EQ(cache.GetStatistics().rejection_duplicate, 1U);

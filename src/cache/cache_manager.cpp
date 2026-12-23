@@ -296,7 +296,7 @@ bool CacheManager::InsertIfPending(PendingInsert&& pending, const query::Query& 
   }
 
   // Encode outside serialize_mutex_: only the registration transition needs it.
-  auto payload = query_cache_->PreparePayload(pending.identity_.key, result, query_cost_ms);
+  auto payload = query_cache_->PreparePayload(result, query_cost_ms);
   if (!payload.has_value()) {
     pending.Cancel();
     return false;
@@ -419,7 +419,7 @@ bool CacheManager::InsertIfVersion(const query::Query& query, const std::vector<
   metadata.access_count = 0;
 
   // Encode outside serialize_mutex_: only the version check and registration need it.
-  auto payload = query_cache_->PreparePayload(key, result, query_cost_ms);
+  auto payload = query_cache_->PreparePayload(result, query_cost_ms);
   if (!payload.has_value()) {
     return false;
   }

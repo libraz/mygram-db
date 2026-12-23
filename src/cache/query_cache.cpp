@@ -289,12 +289,11 @@ std::optional<std::vector<DocId>> QueryCache::LookupInternal(const CacheKey& key
 
 bool QueryCache::Insert(const CacheKey& key, const std::vector<DocId>& result, const CacheMetadata& metadata,
                         double query_cost_ms) {
-  auto payload = PreparePayload(key, result, query_cost_ms);
+  auto payload = PreparePayload(result, query_cost_ms);
   return payload.has_value() && InsertPrepared(key, std::move(*payload), metadata, query_cost_ms);
 }
 
-std::optional<QueryCache::PreparedPayload> QueryCache::PreparePayload(const CacheKey& key,
-                                                                      const std::vector<DocId>& result,
+std::optional<QueryCache::PreparedPayload> QueryCache::PreparePayload(const std::vector<DocId>& result,
                                                                       double query_cost_ms) {
   // Check if query cost meets threshold
   if (query_cost_ms < min_query_cost_ms_.load(std::memory_order_relaxed)) {
