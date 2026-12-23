@@ -21,6 +21,7 @@
 #include "mysql/gtid_waiter.h"
 #include "mysql/source_requirements.h"
 #include "server/log_field_names.h"
+#include "server/operation_names.h"
 #include "server/replication_pause_counter.h"
 #include "server/response_formatter.h"
 #include "utils/fd_guard.h"
@@ -253,15 +254,9 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
       return MakeUnexpected(MakeError(ErrorCode::kSyncTableNotFound, "Table '" + table_name + "' not found"));
     }
 
-    auto acquired = operation_coordinator_->TryAcquire(LongOperation::kSync, table_name);
-    if (!acquired.has_value()) {
-      if (operation_coordinator_->DescribeActive() == "server shutdown") {
-        return MakeUnexpected(MakeError(ErrorCode::kServerShuttingDown,
-                                        "Cannot start SYNC for '" + table_name + "': server is shutting down"));
-      }
-      return MakeUnexpected(
-          MakeError(ErrorCode::kSyncAlreadyInProgress,
-                    "Cannot start SYNC while " + operation_coordinator_->DescribeActive() + " is in progress"));
+    auto acquired = operation_coordinator_->Acquire(LongOperation::kSync, ops::kStartSync, table_name);
+    if (!acquired) {
+      return MakeUnexpected(acquired.error());
     }
     operation_token = std::move(*acquired);
 

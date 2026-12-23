@@ -176,8 +176,8 @@ TEST_F(ReplicationHandlerTest, ReplicationStartAndStopAreRejectedByDumpOrSyncCoo
     for (query::QueryType command : {query::QueryType::REPLICATION_START, query::QueryType::REPLICATION_STOP}) {
       reader.calls.store(0, std::memory_order_relaxed);
       reader.running = command == query::QueryType::REPLICATION_STOP;
-      auto token = coordinator.TryAcquire(blocker, "test operation");
-      ASSERT_TRUE(token.has_value());
+      auto token = coordinator.Acquire(blocker, "hold the slot", "test operation");
+      ASSERT_TRUE(token);
 
       query::Query request;
       request.type = command;
@@ -191,8 +191,20 @@ TEST_F(ReplicationHandlerTest, ReplicationStartAndStopAreRejectedByDumpOrSyncCoo
       } else {
         EXPECT_NE(response.find("ERROR 6030"), std::string::npos) << response;
       }
+      if (blocker == LongOperation::kSync && command == query::QueryType::REPLICATION_STOP) {
+        EXPECT_NE(response.find("Cannot stop replication while SYNC (test operation) is in progress"),
+                  std::string::npos)
+            << response;
+      }
       token->Release();
     }
+  }
+
+  coordinator.BlockNewOperationsForShutdown();
+  for (query::QueryType command : {query::QueryType::REPLICATION_START, query::QueryType::REPLICATION_STOP}) {
+    query::Query request;
+    request.type = command;
+    EXPECT_NE(handler.Handle(request, conn_ctx).find("ERROR 6027"), std::string::npos);
   }
 
   handler_ctx_.binlog_reader = nullptr;

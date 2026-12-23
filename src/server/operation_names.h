@@ -23,6 +23,8 @@ namespace mygramdb::server::ops {
 inline constexpr std::string_view kSaveDump = "save dump";
 inline constexpr std::string_view kLoadDump = "load dump";
 inline constexpr std::string_view kStartReplication = "start replication";
+inline constexpr std::string_view kStopReplication = "stop replication";
+inline constexpr std::string_view kStartSync = "start SYNC";
 inline constexpr std::string_view kOptimize = "optimize";
 
 }  // namespace mygramdb::server::ops

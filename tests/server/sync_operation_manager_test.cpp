@@ -81,8 +81,8 @@ TEST_F(SyncOperationManagerApiTest, CheckNoSyncReturnsOkWhenIdle) {
 // later with the generic OperationCoordinator busy error instead of
 // kSyncAlreadyInProgress.
 TEST_F(SyncOperationManagerApiTest, CheckNoSyncInProgressSeesCoordinatorTokenBeforeSyncingTablesPublish) {
-  auto token = manager_->GetOperationCoordinator().TryAcquire(LongOperation::kSync, "users");
-  ASSERT_TRUE(token.has_value());
+  auto token = manager_->GetOperationCoordinator().Acquire(LongOperation::kSync, "start SYNC", "users");
+  ASSERT_TRUE(token);
 
   std::vector<std::string> syncing_tables;
   ASSERT_FALSE(manager_->GetSyncingTablesIfAny(syncing_tables))
@@ -92,6 +92,17 @@ TEST_F(SyncOperationManagerApiTest, CheckNoSyncInProgressSeesCoordinatorTokenBef
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kSyncAlreadyInProgress);
   EXPECT_NE(result.error().message().find("users"), std::string::npos);
+}
+
+// The automatic initial load retries on this code, so it must not give up on a table a snapshot delayed.
+TEST_F(SyncOperationManagerApiTest, InitialLoadIsRefusedWithTheRetryableCodeWhileASnapshotRuns) {
+  auto snapshot =
+      manager_->GetOperationCoordinator().Acquire(LongOperation::kAutoSnapshot, "take a snapshot", "scheduled");
+  ASSERT_TRUE(snapshot);
+  auto refused = manager_->StartSync("users", SyncOrigin::kStartupLoader);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code(), mygram::utils::ErrorCode::kSyncAlreadyInProgress);
+  EXPECT_EQ(refused.error().message(), "Cannot start SYNC while auto snapshot (scheduled) is in progress");
 }
 
 // GetSyncingTablesIfAny should report no tables when idle.

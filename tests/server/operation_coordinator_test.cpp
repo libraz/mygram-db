@@ -85,7 +85,44 @@ TEST(OperationCoordinatorTest, RefusalNamesTheHolderWithItsOwnCode) {
   coordinator.BlockNewOperationsForShutdown();
   auto refused = coordinator.Acquire(LongOperation::kDumpSave, "save dump");
   ASSERT_FALSE(refused);
-  EXPECT_EQ(refused.error().code(), ErrorCode::kServerBusy);
+  EXPECT_EQ(refused.error().code(), ErrorCode::kServerShuttingDown);
+  EXPECT_EQ(refused.error().message(), "Cannot save dump: server is shutting down");
+}
+
+TEST(OperationCoordinatorTest, SyncIsRefusedWithTheSyncCodeWhateverHoldsTheSlot) {
+  using mygram::utils::ErrorCode;
+  constexpr std::array<LongOperation, 8> holders = {
+      LongOperation::kSync,
+      LongOperation::kDumpSave,
+      LongOperation::kDumpLoad,
+      LongOperation::kOptimize,
+      LongOperation::kAutoSnapshot,
+      LongOperation::kMysqlReconnect,
+      LongOperation::kReplicationStart,
+      LongOperation::kReplicationStop,
+  };
+  for (const LongOperation holder : holders) {
+    SCOPED_TRACE(OperationCoordinator::Name(holder));
+    OperationCoordinator coordinator;
+    auto held = coordinator.Acquire(holder, "hold", "users");
+    ASSERT_TRUE(held);
+    auto refused = coordinator.Acquire(LongOperation::kSync, "start SYNC", "articles");
+    ASSERT_FALSE(refused);
+    EXPECT_EQ(refused.error().code(), ErrorCode::kSyncAlreadyInProgress);
+    EXPECT_EQ(refused.error().message(),
+              std::string("Cannot start SYNC while ") + OperationCoordinator::Name(holder) + " (users) is in progress");
+  }
+}
+
+TEST(OperationCoordinatorTest, SyncRefusedForShutdownNamesItsOwnTable) {
+  OperationCoordinator coordinator;
+  auto held = coordinator.Acquire(LongOperation::kSync, "start SYNC", "users");
+  ASSERT_TRUE(held);
+  coordinator.BlockNewOperationsForShutdown();
+  auto refused = coordinator.Acquire(LongOperation::kSync, "start SYNC", "articles");
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code(), mygram::utils::ErrorCode::kServerShuttingDown);
+  EXPECT_EQ(refused.error().message(), "Cannot start SYNC for 'articles': server is shutting down");
 }
 
 TEST(OperationCoordinatorTest, StatefulOperationMatrixAcceptsExactlyOneConcurrentStarter) {

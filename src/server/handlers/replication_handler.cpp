@@ -38,11 +38,14 @@ std::string ReplicationHandler::Handle(const query::Query& query, ConnectionCont
 
       OperationCoordinator::Token operation_token;
       if (ctx_.operation_coordinator != nullptr) {
-        auto acquired = ctx_.operation_coordinator->TryAcquire(LongOperation::kReplicationStop);
-        if (!acquired.has_value()) {
-          return ResponseFormatter::FormatError(
-              "Cannot stop replication while " + ctx_.operation_coordinator->DescribeActive() + " is in progress",
-              mygram::utils::ErrorCode::kServerBusy);
+        auto acquired = ctx_.operation_coordinator->Acquire(LongOperation::kReplicationStop, ops::kStopReplication);
+        if (!acquired) {
+          // Unlike its siblings, REPLICATION STOP answers a running SYNC with kServerBusy.
+          const auto& refusal = acquired.error();
+          const auto code = refusal.code() == mygram::utils::ErrorCode::kSyncAlreadyInProgress
+                                ? mygram::utils::ErrorCode::kServerBusy
+                                : refusal.code();
+          return ResponseFormatter::FormatError(refusal.message(), code);
         }
         operation_token = std::move(*acquired);
       }

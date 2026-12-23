@@ -83,8 +83,9 @@ class OperationCoordinator {
   /**
    * Admit @p type, or explain the refusal of @p action ("start replication").
    *
-   * A running SYNC is kSyncAlreadyInProgress and anything else kServerBusy. The
-   * holder is read under the lock that refused, so the code names what refused it.
+   * Once blocked for shutdown the code is kServerShuttingDown. Otherwise it is
+   * kSyncAlreadyInProgress when either side is a SYNC, and kServerBusy when
+   * neither is. The holder is read under the lock that refused.
    */
   [[nodiscard]] mygram::utils::Expected<Token, mygram::utils::Error> Acquire(LongOperation type,
                                                                              std::string_view action,

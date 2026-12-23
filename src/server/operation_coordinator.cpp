@@ -21,18 +21,26 @@ std::optional<OperationCoordinator::Token> OperationCoordinator::TryAcquire(Long
 mygram::utils::Expected<OperationCoordinator::Token, mygram::utils::Error> OperationCoordinator::Acquire(
     LongOperation type, std::string_view action, std::string detail) {
   using mygram::utils::ErrorCode;
+  using mygram::utils::MakeError;
+  using mygram::utils::MakeUnexpected;
   std::lock_guard<std::mutex> lock(mutex_);
+  const std::string refusal = "Cannot " + std::string(action);
+  if (shutdown_blocked_) {
+    const std::string target = detail.empty() ? "" : " for '" + detail + "'";
+    return MakeUnexpected(MakeError(ErrorCode::kServerShuttingDown, refusal + target + ": server is shutting down"));
+  }
   auto token = TryAcquireLocked(type, std::move(detail));
   if (token.has_value()) {
     return std::move(*token);
   }
-  const std::string refusal = "Cannot " + std::string(action) + " while ";
-  if (!shutdown_blocked_ && active_->type == LongOperation::kSync) {
-    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-        ErrorCode::kSyncAlreadyInProgress, refusal + "SYNC is in progress for tables: " + active_->detail));
+  const bool held_by_sync = active_->type == LongOperation::kSync;
+  const auto code =
+      held_by_sync || type == LongOperation::kSync ? ErrorCode::kSyncAlreadyInProgress : ErrorCode::kServerBusy;
+  // The other commands word a running SYNC as SyncOperationManager::CheckNoSyncInProgress() does.
+  if (held_by_sync && type != LongOperation::kSync && type != LongOperation::kReplicationStop) {
+    return MakeUnexpected(MakeError(code, refusal + " while SYNC is in progress for tables: " + active_->detail));
   }
-  return mygram::utils::MakeUnexpected(
-      mygram::utils::MakeError(ErrorCode::kServerBusy, refusal + DescribeActiveLocked() + " is in progress"));
+  return MakeUnexpected(MakeError(code, refusal + " while " + DescribeActiveLocked() + " is in progress"));
 }
 
 std::optional<OperationCoordinator::Token> OperationCoordinator::TryAcquireLocked(LongOperation type,
