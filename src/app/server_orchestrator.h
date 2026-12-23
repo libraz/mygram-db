@@ -97,7 +97,8 @@ class InitialDataReadinessTracker {
  *
  * A failed catch-up stops the reader. Like a reader that cannot start, it is
  * fatal except after a startup dump restore, where the server keeps serving
- * the restored tables as not ready with replication stopped.
+ * the restored tables as not ready with replication stopped. A wait cancelled by
+ * shutdown is returned as kCancelled in both cases, so startup ends there.
  *
  * @param binlog_reader Started reader
  * @param restored_from_dump Whether the tables were restored from a dump at startup

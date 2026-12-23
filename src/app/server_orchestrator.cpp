@@ -140,6 +140,9 @@ Expected<bool, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& 
     return true;
   }
   binlog_reader.Stop();
+  if (catchup_result.error().code() == mygram::utils::ErrorCode::kCancelled) {
+    return mygram::utils::MakeUnexpected(catchup_result.error());
+  }
   auto log = mygram::utils::StructuredLog();
   log.Event("startup_replication_catchup_failed").Field("target_gtid", target_gtid).FieldError(catchup_result.error());
   if (!restored_from_dump) {

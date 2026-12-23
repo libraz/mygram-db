@@ -65,6 +65,21 @@ gtest_discover_tests(application_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Outcome of the post-start replication catch-up
+if(USE_MYSQL AND MYSQL_FOUND)
+  add_executable(startup_catchup_test startup_catchup_test.cpp)
+  target_link_libraries(startup_catchup_test
+      PRIVATE
+      mygramdb_app
+      GTest::gtest_main
+  )
+
+  gtest_discover_tests(startup_catchup_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+  )
+endif()
+
 # SignalManager tests (SIGUSR1 log rotation)
 add_executable(signal_manager_test signal_manager_test.cpp)
 target_link_libraries(signal_manager_test
