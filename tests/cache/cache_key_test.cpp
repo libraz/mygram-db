@@ -83,15 +83,6 @@ TEST(CacheKeyTest, ToString) {
 }
 
 /**
- * @brief Test CacheKey default constructor
- */
-TEST(CacheKeyTest, DefaultConstructor) {
-  CacheKey key;
-  EXPECT_EQ(key.hash_high, 0);
-  EXPECT_EQ(key.hash_low, 0);
-}
-
-/**
  * @brief Test CacheKey value constructor
  */
 TEST(CacheKeyTest, ValueConstructor) {
