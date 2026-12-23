@@ -398,6 +398,22 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_TIMEOUT 30
   )
 
+  # Separate binary: it replaces the global operator new
+  add_executable(binlog_apply_allocation_failure_test
+    binlog_apply_allocation_failure_test.cpp
+  )
+
+  target_link_libraries(binlog_apply_allocation_failure_test
+    mygramdb_server
+    GTest::gtest_main
+    GTest::gmock
+  )
+
+  gtest_discover_tests(binlog_apply_allocation_failure_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+  )
+
   # Rows parser benchmarks: decode cost of a table wider than its configuration
   add_executable(rows_parser_benchmark_test
     rows_parser_benchmark_test.cpp

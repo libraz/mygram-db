@@ -87,6 +87,16 @@ bool FiltersEqual(const storage::FilterMap& lhs, const storage::FilterMap& rhs) 
   });
 }
 
+/// Copy a row's filters so that running out of memory throws; see storage::CopyFilterValue.
+storage::FilterMap CopyFilters(const storage::FilterMap& filters) {
+  storage::FilterMap copy;
+  copy.reserve(filters.size());
+  for (const auto& [name, value] : filters) {
+    copy.emplace(name, storage::CopyFilterValue(value));
+  }
+  return copy;
+}
+
 /// Validate and add a document to the store, the index and the statistics; nullopt with @p error_out set on failure.
 std::optional<storage::DocId> AddToIndex(const BinlogEvent& event, const std::string& normalized, index::Index& index,
                                          storage::DocumentStore& doc_store, server::BM25Stats* bm25_stats,
@@ -232,7 +242,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
     BinlogEvent delete_event = BinlogEvent::CreateDelete(
         event.table_name, event.old_primary_key, event.old_text.empty() ? event.text : event.old_text, event.gtid);
     delete_event.text_state = event.old_text_state;
-    delete_event.filters = event.filters;
+    delete_event.filters = CopyFilters(event.filters);
     delete_event.unconverted = event.unconverted;
     BinlogEvent insert_event =
         BinlogEvent::CreateInsert(event.table_name, event.primary_key, afterimage_text, event.gtid);
@@ -240,7 +250,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
     if (event.text_state == TextValueState::kAbsent && !afterimage_text.empty()) {
       insert_event.text_state = TextValueState::kPresent;
     }
-    insert_event.filters = event.filters;
+    insert_event.filters = CopyFilters(event.filters);
     insert_event.unconverted = event.unconverted;
 
     return ProcessEventInternal(delete_event, index, doc_store, table_config, mysql_config, stats, cache_manager,
