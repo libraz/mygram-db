@@ -234,6 +234,34 @@ TYPED_TEST(EventMultiplexerTest, DisarmingReadAfterEofDoesNotRefire) {
   }
 }
 
+// A Unix-domain peer that closes completely raises a hangup the kernel does not
+// let a poller mask. With no interest armed it must stay silent, or the event
+// loop spins until the in-flight request finishes.
+TYPED_TEST(EventMultiplexerTest, NoInterestSilencesHangupUntilRearmed) {
+  if constexpr (std::is_same_v<TypeParam, MockEventMultiplexer>) {
+    GTEST_SKIP() << "Kernel level-trigger behaviour is not modelled by the mock";
+  } else {
+    auto [server_end, peer_end] = this->MakeSocketPair();
+    ASSERT_TRUE(this->mux->Add(server_end, event::kReadable).has_value());
+    this->UntrackFd(peer_end);
+    ::close(peer_end);
+
+    std::vector<ReadyEvent> out;
+    ASSERT_TRUE(this->mux->Poll(500, out).has_value());
+    ASSERT_FALSE(out.empty());
+
+    ASSERT_TRUE(this->mux->Modify(server_end, event::kNone).has_value());
+    ASSERT_TRUE(this->mux->Poll(0, out).has_value());
+    EXPECT_TRUE(out.empty()) << "hangup reported with no interest armed";
+    EXPECT_TRUE(this->mux->Modify(server_end, event::kNone).has_value()) << "disarming twice must succeed";
+
+    ASSERT_TRUE(this->mux->Modify(server_end, event::kReadable).has_value());
+    ASSERT_TRUE(this->mux->Poll(500, out).has_value());
+    EXPECT_FALSE(out.empty()) << "re-armed interest must report the hangup again";
+    EXPECT_TRUE(this->mux->Remove(server_end).has_value());
+  }
+}
+
 // ---------------------------------------------------------------------------
 // 9. LevelTriggeredRefires
 // ---------------------------------------------------------------------------

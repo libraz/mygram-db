@@ -189,11 +189,25 @@ Expected<void, Error> EpollMultiplexer::Modify(int fd, uint8_t interest, Registr
     return MakeUnexpected(
         MakeError(ErrorCode::kNetworkReactorModifyFailed, "epoll modify rejected for stale or unknown registration"));
   }
+  // The kernel reports EPOLLHUP and EPOLLERR even for an empty mask, so an fd
+  // with no interest leaves the epoll set until interest returns.
+  if (interest == event::kNone) {
+    if (::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr) != 0 && errno != ENOENT) {
+      const int en = errno;
+      return MakeUnexpected(MakeError(ErrorCode::kNetworkReactorModifyFailed, FormatErrno("epoll_ctl(DEL)", en)));
+    }
+    return {};
+  }
+
   struct epoll_event ev {};
   ev.events = InterestToEpollEvents(interest);
   ev.data.u64 = token_it->second;
 
-  if (::epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev) != 0) {
+  int modify_result = ::epoll_ctl(epoll_fd_, EPOLL_CTL_MOD, fd, &ev);
+  if (modify_result != 0 && errno == ENOENT) {
+    modify_result = ::epoll_ctl(epoll_fd_, EPOLL_CTL_ADD, fd, &ev);
+  }
+  if (modify_result != 0) {
     const int en = errno;
     return MakeUnexpected(MakeError(ErrorCode::kNetworkReactorModifyFailed, FormatErrno("epoll_ctl(MOD)", en)));
   }

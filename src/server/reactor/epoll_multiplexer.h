@@ -33,7 +33,9 @@ namespace mygramdb::server::reactor {
  * Shared state: `tokens_by_fd_` and `fds_by_token_` form the registration
  * table, guarded by `registration_mutex_`. The table exists for the stale-fd
  * guard, not for interest bookkeeping: `epoll_ctl(EPOLL_CTL_MOD)` already
- * accepts the full desired mask, so no user-space interest mask is kept.
+ * accepts the full desired mask, so no user-space interest mask is kept. An fd
+ * modified to `event::kNone` stays in the table but leaves the kernel's
+ * interest list, because epoll cannot mask `EPOLLHUP`.
  * A closed fd can be reused by the kernel for a new connection while events
  * for the old one are still in flight, so every registration carries a
  * `RegistrationToken` that the caller supplies and that this backend stores in
