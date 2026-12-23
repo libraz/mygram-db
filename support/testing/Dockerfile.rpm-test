@@ -21,7 +21,7 @@ ARG MYGRAMDB_VERSION=latest
 RUN ARCH=$(uname -m) && \
     if [ "$MYGRAMDB_VERSION" = "latest" ]; then \
       DOWNLOAD_URL=$(wget -qO- https://api.github.com/repos/libraz/mygram-db/releases/latest | \
-        grep "browser_download_url.*${ARCH}\.rpm" | \
+        grep "browser_download_url.*el9\.${ARCH}\.rpm" | \
         grep -v "debuginfo" | grep -v "debugsource" | grep -v "\.src\.rpm" | \
         head -n 1 | cut -d '"' -f 4); \
     else \
