@@ -5,12 +5,9 @@
 
 #include <gtest/gtest.h>
 #include <roaring/roaring.h>
-#include <spdlog/sinks/ostream_sink.h>
-#include <spdlog/spdlog.h>
 
 #include <algorithm>
 #include <atomic>
-#include <memory>
 #include <new>
 #include <optional>
 #include <sstream>
@@ -19,6 +16,7 @@
 #include <vector>
 
 #include "storage/document_store.h"
+#include "support/log_capture.h"
 #include "support/roaring_alloc_hook.h"
 #include "utils/roaring_bitmap_ptr.h"
 
@@ -28,6 +26,7 @@ using mygramdb::storage::DocumentStore;
 namespace {
 
 using mygramdb::testing::FailingRoaringAllocations;
+using mygramdb::testing::LogCapture;
 using mygramdb::testing::RoaringAllocationHook;
 
 class RoaringHookEnvironment final : public ::testing::Environment {
@@ -57,37 +56,6 @@ DocId Add(DocumentStore& store, const std::string& primary_key) {
   EXPECT_TRUE(doc_id.has_value()) << primary_key;
   return doc_id ? *doc_id : 0;
 }
-
-class LogCapture {
- public:
-  LogCapture() : previous_logger_(spdlog::default_logger()), previous_level_(spdlog::get_level()) {
-    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(stream_);
-    logger_ = std::make_shared<spdlog::logger>("pk_order_capture", sink);
-    logger_->set_pattern("%v");
-    logger_->set_level(spdlog::level::warn);
-    spdlog::set_default_logger(logger_);
-    spdlog::set_level(spdlog::level::warn);
-  }
-  ~LogCapture() {
-    spdlog::set_default_logger(previous_logger_);
-    spdlog::set_level(previous_level_);
-  }
-  LogCapture(const LogCapture&) = delete;
-  LogCapture& operator=(const LogCapture&) = delete;
-  LogCapture(LogCapture&&) = delete;
-  LogCapture& operator=(LogCapture&&) = delete;
-
-  std::string Text() {
-    logger_->flush();
-    return stream_.str();
-  }
-
- private:
-  std::ostringstream stream_;
-  std::shared_ptr<spdlog::logger> previous_logger_;
-  spdlog::level::level_enum previous_level_;
-  std::shared_ptr<spdlog::logger> logger_;
-};
 
 size_t CountOccurrences(const std::string& text, const std::string& needle) {
   size_t count = 0;
@@ -398,7 +366,7 @@ TEST(DocumentStorePkOrderTest, ExceptionCountWarningIsLoggedOnce) {
   ASSERT_TRUE(store.AddDocumentBatch(items).has_value());
   ASSERT_EQ(store.PrimaryKeyOrderExceptionCount(), threshold);
 
-  LogCapture capture;
+  LogCapture capture(spdlog::level::warn);
   Add(store, std::to_string(threshold + 1));
   Add(store, std::to_string(threshold + 2));
   const std::string text = capture.Text();
