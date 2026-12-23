@@ -118,7 +118,7 @@ std::optional<FilterValue> DocumentStore::GetFilterValue(DocId doc_id, std::stri
   if (value == nullptr) {
     return std::nullopt;
   }
-  return *value;
+  return CopyFilterValue(*value);
 }
 
 std::optional<std::string> DocumentStore::ResolveFilterColumnName(std::string_view filter_name) const {
@@ -154,7 +154,7 @@ std::vector<std::optional<FilterValue>> DocumentStore::GetFilterValuesBatch(cons
     if (value == nullptr) {
       results.emplace_back(std::nullopt);
     } else {
-      results.emplace_back(*value);
+      results.emplace_back(CopyFilterValue(*value));
     }
   }
 
@@ -191,7 +191,7 @@ std::vector<std::vector<std::optional<FilterValue>>> DocumentStore::GetFilterVal
       }
       const FilterValue* value = doc_it->second.Find(*column_ids[ci]);
       if (value != nullptr) {
-        all_results[ci][di] = *value;
+        all_results[ci][di] = CopyFilterValue(*value);
       }
     }
   }

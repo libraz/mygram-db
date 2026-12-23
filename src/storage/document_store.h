@@ -87,6 +87,10 @@ using FilterValue = std::variant<std::monostate,  // NULL value
                                  double           // FLOAT/DOUBLE
                                  >;
 
+/// Copy a filter value so that running out of memory throws. libstdc++ crashes
+/// when a string alternative throws inside the variant's own copy constructor.
+FilterValue CopyFilterValue(const FilterValue& value);
+
 /**
  * @brief Document metadata
  */

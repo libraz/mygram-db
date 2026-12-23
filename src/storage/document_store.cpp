@@ -103,8 +103,8 @@ class StagedTextUpdate {
   bool committed_ = false;
 };
 
-/// Copy a filter value so that running out of memory throws. libstdc++ crashes
-/// when a string alternative throws inside the variant's own copy constructor.
+}  // namespace
+
 FilterValue CopyFilterValue(const FilterValue& value) {
   if (const auto* text = std::get_if<std::string>(&value)) {
     std::string copy(*text);
@@ -112,8 +112,6 @@ FilterValue CopyFilterValue(const FilterValue& value) {
   }
   return value;
 }
-
-}  // namespace
 
 FilterColumnId DocumentStore::InternFilterColumnLocked(std::string_view column_name) {
   const auto existing = filter_column_ids_.find(column_name);

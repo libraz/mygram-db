@@ -18,12 +18,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <functional>
 #include <limits>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "storage/document_store.h"
@@ -814,6 +816,39 @@ TEST_F(FilterIndexAllocationFailureTest, StoreAddIsAllOrNothingAcrossCppAllocati
       EXPECT_EQ(store.GetFilterIndex()->GetColumnValueCounts("fresh").size(), 1U);
     }
     EXPECT_GT(rolled_back, 0);
+  }
+}
+
+/**
+ * @brief A read that cannot copy a string filter value throws, so callers that
+ *        answer an allocation failure with an error get to do so.
+ */
+TEST_F(FilterIndexAllocationFailureTest, StoreReadsThrowWhenAFilterValueCannotBeCopied) {
+  const FilterValue value{std::string("a filter value beyond the small-string buffer")};
+  DocumentStore store;
+  ASSERT_TRUE(store.AddDocument("1", {{"category", value}}));
+  const std::vector<DocId> doc_ids{1};
+  const std::vector<std::string> columns{"category"};
+
+  const std::vector<std::pair<std::string, std::function<void()>>> reads{
+      {"GetFilterValue", [&] { EXPECT_EQ(store.GetFilterValue(1, "category"), value); }},
+      {"GetFilterValuesBatch", [&] { EXPECT_EQ(store.GetFilterValuesBatch(doc_ids, columns[0]).at(0), value); }},
+      {"GetFilterValuesBatchMultiColumn",
+       [&] { EXPECT_EQ(store.GetFilterValuesBatchMultiColumn(doc_ids, columns).at(0).at(0), value); }},
+      {"GetDocument", [&] { EXPECT_EQ(store.GetDocument(1)->filters.at("category"), value); }}};
+  for (const auto& [name, read] : reads) {
+    SCOPED_TRACE(name);
+    constexpr int64_t kUnlimited = int64_t{1} << 40U;
+    g_cpp_allowance = kUnlimited;
+    read();
+    const int64_t needed = kUnlimited - g_cpp_allowance;
+    g_cpp_allowance = -1;
+    ASSERT_GT(needed, 0);
+
+    // The value's own characters are the last allocation of every read.
+    g_cpp_allowance = needed - 1;
+    EXPECT_THROW(read(), std::bad_alloc);
+    g_cpp_allowance = -1;
   }
 }
 
