@@ -18,6 +18,7 @@
 #include <thread>
 
 #include "query/query_parser.h"
+#include "server/request_dispatcher.h"
 #include "server/table_catalog.h"
 #include "server/tcp_server.h"
 
@@ -241,6 +242,56 @@ TEST_F(SyncHandlerTest, BareSyncResolvesInSingleDatabaseConfig) {
   EXPECT_EQ(response.find("'articles' not found"), std::string::npos) << response;
 
   sync_mgr.RequestShutdown();
+}
+
+TEST_F(SyncHandlerTest, AnEmptyTableNameIsNotAnOmittedOne) {
+  TableCatalog catalog(table_contexts_);
+  SyncOperationManager sync_mgr(table_contexts_, config_.get(), nullptr);
+  std::promise<void> entered;
+  std::promise<void> release;
+  sync_mgr.SetBeforeWorkerStartHookForTest([&]() {
+    entered.set_value();
+    release.get_future().wait();
+  });
+
+  std::atomic<bool> dump_load{false};
+  std::atomic<bool> dump_save{false};
+  std::atomic<bool> optimization{false};
+  std::atomic<bool> replication_paused{false};
+  HandlerContext ctx{
+      .table_catalog = &catalog,
+      .stats = *stats_,
+      .full_config = config_.get(),
+      .dump_dir = "/tmp/test",
+      .dump_load_in_progress = dump_load,
+      .dump_save_in_progress = dump_save,
+      .optimization_in_progress = optimization,
+      .replication_paused_for_dump = replication_paused,
+      .binlog_reader = nullptr,
+      .sync_manager = &sync_mgr,
+      .cache_manager = nullptr,
+      .variable_manager = nullptr,
+      .dump_progress = nullptr,
+  };
+  auto handler = SyncHandler::Create(ctx, &sync_mgr);
+  ASSERT_TRUE(handler) << handler.error().to_string();
+  RequestDispatcher dispatcher(ctx, ServerConfig{});
+  dispatcher.RegisterHandler(query::QueryType::SYNC, handler->get());
+  dispatcher.RegisterHandler(query::QueryType::SYNC_STOP, handler->get());
+  ConnectionContext conn_ctx;
+
+  EXPECT_EQ(dispatcher.Dispatch("SYNC \"\"", conn_ctx).rfind("ERROR 4007 ", 0), 0U);
+  EXPECT_TRUE(sync_mgr.GetSyncingTables().empty());
+
+  ASSERT_TRUE(sync_mgr.StartSync("test_table"));
+  EXPECT_EQ(entered.get_future().wait_for(std::chrono::seconds(20)), std::future_status::ready);
+
+  EXPECT_EQ(dispatcher.Dispatch("SYNC STOP \"\"", conn_ctx).rfind("ERROR 4007 ", 0), 0U);
+  EXPECT_EQ(sync_mgr.GetSyncStatus().find("CANCELLING"), std::string::npos) << "an empty name must stop nothing";
+
+  EXPECT_EQ(dispatcher.Dispatch("SYNC STOP", conn_ctx), "OK SYNC CANCELLATION REQUESTED count=1");
+  release.set_value();
+  EXPECT_TRUE(sync_mgr.WaitForCompletion(/*timeout_sec=*/20));
 }
 
 TEST_F(SyncHandlerTest, SyncRejectedWhileOptimizeInProgress) {
