@@ -424,6 +424,39 @@ TEST_F(SearchPathParityTest, ADictionaryThatDoesNotMentionTheTermChangesNothing)
   ExpectAllPathsAgree(std::string(kCatDog) + "ab", {}, &unrelated_synonyms_);
 }
 
+// The verify_text mode and the hybrid-fragment guard look at the expanded terms,
+// so repeating a term in a boolean expression cannot change its answer.
+TEST_F(SearchPathParityTest, NonAsciiSynonymIsVerifiedTheSameWayOnFlatAndBooleanPaths) {
+  AddDocument("doc_scattered", "abcx xbcd", {});  // Every trigram of "abcd", not the term.
+  const auto path = dir_ / "mixed_synonyms.tsv";
+  std::ofstream output(path);
+  output << "abcd\t" << kCatDog << "\n";
+  output << "feline\t" << kCatDog << "ab\n";
+  output.close();
+  query::SynonymDictionary synonyms;
+  auto normalizer = [this](std::string_view text) { return index_->NormalizeText(text); };
+  ASSERT_TRUE(synonyms.LoadFromFile(path.string(), normalizer).has_value());
+
+  auto run = [&](const std::string& search_text) {
+    query::Query query = MakeQuery(Path::kRegular, search_text);
+    auto params = MakeParams(Path::kRegular);
+    params.synonym_dict = &synonyms;
+    auto result = ExecuteFullPipeline(query, params);
+    EXPECT_TRUE(result.has_value()) << (result.has_value() ? std::string{} : result.error().message());
+    return result.has_value() ? result->results : std::vector<storage::DocId>{};
+  };
+
+  for (const char* policy : {"off", "ascii", "all"}) {
+    for (const std::string term : {"abcd", "feline"}) {
+      SCOPED_TRACE(std::string(policy) + " " + term);
+      config_.memory.verify_text = policy;
+      const auto flat = run(term);
+      EXPECT_FALSE(flat.empty());
+      EXPECT_EQ(run(term + " OR " + term), flat);
+    }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Terms shorter than the n-gram size
 // ---------------------------------------------------------------------------

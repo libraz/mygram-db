@@ -149,26 +149,14 @@ bool RequiresExactTextForHybridFragments(const std::vector<std::string>& terms, 
   return false;
 }
 
-/// Overload for synonym groups: flattens normalized_terms and delegates to the
-/// template version to avoid duplicating the off/all/ascii logic.
-bool ShouldApplyVerifyTextSynonyms(const std::string& verify_mode, const std::vector<SynonymTermGroup>& groups) {
-  if (verify_mode == "off") {
-    return false;
+/// Every variant of every group. The verify_text mode and the hybrid-fragment guard are decided on
+/// these wherever synonyms are expanded, whichever path executes the query.
+std::vector<std::string> FlattenSynonymVariants(const std::vector<SynonymTermGroup>& groups) {
+  std::vector<std::string> variants;
+  for (const auto& group : groups) {
+    variants.insert(variants.end(), group.normalized_terms.begin(), group.normalized_terms.end());
   }
-  if (verify_mode == "all") {
-    return true;
-  }
-  // "ascii" check: iterate all terms across all groups
-  if (verify_mode == "ascii") {
-    for (const auto& group : groups) {
-      // Delegate per-group check to the template (reuses the same byte check logic)
-      if (!ShouldApplyVerifyText(verify_mode, group.normalized_terms.begin(), group.normalized_terms.end())) {
-        return false;
-      }
-    }
-    return true;
-  }
-  return false;
+  return variants;
 }
 
 bool ContainsBooleanSyntax(const std::string& search_text) {
@@ -2249,10 +2237,7 @@ SearchPipelineResult ExecuteWithSynonyms(const query::Query& query, const std::v
     return result;
   }
 
-  std::vector<std::string> expanded_terms;
-  for (const auto& group : synonym_groups) {
-    expanded_terms.insert(expanded_terms.end(), group.normalized_terms.begin(), group.normalized_terms.end());
-  }
+  const std::vector<std::string> expanded_terms = FlattenSynonymVariants(synonym_groups);
 
   // Apply NOT filter and column filters
   ApplyNotAndFilters(result, query, current_index, current_doc_store, ngram_size, kanji_ngram_size, cross_boundary,
@@ -2281,7 +2266,7 @@ std::vector<storage::DocId> PostFilterByTextWithSynonyms(const std::vector<stora
   }
 
   const auto& verify_mode = full_config->memory.verify_text;
-  if (!ShouldApplyVerifyTextSynonyms(verify_mode, synonym_groups)) {
+  if (!ShouldApplyVerifyText(verify_mode, FlattenSynonymVariants(synonym_groups))) {
     return candidates;
   }
 
@@ -2677,10 +2662,10 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
   };
 
   if (boolean_path) {
-    auto pipeline_result =
-        ExecuteWithBooleanAst(query, *boolean_ast, params.current_index, params.current_doc_store, params.full_config,
-                              verify_terms_for_mode, params.ngram_size, params.kanji_ngram_size, cross_boundary,
-                              query.fuzzy_max_distance, expansion_synonyms, &term_info_lookup);
+    auto pipeline_result = ExecuteWithBooleanAst(
+        query, *boolean_ast, params.current_index, params.current_doc_store, params.full_config,
+        synonym_path ? FlattenSynonymVariants(synonym_groups) : verify_terms_for_mode, params.ngram_size,
+        params.kanji_ngram_size, cross_boundary, query.fuzzy_max_distance, expansion_synonyms, &term_info_lookup);
 
     if (!fuzzy_path && !synonym_path && pipeline_result.results.empty() &&
         // The boolean path always inserts with invalidation on any text change.
