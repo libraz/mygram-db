@@ -14,11 +14,13 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <utility>
 #include <variant>
 
 #include "query/query_parser_internal.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/numeric_parse.h"
 #include "utils/roaring_bitmap_ptr.h"
 #include "utils/structured_log.h"
 
@@ -169,20 +171,23 @@ inline std::string ToZeroPaddedDoubleString(double value, int width) {
 }
 
 /**
- * @brief Parse a numeric primary key string and return zero-padded sort key
+ * @brief Sort key of a primary key that reads as an integer
  *
- * Uses std::from_chars for no-throw, no-allocation numeric parsing.
+ * An integer is an optional '-' followed by digits only, leading zeros allowed,
+ * within INT64_MIN..UINT64_MAX. Negative values keep the '-', which sorts before
+ * every digit, followed by the two's complement, which grows with the value.
  *
- * @param pk_str Primary key string (must be all-digit)
- * @return Zero-padded string if successfully parsed, std::nullopt otherwise
+ * @param pk_str Primary key string
+ * @return Sort key, or std::nullopt when the key is not such an integer
  */
 std::optional<std::string> ParseNumericPrimaryKey(std::string_view pk_str) {
-  uint64_t num = 0;
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-  auto [ptr, ec] = std::from_chars(pk_str.data(), pk_str.data() + pk_str.size(), num);
-  // NOLINTNEXTLINE(cppcoreguidelines-pro-bounds-pointer-arithmetic)
-  if (ec == std::errc() && ptr == pk_str.data() + pk_str.size()) {
-    return ToZeroPaddedString(num, kNumericWidth);
+  if (auto value = mygram::utils::ParseNumeric<uint64_t>(pk_str)) {
+    return ToZeroPaddedString(*value, kNumericWidth);
+  }
+  if (auto value = mygram::utils::ParseNumeric<int64_t>(pk_str)) {
+    const auto complement = static_cast<uint64_t>(*value);
+    return *value < 0 ? "-" + ToZeroPaddedString(complement, kNumericWidth)
+                      : ToZeroPaddedString(complement, kNumericWidth);
   }
   return std::nullopt;
 }
@@ -190,7 +195,7 @@ std::optional<std::string> ParseNumericPrimaryKey(std::string_view pk_str) {
 /**
  * @brief Build the sort key for a primary key string
  *
- * All-digit keys that fit in uint64_t become zero-padded so that lexicographic
+ * Integer keys (see ParseNumericPrimaryKey) are padded so that lexicographic
  * comparison matches numeric order; every other key is used as-is. Mapping the
  * whole value space into a single key space is what makes comparison a strict
  * weak ordering when numeric and non-numeric keys are mixed.
@@ -199,14 +204,8 @@ std::optional<std::string> ParseNumericPrimaryKey(std::string_view pk_str) {
  * @return Sort key string
  */
 std::string MakePrimaryKeySortKey(std::string_view pk_str) {
-  if (!pk_str.empty() &&
-      std::all_of(pk_str.begin(), pk_str.end(), [](unsigned char chr) { return std::isdigit(chr) != 0; })) {
-    auto padded = ParseNumericPrimaryKey(pk_str);
-    if (padded.has_value()) {
-      return padded.value();
-    }
-  }
-  return std::string(pk_str);
+  auto padded = ParseNumericPrimaryKey(pk_str);
+  return padded.has_value() ? std::move(*padded) : std::string(pk_str);
 }
 
 /**

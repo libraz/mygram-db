@@ -69,7 +69,7 @@ struct Corpus {
   }
 
   static std::string MakeExceptionKey(std::mt19937& rng, const std::vector<std::string>& ordered_keys, size_t index) {
-    switch (rng() % 4) {
+    switch (rng() % 5) {
       case 0:  // zero-padded twin of an existing numeric key: equal sort key, different string
         if (!ordered_keys.empty()) {
           return "00" + ordered_keys[rng() % ordered_keys.size()];
@@ -79,6 +79,8 @@ struct Corpus {
         return std::to_string(rng() % 10);
       case 2:  // non-numeric key
         return "k" + std::to_string(rng() % 100000) + "-" + std::to_string(index);
+      case 3:  // negative integer: numeric order, below every unsigned key
+        return "-" + std::to_string(1 + rng() % 100000);
       default:  // above uint64: sorts as a string
         return "18446744073709551616" + std::to_string(index);
     }

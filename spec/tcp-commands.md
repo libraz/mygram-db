@@ -467,6 +467,15 @@ rest. The page is the one the general sorter would return. When a primary key ca
 read (a concurrent delete), the request falls back to the general sorter
 (`SortAndPaginateResults`, `src/server/search_pipeline.cpp`).
 
+A primary key that reads as an integer sorts by its numeric value; every other key sorts by its
+bytes. A key reads as an integer when it is an optional `-` followed only by decimal digits and its
+value lies between -9223372036854775808 and 18446744073709551615. Leading zeros are allowed and do
+not affect the order; keys of equal value (`7` and `007`) are ordered by document id. A `+`, a
+space, a decimal point or a value outside that range makes the key a string. The rule looks only at
+the key text, so it applies to a `VARCHAR` key such as `-10` as well. In a mixed set, negative
+integers precede non-negative ones, which compare with string keys by their 20-digit zero-padded
+form (`src/query/result_sorter.cpp`).
+
 **The sort-column check is result-set dependent.** `SortAndPaginateResults`
 (`src/server/search_pipeline.cpp`) routes every `SEARCH` sorted by another column through
 `ResultSorter::SortAndPaginate` (`src/query/result_sorter.cpp`), which returns an empty page

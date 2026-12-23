@@ -341,3 +341,28 @@ TEST_F(ResultSorterOrderingTest, PurelyNonNumericPrimaryKeyOrderIsLexicographic)
     EXPECT_EQ(descending[i], string_keys[kLargeResultCount - 1 - i]) << "at index " << i;
   }
 }
+
+/**
+ * @brief A key with a sign follows the numeric rule of an all-digit key, on every sort path
+ */
+TEST_F(ResultSorterOrderingTest, NegativeIntegerPrimaryKeysSortNumerically) {
+  const std::vector<std::string> expected = {"-9223372036854775808", "-10", "-2", "-01", "0", "5", "10",
+                                             "18446744073709551615"};
+  const std::vector<DocId> small =
+      AddAll({"-2", "10", "-9223372036854775808", "0", "-10", "18446744073709551615", "-01", "5"});
+  EXPECT_EQ(PrimaryKeysOf(SortByPrimaryKey(small, SortOrder::ASC)), expected);
+  EXPECT_EQ(PrimaryKeysOf(SortByPrimaryKey(small, SortOrder::DESC)),
+            std::vector<std::string>(expected.rbegin(), expected.rend()));
+
+  doc_store_.Clear();
+
+  const int64_t half = static_cast<int64_t>(kLargeResultCount / 2);
+  std::vector<std::string> keys;
+  for (int64_t value = half; value > half - static_cast<int64_t>(kLargeResultCount); --value) {
+    keys.push_back(std::to_string(value));
+  }
+  const std::vector<DocId> large = AddAll(keys);
+  EXPECT_EQ(PrimaryKeysOf(SortByPrimaryKey(large, SortOrder::DESC)), keys);
+  EXPECT_EQ(PrimaryKeysOf(SortByPrimaryKey(large, SortOrder::ASC)),
+            std::vector<std::string>(keys.rbegin(), keys.rend()));
+}
