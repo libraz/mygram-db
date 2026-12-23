@@ -201,6 +201,22 @@ TEST_F(SyncOperationManagerApiTest, CompletedSyncStatusKeepsItsCompletionDuratio
   EXPECT_EQ(second, first);
 }
 
+TEST_F(SyncOperationManagerApiTest, RunningSyncStatusReportsRowsAndRate) {
+  const auto start = std::chrono::steady_clock::now() - std::chrono::seconds(10);
+  manager_->SetTerminalSyncStateForTest("users", "IN_PROGRESS", start, start, 100000);
+
+  const std::string status = manager_->GetSyncStatus();
+  const std::string prefix = "table=users status=IN_PROGRESS progress=100000 rows rate=";
+  const auto begin = status.find(prefix);
+  ASSERT_NE(begin, std::string::npos) << status;
+  const auto rate_begin = begin + prefix.size();
+  const auto rate_end = status.find(" rows/s\r\n", rate_begin);
+  ASSERT_NE(rate_end, std::string::npos) << status;
+  const int rate = std::stoi(status.substr(rate_begin, rate_end - rate_begin));
+  EXPECT_GT(rate, 5000) << status;
+  EXPECT_LE(rate, 10000) << status;
+}
+
 TEST_F(SyncOperationManagerApiTest, StopSyncSignalsCancellationWithoutJoiningWorker) {
   constexpr auto kWorkerDuration = std::chrono::milliseconds(500);
   manager_->InstallSyncThreadForTest("users",
@@ -416,6 +432,9 @@ TEST_F(SyncOutcomeTest, RefusedConnectionReportsOneFailureWithItsCode) {
   EXPECT_EQ(outcome.code, mygram::utils::ErrorCode::kMySQLConnectionFailed) << outcome.message;
   EXPECT_FALSE(outcome.snapshot_query_sent);
   EXPECT_NE(outcome.message.find("Failed to connect"), std::string::npos) << outcome.message;
+  EXPECT_NE(observed.front().status_during_call.find("table=users status=FAILED rows=0 error=\"Failed to connect"),
+            std::string::npos)
+      << observed.front().status_during_call;
 }
 
 TEST_F(SyncOutcomeTest, ObserverRunsAfterTheStateIsTerminalAndTheTableIsReleased) {
