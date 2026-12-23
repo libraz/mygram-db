@@ -58,12 +58,12 @@ HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which use
 |------|---------------|---------|----------|------------------|
 | 0 | `kSuccess` | Operation succeeded; not an error | `status field`, `C ABI` | `src/client/mygramclient_c.cpp`, `src/mysql/binlog_reader_interface.h` |
 | 1 | `kUnknown` | Unknown error | `HTTP`, `C ABI` | `src/server/http_server.cpp`, `src/client/mygramclient_c.cpp` |
-| 2 | `kInvalidArgument` | Invalid argument provided | `TCP+`, `HTTP`, `internal` | `src/server/handlers/admin_handler.cpp`, `src/utils/safe_path.cpp`, `src/index/bm25_scorer.cpp` (46 sites total). Not emitted by `SET`: the runtime-variable path reports through the Configuration range (1004, 1008, 1009) |
+| 2 | `kInvalidArgument` | Invalid argument provided | `TCP+`, `HTTP`, `internal` | `src/server/handlers/admin_handler.cpp`, `src/utils/safe_path.cpp`, `src/index/bm25_scorer.cpp`. Not emitted by `SET`: the runtime-variable path reports through the Configuration range (1004, 1008, 1009) |
 | 3 | `kOutOfRange` | Value out of range | `unreferenced` | — |
-| 4 | `kNotImplemented` | Feature not implemented | `TCP+`, `HTTP` | `src/server/handlers/replication_handler.cpp`, `src/server/response_formatter.cpp`, `src/server/http_server.cpp` (10 sites total) |
-| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` (48 sites total) |
-| 6 | `kIOError` | I/O error (file read/write) | `internal` — startup configuration | `src/app/configuration_manager.cpp`, `src/app/application.cpp` (7 sites total) |
-| 7 | `kPermissionDenied` | Permission denied | `TCP+` (AUTH), `HTTP` (CIDR allow-list, bearer token), `internal` (privilege drop, MySQL grants) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/app/application.cpp` (9 sites total) |
+| 4 | `kNotImplemented` | Feature not implemented | `TCP+`, `HTTP` | `src/server/handlers/replication_handler.cpp`, `src/server/response_formatter.cpp`, `src/server/http_server.cpp` |
+| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` |
+| 6 | `kIOError` | I/O error (file read/write) | `internal` — startup configuration | `src/app/configuration_manager.cpp`, `src/app/application.cpp` |
+| 7 | `kPermissionDenied` | Permission denied | `TCP+` (AUTH), `HTTP` (CIDR allow-list, bearer token), `internal` (privilege drop, MySQL grants) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/app/application.cpp` |
 | 8 | `kNotFound` | Resource not found | `TCP+` | `src/server/sync_operation_manager.cpp`, `src/server/handlers/admin_handler.cpp`. A document lookup that finds nothing reports 4004 instead |
 | 9 | `kAlreadyExists` | Resource already exists | `TCP+` — `REPLICATION START` when replication is already running | `src/server/handlers/replication_handler.cpp` |
 | 10 | `kTimeout` | Operation timed out | `unreferenced` | — |
@@ -75,10 +75,10 @@ All Configuration codes except 1007 reach TCP through the administrative command
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 1000 | `kConfigFileNotFound` | Configuration file, or the `--schema` file, not found or not readable | `TCP+` (`CONFIG VERIFY`), `internal` (startup, synonym-dictionary loading) | `src/server/handlers/admin_handler.cpp`, `src/config/config_loader.cpp`, `src/query/synonym_dictionary.cpp` (6 sites total) |
-| 1001 | `kConfigParseError` | Configuration parse error | `TCP+` (`CONFIG VERIFY`), `internal` (startup, synonym-dictionary loading) | `src/config/config_loader.cpp`, `src/query/synonym_dictionary.cpp` (6 sites total) |
+| 1000 | `kConfigFileNotFound` | Configuration file, or the `--schema` file, not found or not readable | `TCP+` (`CONFIG VERIFY`), `internal` (startup, synonym-dictionary loading) | `src/server/handlers/admin_handler.cpp`, `src/config/config_loader.cpp`, `src/query/synonym_dictionary.cpp` |
+| 1001 | `kConfigParseError` | Configuration parse error | `TCP+` (`CONFIG VERIFY`), `internal` (startup, synonym-dictionary loading) | `src/config/config_loader.cpp`, `src/query/synonym_dictionary.cpp` |
 | 1002 | `kConfigValidationError` | Configuration validation error | `TCP+` (`CONFIG VERIFY`) | `src/config/config_validator.cpp`, `src/config/config.cpp` |
-| 1003 | `kConfigMissingRequired` | Missing required configuration | `TCP+` (`CONFIG VERIFY`) | `src/config/config.cpp` (4 sites total) |
+| 1003 | `kConfigMissingRequired` | Missing required configuration | `TCP+` (`CONFIG VERIFY`) | `src/config/config.cpp` |
 | 1004 | `kConfigInvalidValue` | Invalid configuration value | `TCP+` (`CONFIG VERIFY`, `CONFIG SHOW`, `CONFIG HELP`, `SET`), `internal` (configuration loading). `CONFIG VERIFY` propagates required-filter conversion failures. `SET` uses 1004 when the value of a known, mutable variable is rejected and 1008 or 1009 for name or mutability failures | `src/config/runtime_variable_manager.cpp`, `src/config/config_validator.cpp`, `src/config/config.cpp`, `src/mysql/required_filter_predicate.cpp` |
 | 1005 | `kConfigSchemaError` | JSON schema error, including a `--schema` file that is empty, is not JSON, or is not a usable JSON Schema | `TCP+` (`CONFIG HELP`), `internal` (startup, for a `--schema` file) | `src/config/config_help.cpp`, `src/config/config_validator.cpp`, `src/config/config_loader.cpp` |
 | 1006 | `kConfigYamlError` | YAML parsing error | `TCP+` (`CONFIG VERIFY`) | `src/config/config_loader.cpp` |
@@ -94,26 +94,26 @@ A snapshot load preserves classified source errors, including 2000, 2001, 2002, 
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 2000 | `kMySQLConnectionFailed` | MySQL connection failed | `status field`, `internal` (startup) | `src/mysql/binlog_reader.cpp`, `src/mysql/connection.cpp` (9 sites total) |
-| 2001 | `kMySQLQueryFailed` | MySQL query failed | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp`, `src/mysql/connection.cpp`, `src/mysql/ddl_schema_validator.cpp` (13 sites total) |
-| 2002 | `kMySQLDisconnected` | MySQL disconnected | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/connection_validator.cpp`, `src/mysql/connection.cpp` (16 sites total) |
+| 2000 | `kMySQLConnectionFailed` | MySQL connection failed | `status field`, `internal` (startup) | `src/mysql/binlog_reader.cpp`, `src/mysql/connection.cpp` |
+| 2001 | `kMySQLQueryFailed` | MySQL query failed | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp`, `src/mysql/connection.cpp`, `src/mysql/ddl_schema_validator.cpp` |
+| 2002 | `kMySQLDisconnected` | MySQL disconnected | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/connection_validator.cpp`, `src/mysql/connection.cpp` |
 | 2003 | `kMySQLAuthFailed` | MySQL authentication failed | `status field`, `internal` (startup) — a server that answered and refused the credentials, as opposed to 2000 for one that could not be reached | `src/mysql/connection.cpp` (classified from the native error) |
 | 2004 | `kMySQLTimeout` | MySQL timeout | `status field`, `internal` — a statement the server aborted without answering (deadlock 1213, `KILL QUERY` 1317); `IsTransientSourceError` (`src/mysql/connection.cpp`) treats it as retryable alongside 2000 and 2002 | `src/mysql/connection.cpp` (classified from the native error) |
-| 2005 | `kMySQLInvalidGTID` | Invalid GTID | `TCP+` (`REPLICATION START`), `status field`, `internal` | `src/mysql/connection.cpp`, `src/mysql/binlog_reader_utils.cpp`, `src/mysql/connection_validator.cpp` (8 sites total) |
+| 2005 | `kMySQLInvalidGTID` | Invalid GTID | `TCP+` (`REPLICATION START`), `status field`, `internal` | `src/mysql/connection.cpp`, `src/mysql/binlog_reader_utils.cpp`, `src/mysql/connection_validator.cpp` |
 | 2006 | `kMySQLGTIDNotEnabled` | GTID mode not enabled | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp`, `src/mysql/binlog_reader.cpp` |
-| 2007 | `kMySQLReplicationError` | Replication error | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp` (4 sites total) |
-| 2008 | `kMySQLBinlogError` | Binlog error | `TCP+` (`REPLICATION START`), `status field`. The code the reader publishes for a failed binlog fetch and for a monitored row event it cannot parse. Also every unmet server setting listed under "Server requirements" in `spec/config-keys.md` | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/connection_validator.cpp`, `src/mysql/mysql_binlog_stream.cpp` (54 sites total) |
+| 2007 | `kMySQLReplicationError` | Replication error | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp` |
+| 2008 | `kMySQLBinlogError` | Binlog error | `TCP+` (`REPLICATION START`), `status field`. The code the reader publishes for a failed binlog fetch and for a monitored row event it cannot parse. Also every unmet server setting listed under "Server requirements" in `spec/config-keys.md` | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/connection_validator.cpp`, `src/mysql/mysql_binlog_stream.cpp` |
 | 2009 | `kMySQLTableNotFound` | Table not found | `TCP+` (`REPLICATION START`), `status field` | `src/mysql/connection_validator.cpp`, `src/mysql/connection.cpp` |
 | 2010 | `kMySQLColumnNotFound` | Column not found | `TCP+` (`REPLICATION START` via `DDLSchemaValidator::Capture`), `status field` | `src/mysql/ddl_schema_validator.cpp`, `src/mysql/connection.cpp` |
 | 2011 | `kMySQLDuplicateColumn` | Duplicate column | `undetermined` — constructed in a column-metadata helper; no traced call chain reaches a client surface | `src/mysql/connection.cpp` |
-| 2012 | `kMySQLInvalidSchema` | Invalid schema | `TCP+` (`REPLICATION START`), `status field`. Also every unmet table requirement listed under "Table requirements" in `spec/config-keys.md` | `src/mysql/binlog_reader.cpp`, `src/mysql/ddl_schema_validator.cpp`, `src/mysql/binlog_reader_utils.cpp`, `src/mysql/connection.cpp` (15 sites total) |
+| 2012 | `kMySQLInvalidSchema` | Invalid schema | `TCP+` (`REPLICATION START`), `status field`. Also every unmet table requirement listed under "Table requirements" in `spec/config-keys.md` | `src/mysql/binlog_reader.cpp`, `src/mysql/ddl_schema_validator.cpp`, `src/mysql/binlog_reader_utils.cpp`, `src/mysql/connection.cpp` |
 | 2013 | `kMySQLFieldTruncated` | Field data truncated | `status field` (checksum path only, `src/mysql/binlog_reader_threads.cpp`); `internal` on the row-decode path, where the outer handler masks it into 2008 | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/value_canonicalizer.cpp` |
-| 2014 | `kMySQLInvalidMetadata` | Invalid field metadata | `internal` — row-decode only; the outer handler reports 2008 instead | `src/mysql/value_canonicalizer.cpp`, `src/mysql/rows_parser.cpp` (10 sites total) |
+| 2014 | `kMySQLInvalidMetadata` | Invalid field metadata | `internal` — row-decode only; the outer handler reports 2008 instead | `src/mysql/value_canonicalizer.cpp`, `src/mysql/rows_parser.cpp` |
 | 2015 | `kMySQLUnsupportedType` | Unsupported column type | `internal` — row-decode only; the outer handler reports 2008 instead | `src/mysql/value_canonicalizer.cpp`, `src/mysql/rows_parser.cpp` |
 | 2016 | `kMySQLBinlogChecksumMismatch` | Binlog checksum mismatch | `status field` | `src/mysql/binlog_reader_threads.cpp` |
-| 2017 | `kMySQLUndecodableBinlogEvent` | Undecodable binlog event | `status field` (reader-thread path) | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/binlog_event_parser.cpp` (12 sites total) |
+| 2017 | `kMySQLUndecodableBinlogEvent` | Undecodable binlog event | `status field` (reader-thread path) | `src/mysql/binlog_reader_threads.cpp`, `src/mysql/binlog_event_parser.cpp` |
 | 2020 | `kMariaDBInvalidGTID` | Invalid MariaDB GTID | `undetermined` — constructed when the validator compares MariaDB GTID positions; no single call chain traced to a surface | `src/mysql/connection_validator.cpp` |
-| 2021 | `kMariaDBProtocolError` | MariaDB protocol error | `status field` — reaches `SetLastError` through `SetupSession`/`Open` (`src/mysql/binlog_reader_threads.cpp`) | `src/mysql/mariadb_binlog_stream.cpp` (6 sites total) |
+| 2021 | `kMariaDBProtocolError` | MariaDB protocol error | `status field` — reaches `SetLastError` through `SetupSession`/`Open` (`src/mysql/binlog_reader_threads.cpp`) | `src/mysql/mariadb_binlog_stream.cpp` |
 | 2022 | `kMariaDBUnsupportedVersion` | MariaDB version not supported | `unreferenced` | — |
 
 ### Query/Request parsing (3000-3999)
@@ -122,16 +122,16 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_server.cpp` (104 sites total) |
-| 3001 | `kQueryInvalidToken` | Invalid token | `TCP+`, `HTTP` | `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` (4 sites total) |
+| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_server.cpp` |
+| 3001 | `kQueryInvalidToken` | Invalid token | `TCP+`, `HTTP` | `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` |
 | 3002 | `kQueryUnexpectedToken` | Unexpected token | `unreferenced` | — |
 | 3003 | `kQueryMissingOperand` | Missing operand | `unreferenced` | — |
 | 3004 | `kQueryInvalidOperator` | Invalid operator | `unreferenced` | — |
 | 3005 | `kQueryTooLong` | Query too long | `TCP+`, `HTTP` — the only construction site is in `QueryParser`; both surfaces reach it by configuring that parser with `api.max_query_length` and forwarding its error (`src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`) | `src/query/query_parser.cpp` |
-| 3006 | `kQueryInvalidFilter` | Invalid filter | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` (15 sites total) |
-| 3007 | `kQueryInvalidSort` | Invalid sort | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_server.cpp`, `src/query/result_sorter.cpp` (14 sites total) |
-| 3008 | `kQueryInvalidLimit` | Invalid limit | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` (12 sites total) |
-| 3009 | `kQueryInvalidOffset` | Invalid offset | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` (7 sites total) |
+| 3006 | `kQueryInvalidFilter` | Invalid filter | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` |
+| 3007 | `kQueryInvalidSort` | Invalid sort | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_server.cpp`, `src/query/result_sorter.cpp` |
+| 3008 | `kQueryInvalidLimit` | Invalid limit | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` |
+| 3009 | `kQueryInvalidOffset` | Invalid offset | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` |
 | 3010 | `kQueryExpressionParseError` | Expression parse error | `TCP+`, `HTTP` | `src/server/search_pipeline.cpp` |
 | 3011 | `kQueryASTBuildError` | AST build error | `unreferenced` | — |
 
@@ -139,15 +139,15 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 4000 | `kIndexNotFound` | Index not found | `TCP+`, `HTTP` — search and facet pipelines | `src/server/search_pipeline.cpp` (7 sites total) |
+| 4000 | `kIndexNotFound` | Index not found | `TCP+`, `HTTP` — search and facet pipelines | `src/server/search_pipeline.cpp` |
 | 4001 | `kIndexCorrupted` | Index corrupted | `unreferenced` | — |
-| 4002 | `kIndexSerializationFailed` | Index serialization failed | `internal` — masked into 5012 by `src/storage/dump_format_v2.cpp` | `src/index/index_serialization.cpp` (4 sites total) |
+| 4002 | `kIndexSerializationFailed` | Index serialization failed | `internal` — masked into 5012 by `src/storage/dump_format_v2.cpp` | `src/index/index_serialization.cpp` |
 | 4003 | `kIndexDeserializationFailed` | Index deserialization failed | `internal` — masked into 5011 by `src/storage/dump_format_internal.cpp` | `src/index/index_serialization.cpp` |
 | 4004 | `kIndexDocumentNotFound` | Document not found | `TCP+` (`GET`), `HTTP` (`GET /tables/{table}/{primary_key}`) | `src/server/response_formatter.cpp`, `src/server/handlers/document_handler.cpp`, `src/server/http_server.cpp` |
 | 4005 | `kIndexInvalidDocID` | Invalid document ID | `unreferenced` | — |
 | 4006 | `kIndexFull` | Index full | `unreferenced` | — |
-| 4007 | `kTableNotFound` | Table not found in catalog | `TCP+`, `HTTP` (404) | `src/server/handlers/command_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` (8 sites total) |
-| 4008 | `kCatalogNotInitialized` | Table catalog not initialized | `TCP+` | `src/server/handlers/command_handler.cpp`, `src/server/handlers/admin_handler.cpp`, `src/server/handlers/debug_handler.cpp` (3 sites total) |
+| 4007 | `kTableNotFound` | Table not found in catalog | `TCP+`, `HTTP` (404) | `src/server/handlers/command_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` |
+| 4008 | `kCatalogNotInitialized` | Table catalog not initialized | `TCP+` | `src/server/handlers/command_handler.cpp`, `src/server/handlers/admin_handler.cpp`, `src/server/handlers/debug_handler.cpp` |
 | 4010 | `kSyncTableNotFound` | Table not found for SYNC | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |
 | 4011 | `kSyncAlreadyInProgress` | SYNC already in progress | `TCP+` (`SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START`) | `src/server/operation_coordinator.cpp`: a `SYNC` refused because another long operation, including a `SYNC` of any table, is running, or another command refused by a `SYNC`; `src/server/sync_operation_manager.cpp`: `CheckNoSyncInProgress` when another command meets an in-flight `SYNC`. `REPLICATION STOP` answers 6030 instead |
 | 4012 | `kSyncMemoryCritical` | Memory critically low for SYNC | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |
@@ -163,18 +163,18 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
 | 5000 | `kStorageFileNotFound` | Storage file not found | `internal` | `src/index/index_serialization.cpp`, `src/utils/atomic_file_writer.cpp` |
-| 5001 | `kStorageReadError` | Storage read error | `TCP+` (`DUMP LOAD` — the document-store loader is propagated verbatim by `src/storage/dump_format_internal.cpp`), `internal` | `src/storage/document_store_persistence.cpp` (17 sites total) |
-| 5002 | `kStorageWriteError` | Storage write error | `internal` — masked into 5012 on the dump path | `src/utils/atomic_file_writer.cpp`, `src/storage/document_store_persistence.cpp`, `src/storage/document_store.cpp` (16 sites total) |
-| 5003 | `kStorageCorrupted` | Storage corrupted | `TCP+` (`DUMP LOAD`, document-store payload), `internal` (index payload) | `src/storage/document_store_persistence.cpp`, `src/index/index_serialization.cpp` (39 sites total) |
+| 5001 | `kStorageReadError` | Storage read error | `TCP+` (`DUMP LOAD` — the document-store loader is propagated verbatim by `src/storage/dump_format_internal.cpp`), `internal` | `src/storage/document_store_persistence.cpp` |
+| 5002 | `kStorageWriteError` | Storage write error | `internal` — masked into 5012 on the dump path | `src/utils/atomic_file_writer.cpp`, `src/storage/document_store_persistence.cpp`, `src/storage/document_store.cpp` |
+| 5003 | `kStorageCorrupted` | Storage corrupted | `TCP+` (`DUMP LOAD`, document-store payload), `internal` (index payload) | `src/storage/document_store_persistence.cpp`, `src/index/index_serialization.cpp` |
 | 5004 | `kStorageCRCMismatch` | CRC mismatch | `internal` — masked into 5011 by `src/storage/dump_format_internal.cpp` | `src/index/index_serialization.cpp` |
-| 5005 | `kStorageVersionMismatch` | Version mismatch | `TCP+` (`DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`), `internal` (startup) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v1.cpp`, `src/app/server_orchestrator.cpp` (17 sites total) |
+| 5005 | `kStorageVersionMismatch` | Version mismatch | `TCP+` (`DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`), `internal` (startup) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v1.cpp`, `src/app/server_orchestrator.cpp` |
 | 5006 | `kStorageCompressionFailed` | Compression failed | `unreferenced` | — |
 | 5007 | `kStorageDecompressionFailed` | Decompression failed | `unreferenced` | — |
-| 5008 | `kStorageInvalidFormat` | Invalid format | `internal` — masked into 5011 by `src/storage/dump_format_internal.cpp` | `src/index/index_serialization.cpp` (5 sites total) |
+| 5008 | `kStorageInvalidFormat` | Invalid format | `internal` — masked into 5011 by `src/storage/dump_format_internal.cpp` | `src/index/index_serialization.cpp` |
 | 5009 | `kStorageSnapshotBuildFailed` | Snapshot build failed | `internal` — a source whose GTID mode is disabled, an empty snapshot GTID, a snapshot query that cannot be rendered, a snapshot row whose column lengths are unavailable or that lacks its primary key or text source, an internal batch size mismatch, or cancellation in the loader. Failed source queries and row streams retain their own classified error | `src/loader/initial_loader.cpp` |
 | 5010 | `kStorageDocIdExhausted` | DocID exhausted | `internal` | `src/storage/document_store.cpp` |
-| 5011 | `kStorageDumpReadError` | Storage dump read error | `TCP+` (`DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`), `internal` (startup restore) | `src/storage/dump_format_v2.cpp`, `src/storage/dump_format_v1.cpp`, `src/server/handlers/dump_handler.cpp` (227 sites total) |
-| 5012 | `kStorageDumpWriteError` | Storage dump write error | `TCP+` (`DUMP SAVE`) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v2.cpp`, `src/storage/dump_format_v1.cpp` (174 sites total) |
+| 5011 | `kStorageDumpReadError` | Storage dump read error | `TCP+` (`DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`), `internal` (startup restore) | `src/storage/dump_format_v2.cpp`, `src/storage/dump_format_v1.cpp`, `src/server/handlers/dump_handler.cpp` |
+| 5012 | `kStorageDumpWriteError` | Storage dump write error | `TCP+` (`DUMP SAVE`) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v2.cpp`, `src/storage/dump_format_v1.cpp` |
 
 ### Network/Server (6000-6999)
 
@@ -182,7 +182,7 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 6000 | `kNetworkBindFailed` | Bind failed | `internal` — startup | `src/server/connection_acceptor.cpp`, `src/server/http_server.cpp` (5 sites total) |
+| 6000 | `kNetworkBindFailed` | Bind failed | `internal` — startup | `src/server/connection_acceptor.cpp`, `src/server/http_server.cpp` |
 | 6001 | `kNetworkListenFailed` | Listen failed | `internal` — startup | `src/server/connection_acceptor.cpp` |
 | 6002 | `kNetworkAcceptFailed` | Accept failed | `unreferenced` | — |
 | 6003 | `kNetworkConnectionRefused` | Connection refused | `unreferenced` | — |
@@ -192,25 +192,25 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 | 6007 | `kNetworkInvalidRequest` | Invalid request | `TCP+` (oversized request frame), `HTTP` (415 on a non-JSON `Content-Type` or a `Content-Encoding` other than `identity`) | `src/server/reactor_connection.cpp`, `src/server/http_server.cpp` |
 | 6008 | `kNetworkProtocolError` | Protocol error | `unreferenced` | — |
 | 6010 | `kNetworkServerNotStarted` | Server not started | `internal` | `src/server/connection_acceptor.cpp`, `src/server/io_reactor.cpp` |
-| 6011 | `kNetworkAlreadyRunning` | Server already running | `internal` — startup and periodic-worker guards | `src/server/connection_acceptor.cpp`, `src/server/tcp_server.cpp`, `src/server/http_server.cpp` (5 sites total) |
-| 6012 | `kNetworkSocketCreationFailed` | Socket creation failed | `internal` — startup | `src/server/connection_acceptor.cpp`, `src/server/io_reactor.cpp` (4 sites total) |
+| 6011 | `kNetworkAlreadyRunning` | Server already running | `internal` — startup and periodic-worker guards | `src/server/connection_acceptor.cpp`, `src/server/tcp_server.cpp`, `src/server/http_server.cpp` |
+| 6012 | `kNetworkSocketCreationFailed` | Socket creation failed | `internal` — startup | `src/server/connection_acceptor.cpp`, `src/server/io_reactor.cpp` |
 | 6013 | `kNetworkInvalidBindAddress` | Invalid bind address | `internal` — startup | `src/server/connection_acceptor.cpp` |
 | 6014 | `kNetworkUnixSocketPathTooLong` | Unix socket path too long | `internal` — startup | `src/server/connection_acceptor.cpp` |
 | 6015 | `kNetworkUnixSocketStale` | Unix socket already in use | `internal` — startup | `src/server/connection_acceptor.cpp` |
 | 6016 | `kNetworkReactorUnsupported` | Event multiplexer not supported on this platform | `internal` — startup | `src/server/io_reactor.cpp` |
-| 6017 | `kNetworkReactorInitFailed` | Event multiplexer initialization failed | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` (6 sites total) |
+| 6017 | `kNetworkReactorInitFailed` | Event multiplexer initialization failed | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` |
 | 6018 | `kNetworkReactorRegisterFailed` | Event multiplexer register failed | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` |
-| 6019 | `kNetworkReactorModifyFailed` | Event multiplexer modify failed | `TCP+` (read-backpressure interest update, `src/server/reactor_connection.cpp`), `internal` elsewhere | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp`, `src/server/io_reactor.cpp` (8 sites total) |
+| 6019 | `kNetworkReactorModifyFailed` | Event multiplexer modify failed | `TCP+` (read-backpressure interest update, `src/server/reactor_connection.cpp`), `internal` elsewhere | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp`, `src/server/io_reactor.cpp` |
 | 6020 | `kNetworkReactorRemoveFailed` | Event multiplexer remove failed | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` |
-| 6021 | `kNetworkReactorPollFailed` | Event multiplexer poll failed | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` (5 sites total) |
+| 6021 | `kNetworkReactorPollFailed` | Event multiplexer poll failed | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` |
 | 6023 | `kNetworkReactorAlreadyOpen` | Event multiplexer already opened | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` |
 | 6024 | `kNetworkNullDependency` | Required dependency is null | `unreferenced` | — |
 | 6025 | `kNetworkAcceptorNoHandler` | Acceptor reactor handler not installed | `internal` — startup | `src/server/connection_acceptor.cpp` |
-| 6026 | `kServerInitMissingDependency` | Server initialization missing required dependency | `TCP+`, `HTTP` (503 on `GET /config` and `POST /optimize`), `internal` (startup) | `src/server/handlers/admin_handler.cpp`, `src/server/handlers/variable_handler.cpp`, `src/server/http_server.cpp` (9 sites total) |
+| 6026 | `kServerInitMissingDependency` | Server initialization missing required dependency | `TCP+`, `HTTP` (503 on `GET /config` and `POST /optimize`), `internal` (startup) | `src/server/handlers/admin_handler.cpp`, `src/server/handlers/variable_handler.cpp`, `src/server/http_server.cpp` |
 | 6027 | `kServerShuttingDown` | Server is shutting down | `TCP+` (`SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START`, `REPLICATION STOP`), `internal` (TCP shutdown) | `src/server/operation_coordinator.cpp`, `src/server/sync_operation_manager.cpp`, `src/server/tcp_server.cpp` |
-| 6028 | `kServerLoading` | Server is loading | `TCP+`, `HTTP` (503) | `src/server/handlers/command_handler.cpp`, `src/server/search_pipeline.cpp`, `src/server/http_server.cpp` (4 sites total) |
+| 6028 | `kServerLoading` | Server is loading | `TCP+`, `HTTP` (503) | `src/server/handlers/command_handler.cpp`, `src/server/search_pipeline.cpp`, `src/server/http_server.cpp` |
 | 6029 | `kServerNotReady` | Server is not ready | `TCP+`, `HTTP` (503). Query and document reads use this code for a synchronizing table or a configured table whose initial data is unavailable. TCP also uses it for the dump and replication prerequisites | `src/server/handlers/command_handler.cpp`, `src/server/handlers/dump_handler.cpp`, `src/server/handlers/replication_handler.cpp`, `src/server/http_server.cpp` |
-| 6030 | `kServerBusy` | Server is busy | `TCP+` (rate limit, long-operation conflict, backpressure), `HTTP` (429 on rate limit) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/server/handlers/dump_handler.cpp` (30 sites total) |
+| 6030 | `kServerBusy` | Server is busy | `TCP+` (rate limit, long-operation conflict, backpressure), `HTTP` (429 on rate limit) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/server/handlers/dump_handler.cpp` |
 
 6009 and 6022 are not assigned.
 
@@ -221,27 +221,27 @@ Client codes are produced inside the client library and `mygram-cli`; they never
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
 | 7000 | `kClientNotConnected` | Not connected | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp`, `src/cli/mygram-cli.cpp` |
-| 7001 | `kClientConnectionFailed` | Connection failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` (11 sites total) |
+| 7001 | `kClientConnectionFailed` | Connection failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7002 | `kClientSendFailed` | Send failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7003 | `kClientReceiveFailed` | Receive failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7004 | `kClientInvalidResponse` | Invalid response | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` (5 sites total) |
-| 7005 | `kClientTimeout` | Timeout | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` (4 sites total) |
+| 7004 | `kClientInvalidResponse` | Invalid response | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
+| 7005 | `kClientTimeout` | Timeout | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7006 | `kClientAlreadyConnected` | Already connected | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp` |
-| 7007 | `kClientCommandFailed` | Command failed | `C ABI` — allocation and command-dispatch failures inside the C wrapper | `src/client/mygramclient_c.cpp` (27 sites total) |
+| 7007 | `kClientCommandFailed` | Command failed | `C ABI` — allocation and command-dispatch failures inside the C wrapper | `src/client/mygramclient_c.cpp` |
 | 7008 | `kClientConnectionClosed` | Connection closed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7009 | `kClientInvalidArgument` | Invalid argument | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp`, `src/client/mygramclient_c.cpp` (40 sites total) |
+| 7009 | `kClientInvalidArgument` | Invalid argument | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp`, `src/client/mygramclient_c.cpp` |
 | 7010 | `kClientServerError` | Server error | `C++ SDK`, `C ABI`, `CLI` — assigned when a server `ERROR` frame omits a numeric code (`ParseServerErrorResponse`), and when `DUMP SAVE` completion polling reads a `DUMP STATUS` of `FAILED` (`src/client/mygramclient.cpp`) | `src/client/mygramclient.cpp` |
-| 7011 | `kClientProtocolError` | Protocol error | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` (15 sites total) |
-| 7012 | `kClientExpressionParseError` | Expression parse error | `C++ SDK` only — the C ABI expression functions are free functions with no client handle, so they return `-1` and a `diagnostic` string, and the code itself is not reachable through `mygramclient_get_last_error_code()` | `src/client/search_expression.cpp` (10 sites total) |
+| 7011 | `kClientProtocolError` | Protocol error | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
+| 7012 | `kClientExpressionParseError` | Expression parse error | `C++ SDK` only — the C ABI expression functions are free functions with no client handle, so they return `-1` and a `diagnostic` string, and the code itself is not reachable through `mygramclient_get_last_error_code()` | `src/client/search_expression.cpp` |
 
 ### Cache (8000-8999)
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
 | 8000 | `kCacheMiss` | Cache miss | `unreferenced` | — |
-| 8001 | `kCacheDisabled` | Cache disabled | `TCP+` (`CACHE` commands, `SET cache.enabled`) | `src/server/handlers/cache_handler.cpp`, `src/config/runtime_variable_manager.cpp` (7 sites total) |
+| 8001 | `kCacheDisabled` | Cache disabled | `TCP+` (`CACHE` commands, `SET cache.enabled`) | `src/server/handlers/cache_handler.cpp`, `src/config/runtime_variable_manager.cpp` |
 | 8002 | `kCacheCompressionFailed` | Cache compression failed | `internal` — the caller degrades to "not stored" (`src/cache/query_cache.cpp`) | `src/cache/result_compressor.cpp` |
-| 8003 | `kCacheDecompressionFailed` | Cache decompression failed | `internal` — the caller degrades to a cache miss (`src/cache/query_cache.cpp`) | `src/cache/result_compressor.cpp` (4 sites total) |
+| 8003 | `kCacheDecompressionFailed` | Cache decompression failed | `internal` — the caller degrades to a cache miss (`src/cache/query_cache.cpp`) | `src/cache/result_compressor.cpp` |
 | 8004 | `kCacheWorkerStartFailed` | Cache worker start failed | `internal` — logged, and the cache is left disabled, and `Enable()` retries the start (`src/cache/cache_manager.cpp`) | `src/cache/invalidation_queue.cpp`, `src/cache/query_cache.cpp` |
 
 ## Code-to-HTTP-status mapping
