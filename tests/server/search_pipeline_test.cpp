@@ -351,11 +351,7 @@ TEST_F(SearchPipelineFilterTest, InsertToCacheWithStaleDataVersionDoesNotInsert)
   cache_config.invalidation.max_delay_ms = 1;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 2,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/2, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   query::Query query;
@@ -385,11 +381,7 @@ TEST_F(SearchPipelineFilterTest, InsertToCacheSkipsEmptyNgramTerms) {
   cache_config.min_query_cost_ms = 0.0;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 2,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/2, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   query::Query query;
@@ -1917,11 +1909,7 @@ TEST_F(FullPipelineTest, NotTermNgramsAreRegisteredForCacheInvalidation) {
   cache_config.min_query_cost_ms = 0.0;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 0,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   auto article_doc = doc_store_->AddDocument("pk_article", {}, "article cat");
@@ -1973,11 +1961,7 @@ TEST_F(FullPipelineTest, FullWidthParenthesesGetDistinctCacheEntryFromAsciiParen
   cache_config.min_query_cost_ms = 0.0;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 0,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   auto doc = doc_store_->AddDocument("pk_catdogfox2", {}, "cat dog or fox nearby");
@@ -2028,11 +2012,7 @@ TEST_F(FullPipelineTest, UnicodeWhitespaceVariantsOfABooleanExpressionShareOneCa
   cache_config.min_query_cost_ms = 0.0;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 0,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   auto doc = doc_store_->AddDocument("pk_catdogfox", {}, "cat dog or fox nearby");
@@ -2122,11 +2102,7 @@ TEST_F(FullPipelineTest, QuotingAKeywordInABooleanExpressionGetsADistinctCacheEn
   cache_config.min_query_cost_ms = 0.0;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 0,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   auto doc = doc_store_->AddDocument("pk_catdogorfox", {}, "cat dog or fox nearby");
@@ -2185,11 +2161,7 @@ TEST_F(FullPipelineTest, ShortTermSubstringFallbackIsCachedAndInvalidatedOnTextC
   cache_config.min_query_cost_ms = 0.0;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 0,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   auto short_doc = doc_store_->AddDocument("pk_short_cache", {}, "marker x");
@@ -2242,11 +2214,7 @@ TEST_F(FullPipelineTest, TermWithEmptyNgramPostingsIsStillNotCached) {
   cache_config.min_query_cost_ms = 0.0;
 
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 0,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   query::Query query;
@@ -2910,11 +2878,8 @@ class FullPipelineCacheTest : public ::testing::Test {
     cache_config.min_query_cost_ms = 0.0;  // Cache everything regardless of cost
 
     cache::NgramConfigMap ngram_configs;
-    ngram_configs["test"] = cache::NgramConfig{
-        .ngram_size = 2,
-        .kanji_ngram_size = 0,
-        .cross_boundary_ngrams = false,
-    };
+    ngram_configs["test"] =
+        cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
 
     cache_manager_ = std::make_unique<cache::CacheManager>(cache_config, std::move(ngram_configs));
   }
@@ -3304,11 +3269,7 @@ TEST_F(FullPipelineCacheTest, PendingBudgetRejectionDoesNotFallBackToUnguardedIn
   tiny_cache_config.max_memory_bytes = 1;
   tiny_cache_config.min_query_cost_ms = 0.0;
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 0,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/0, /*cross_boundary_ngrams=*/false};
   cache::CacheManager tiny_cache(tiny_cache_config, std::move(ngram_configs));
 
   query::Query query;
@@ -3397,11 +3358,7 @@ TEST_F(FullPipelineCacheTest, CacheMissReasonInvalidatedForAnEntryMarkedByADataC
   // Configuration resolves kanji_ngram_size 0 to ngram_size before the cache
   // sees it, and n-gram invalidation extracts nothing for an unresolved 0.
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 2,
-      .kanji_ngram_size = 2,
-      .cross_boundary_ngrams = false,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/2, /*kanji_ngram_size=*/2, /*cross_boundary_ngrams=*/false};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   query::Query query;

@@ -48,7 +48,7 @@ struct SearchTermInfo {
   std::vector<std::string> ngrams;
   size_t estimated_size;
   uint64_t term_doc_freq = 0;
-  std::string normalized_term;
+  std::string normalized_term{};
   bool term_doc_freq_computed = false;
   /// True for NOT-term infos appended solely for cache-invalidation registration.
   /// A NOT term legitimately has an empty posting list (nothing currently
