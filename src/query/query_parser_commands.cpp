@@ -231,6 +231,15 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::RequireTableNam
   return {};
 }
 
+mygram::utils::Expected<void, mygram::utils::Error> QueryParser::SetTableName(const std::string& name, Query& query) {
+  if (name.empty()) {
+    SetError("Table not found: ");
+    return MakeUnexpected(MakeError(ErrorCode::kTableNotFound, error_));
+  }
+  query.table = name;
+  return {};
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ValidateTextlessClauses(const Query& query) {
   if (!query.search_text.empty() || !query.and_terms.empty()) {
     return {};
@@ -256,7 +265,9 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseSearch(co
     return MakeUnexpected(result.error());
   }
 
-  query.table = tokens[1];
+  if (auto result = SetTableName(tokens[1], query); !result) {
+    return MakeUnexpected(result.error());
+  }
 
   // Extract search text using shared helper; omitting it selects every indexed row.
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
@@ -380,7 +391,9 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseCount(con
     return MakeUnexpected(result.error());
   }
 
-  query.table = tokens[1];
+  if (auto result = SetTableName(tokens[1], query); !result) {
+    return MakeUnexpected(result.error());
+  }
 
   // Extract search text using shared helper; omitting it selects every indexed row.
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
@@ -468,7 +481,9 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseGet(const
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
   }
 
-  query.table = tokens[1];
+  if (auto result = SetTableName(tokens[1], query); !result) {
+    return MakeUnexpected(result.error());
+  }
   query.primary_key = tokens[2];
 
   return query;
@@ -484,7 +499,9 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::ParseFacet(con
     SetError("FACET requires table name");
     return MakeUnexpected(MakeError(ErrorCode::kQuerySyntaxError, error_));
   }
-  query.table = tokens[pos++];
+  if (auto result = SetTableName(tokens[pos++], query); !result) {
+    return MakeUnexpected(result.error());
+  }
 
   // Require column name
   if (pos >= tokens.size()) {

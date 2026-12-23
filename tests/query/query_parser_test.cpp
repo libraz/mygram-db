@@ -3459,3 +3459,14 @@ TEST(QueryParserTest, OperatorPrefixedFilterValueIsNamedInEveryForm) {
   ExpectParseError("SEARCH t term FILTER price= >5", ErrorCode::kQueryInvalidFilter, message);
   ExpectParseError("SEARCH t term FILTER price = >5", ErrorCode::kQueryInvalidFilter, message);
 }
+
+// An omitted table selects every table; an empty name names none, whichever command takes it.
+TEST(QueryParserTest, EmptyTableNameIsNotAnOmittedOne) {
+  for (const char* command : {"CACHE CLEAR \"\"", "OPTIMIZE \"\"", "SYNC STOP ''", "SYNC \"\"", "SEARCH \"\" term",
+                              "COUNT \"\" term", "GET \"\" 1", "FACET \"\" status"}) {
+    ExpectParseError(command, ErrorCode::kTableNotFound, "Table not found: ");
+  }
+  for (const char* command : {"CACHE CLEAR", "OPTIMIZE", "SYNC STOP"}) {
+    EXPECT_TRUE(ParseOk(command).table.empty()) << command;
+  }
+}

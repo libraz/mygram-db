@@ -301,15 +301,18 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::Parse(std::str
         query.type = QueryType::SYNC_STOP;
         // SYNC STOP [table] - optional table name
         // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
-        if (tokens.size() > 2) {    // 2: SYNC STOP <table>
-          query.table = tokens[2];  // Keep original case for table name
-        } else {
-          query.table = "";  // Empty means stop all
+        // Without a name the command covers every table.
+        if (tokens.size() > 2) {  // 2: SYNC STOP <table>
+          if (auto parsed = SetTableName(tokens[2], query); !parsed) {
+            return MakeUnexpected(parsed.error());
+          }
         }
       } else {
         // SYNC <table>
         query.type = QueryType::SYNC;
-        query.table = tokens[1];  // Keep original case for table name
+        if (auto parsed = SetTableName(tokens[1], query); !parsed) {
+          return MakeUnexpected(parsed.error());
+        }
       }
     } else {
       // SYNC without arguments (sync all tables or error)
@@ -323,11 +326,12 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::Parse(std::str
     // OPTIMIZE [table] - optimize index posting lists
     Query query;
     query.type = QueryType::OPTIMIZE;
-    // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
+    // Without a name the command covers every table.
     if (tokens.size() > 1) {  // 1: OPTIMIZE + table
-      query.table = tokens[1];
+      if (auto parsed = SetTableName(tokens[1], query); !parsed) {
+        return MakeUnexpected(parsed.error());
+      }
     }
-    // If no table specified, query.table remains empty (handler will use default or error)
     return query;
   }
   if (EqualsIgnoreCase(command, "DEBUG")) {
@@ -369,8 +373,11 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::Parse(std::str
       query.type = QueryType::CACHE_CLEAR;
       // CACHE CLEAR [table] - optional table name
       // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
+      // Without a name the command covers every table.
       if (tokens.size() > 2) {  // 2: CACHE CLEAR + table
-        query.table = tokens[2];
+        if (auto parsed = SetTableName(tokens[2], query); !parsed) {
+          return MakeUnexpected(parsed.error());
+        }
       }
     } else if (EqualsIgnoreCase(subcommand, "STATS")) {
       query.type = QueryType::CACHE_STATS;

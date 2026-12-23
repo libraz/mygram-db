@@ -512,6 +512,11 @@ class QueryParser {
       const std::vector<std::string>& tokens, std::string_view command);
 
   /**
+   * @brief Store a table name given in a command; an empty one is kTableNotFound, never "every table"
+   */
+  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> SetTableName(const std::string& name, Query& query);
+
+  /**
    * @brief Tokenize query string
    */
   std::vector<std::string> Tokenize(std::string_view str);
