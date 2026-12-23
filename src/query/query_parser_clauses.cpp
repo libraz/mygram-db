@@ -316,7 +316,7 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseSort(const
     return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidSort, "SORT requires a column name or ASC/DESC"));
   }
 
-  if (EqualsIgnoreCase(tokens[pos], "BY")) {
+  if (!IsQuotedToken(pos) && EqualsIgnoreCase(tokens[pos], "BY")) {
     pos++;
     if (pos >= tokens.size()) {
       return MakeUnexpected(MakeError(ErrorCode::kQueryInvalidSort, "SORT BY requires a column name"));
@@ -324,10 +324,13 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseSort(const
   }
 
   OrderByClause order_by;
-  const auto& next_token = tokens[pos];
+  // A quoted ASC or DESC names a column.
+  const auto sort_order_at = [&](size_t index) {
+    return IsQuotedToken(index) ? std::nullopt : ParseSortOrder(tokens[index]);
+  };
 
   // Check for shorthand: SORT ASC/DESC (primary key ordering)
-  if (const auto shorthand_order = ParseSortOrder(next_token); shorthand_order.has_value()) {
+  if (const auto shorthand_order = sort_order_at(pos); shorthand_order.has_value()) {
     // Shorthand for primary key ordering
     order_by.column = "";  // Empty = primary key
     order_by.order = *shorthand_order;
@@ -352,7 +355,7 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseSort(const
 
   // Check for ASC/DESC (optional, default is DESC)
   if (pos < tokens.size()) {
-    if (const auto explicit_order = ParseSortOrder(tokens[pos]); explicit_order.has_value()) {
+    if (const auto explicit_order = sort_order_at(pos); explicit_order.has_value()) {
       order_by.order = *explicit_order;
       pos++;
     }
@@ -365,7 +368,7 @@ mygram::utils::Expected<void, mygram::utils::Error> QueryParser::ParseSort(const
   if (pos < tokens.size()) {
     const auto& peek_token = tokens[pos];
     // If next token is not a known keyword, it might be a second column name
-    if (!internal::IsClauseKeyword(peek_token)) {
+    if (IsQuotedToken(pos) || !internal::IsClauseKeyword(peek_token)) {
       return MakeUnexpected(MakeError(
           ErrorCode::kQueryInvalidSort,
           "Multiple column sorting is not supported. Hint: Sort by a single column only. Use application-level "

@@ -3439,3 +3439,15 @@ TEST(QueryParserTest, ParenthesisInsideATermIsNotAGroupedOperand) {
   EXPECT_EQ(group.search_text, "b AND (f OR x)");
   EXPECT_TRUE(group.and_terms.empty());
 }
+
+TEST(QueryParserTest, QuotedSortKeywordsNameColumns) {
+  EXPECT_EQ(ParseOk("SEARCH t term SORT \"desc\"").order_by->column, "desc");
+  EXPECT_EQ(ParseOk("SEARCH t term SORT \"by\" ASC").order_by->column, "by");
+  const Query both = ParseOk("SEARCH t term SORT BY \"asc\" ASC");
+  EXPECT_EQ(both.order_by->column, "asc");
+  EXPECT_EQ(both.order_by->order, SortOrder::ASC);
+  EXPECT_TRUE(ParseOk("SEARCH t term SORT desc").order_by->column.empty());
+  ExpectParseError("SEARCH t term SORT price \"asc\"", ErrorCode::kQueryInvalidSort,
+                   "Multiple column sorting is not supported. Hint: Sort by a single column only. Use "
+                   "application-level sorting for complex requirements.");
+}
