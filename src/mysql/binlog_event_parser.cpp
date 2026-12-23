@@ -953,6 +953,15 @@ BinlogEventParser::QueryTransactionBoundary BinlogEventParser::ClassifyQueryTran
   return result;
 }
 
+bool BinlogEventParser::IsRollbackQuery(const QueryEventData& query) {
+  const auto modes = LexModes(query);
+  return std::any_of(modes.begin(), modes.end(), [&](const QueryLexOptions& mode) {
+    const auto statements = ClassifyQueryEvent(query.query, mode);
+    return std::any_of(statements.begin(), statements.end(),
+                       [](const DdlStatement& statement) { return statement.verb == "ROLLBACK"; });
+  });
+}
+
 bool BinlogEventParser::IsSafeIgnoredQuery(const QueryEventData& query,
                                            const std::vector<std::string>& ignored_prefixes) {
   const auto modes = LexModes(query);

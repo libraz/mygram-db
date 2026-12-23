@@ -351,6 +351,22 @@ void BinlogReader::RejectUnsafeStatementEvent(const std::string& statement) {
       "unsafe_query_event", "QUERY_EVENT");
 }
 
+void BinlogReader::RejectRollbackAfterRows(const std::string& statement) {
+  // Sources log the rolled-back rows when the transaction also changed a table that cannot roll back.
+  mygram::utils::StructuredLog()
+      .Event("binlog_debug")
+      .Field("action", "rollback_after_rows")
+      .Field("query", statement)
+      .Debug();
+  FailClosedOnUnreplayableEvent(
+      mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent,
+      std::string("Received a ROLLBACK after rows of a configured table in the same transaction. Rows are applied as "
+                  "they arrive and cannot be undone, so the index may hold rows the source discarded. Do not mix "
+                  "transactional and non-transactional tables in a transaction that rolls back") +
+          kUnreplayableEventRecovery,
+      "rollback_after_rows", "QUERY_EVENT");
+}
+
 bool BinlogReader::VerifyFetchedFrame(const unsigned char*& event_buffer, size_t& event_length) {
   // A frame too short to hold a header, or one its header does not describe,
   // fails here like a mismatch instead of reaching dispatch unverified. None of
@@ -1090,6 +1106,10 @@ void BinlogReader::ReaderThreadFunc() {
             RejectUnsupportedXaTransaction("QUERY_EVENT", query_data.query);
             break;
           }
+          if (position_state_.rows_received() && BinlogEventParser::IsRollbackQuery(query_data)) {
+            RejectRollbackAfterRows(query_data.query);
+            break;
+          }
           if (query_boundary == BinlogEventParser::QueryTransactionBoundary::kBegin) {
             position_state_.BeginReaderTransaction();
           }
@@ -1152,6 +1172,10 @@ void BinlogReader::ReaderThreadFunc() {
               }
             }
 
+            if (event.type == BinlogEventType::INSERT || event.type == BinlogEventType::UPDATE ||
+                event.type == BinlogEventType::DELETE) {
+              position_state_.ObserveRows();
+            }
             // The position moves only once the whole transaction is applied: after the last table a
             // statement names, or at the commit that ends CREATE TABLE ... SELECT.
             event.gtid_continues = event.type == BinlogEventType::DDL &&

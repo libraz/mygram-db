@@ -27,17 +27,23 @@ class ReplicationPositionState {
     received_gtid_.clear();
     reader_transaction_open_ = false;
     mariadb_standalone_group_open_ = false;
+    rows_received_ = false;
   }
 
   void ObserveReceivedGTID(std::string gtid, bool transaction_open, bool mariadb_standalone) {
     received_gtid_ = std::move(gtid);
     reader_transaction_open_ = transaction_open;
     mariadb_standalone_group_open_ = mariadb_standalone;
+    rows_received_ = false;
   }
 
   [[nodiscard]] const std::string& received_gtid() const { return received_gtid_; }
   [[nodiscard]] bool reader_transaction_open() const { return reader_transaction_open_; }
   [[nodiscard]] bool mariadb_standalone_group_open() const { return mariadb_standalone_group_open_; }
+
+  /// Whether rows to apply were read since the transaction's GTID.
+  [[nodiscard]] bool rows_received() const { return rows_received_; }
+  void ObserveRows() { rows_received_ = true; }
 
   void BeginReaderTransaction() { reader_transaction_open_ = true; }
   void EndReaderTransaction() { reader_transaction_open_ = false; }
@@ -68,6 +74,7 @@ class ReplicationPositionState {
   std::string pending_applied_gtid_;
   bool reader_transaction_open_ = false;
   bool mariadb_standalone_group_open_ = false;
+  bool rows_received_ = false;
 };
 
 }  // namespace mygramdb::mysql

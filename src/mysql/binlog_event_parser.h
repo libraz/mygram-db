@@ -179,6 +179,9 @@ class BinlogEventParser {
   /// Boundary of a QUERY_EVENT under every mode in LexModes (XA, then BEGIN, then END win).
   static QueryTransactionBoundary ClassifyQueryTransactionBoundary(const QueryEventData& query);
 
+  /// Whether the query is ROLLBACK, with or without TO [SAVEPOINT], under any mode in LexModes.
+  static bool IsRollbackQuery(const QueryEventData& query);
+
   /// Whether the query is safe to ignore under every mode in LexModes.
   static bool IsSafeIgnoredQuery(const QueryEventData& query, const std::vector<std::string>& ignored_prefixes = {});
 

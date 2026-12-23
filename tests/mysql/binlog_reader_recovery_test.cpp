@@ -395,6 +395,92 @@ TEST_F(BinlogReaderObstacleTest, UndecodableEventsBlockEveryTable) {
   }
 }
 
+/// TABLE_MAP of `table` (id INT NOT NULL, content TEXT) with full row metadata.
+Frame ContentTableMap(uint64_t table_id, const std::string& table) {
+  Frame frame = BinlogEventBuilder::BuildHeader(mybinlog::EventType::kTableMapEvent);
+  BinlogEventBuilder::AppendTableId(frame, table_id);
+  BinlogEventBuilder::AppendLittleEndian16(frame, 1);
+  const auto append_name = [&frame](const std::string& name) {
+    frame.push_back(static_cast<uint8_t>(name.size()));
+    frame.insert(frame.end(), name.begin(), name.end());
+  };
+  append_name("testdb");
+  frame.push_back(0);
+  append_name(table);
+  frame.push_back(0);
+  const Frame columns = {2,    3, 252,  // LONG, BLOB
+                         1,    2,       // metadata: the BLOB has a 2-byte length
+                         0x02,          // content is nullable
+                         1,    1, 0,    // SIGNEDNESS: id is signed
+                         2,    1, 45,   // DEFAULT_CHARSET: utf8mb4_general_ci
+                         4,    11};     // COLUMN_NAME
+  frame.insert(frame.end(), columns.begin(), columns.end());
+  append_name("id");
+  append_name("content");
+  BinlogEventBuilder::AppendLittleEndian32(frame, 0);
+  BinlogEventBuilder::FixEventSizeWithChecksum(frame);
+  return WithChecksum(std::move(frame));
+}
+
+Frame InsertedRow(uint64_t table_id) {
+  return WithChecksum(BinlogEventBuilder::BuildWriteRowsV2(table_id, 1, 2, {}, 2, {0x03}, {0, 7, 0, 0, 0, 1, 0, 'x'}));
+}
+
+TEST_F(BinlogReaderObstacleTest, ARollbackAfterRowsOfAConfiguredTableStops) {
+  for (const char* rollback : {"ROLLBACK", "ROLLBACK TO `sp`", "rollback work to savepoint sp"}) {
+    SCOPED_TRACE(rollback);
+    ResetAtStart();
+    RunUntilStopped({GtidFrame(51), Query("BEGIN"), ContentTableMap(9, "articles"), InsertedRow(9), Query(rollback)});
+
+    EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent) << reader_->GetLastError();
+    EXPECT_NE(reader_->GetLastError().find("ROLLBACK"), std::string::npos) << reader_->GetLastError();
+    EXPECT_EQ(reader_->event_queue_.size(), 1U) << "the row must have been read, or the test proves nothing";
+    DrainQueue();
+    EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-50"));
+    EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kUndecodableEvent);
+  }
+}
+
+TEST_F(BinlogReaderObstacleTest, ARollbackThatDiscardsNoConfiguredRowIsPassed) {
+  auto xid = BinlogEventBuilder::BuildHeader(mybinlog::EventType::kXidEvent);
+  BinlogEventBuilder::AppendLittleEndian64(xid, 7);
+  BinlogEventBuilder::AppendLittleEndian32(xid, 0);
+  BinlogEventBuilder::FixEventSizeWithChecksum(xid);
+  const Frame commit = WithChecksum(std::move(xid));
+  std::vector<Frame> frames = {// Rows of another table, rolled back in part and then as a whole.
+                               GtidFrame(51), Query("BEGIN"), ContentTableMap(8, "unrelated"), InsertedRow(8),
+                               Query("ROLLBACK TO `sp`"), Query("ROLLBACK"),
+                               // A committed configured row must not count against the next transaction.
+                               GtidFrame(52), Query("BEGIN"), ContentTableMap(9, "articles"), InsertedRow(9), commit,
+                               GtidFrame(53), Query("BEGIN"), Query("ROLLBACK")};
+  ScriptedStream* stream =
+      StartReaderThread(std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData, std::move(frames)), 1, 1);
+  EXPECT_TRUE(WaitUntil([stream]() { return stream->drained(); })) << reader_->GetLastError();
+  StopReaderThread();
+
+  EXPECT_TRUE(reader_->GetLastError().empty()) << reader_->GetLastError();
+  DrainQueue();
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-53"));
+}
+
+TEST_F(BinlogReaderObstacleTest, AlterThatReplacesAConfiguredColumnStopsBeforeThePositionMoves) {
+  reader_->SetCurrentGTID(Gtid("1-50"));
+  ScriptedStream* stream = StartReaderThread(
+      std::make_unique<ScriptedStream>(
+          BinlogFetchResult::Status::kNoData,
+          std::vector<Frame>{GtidFrame(51),
+                             Query("ALTER TABLE articles DROP COLUMN content, ADD COLUMN content TEXT")}),
+      1, 1);
+  ASSERT_TRUE(WaitUntil([stream]() { return stream->drained(); }));
+  StopReaderThread();
+  ASSERT_EQ(reader_->event_queue_.size(), 1U) << reader_->GetLastError();
+  DrainQueue();
+
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLInvalidSchema) << reader_->GetLastError();
+  EXPECT_NE(reader_->GetLastError().find("(table articles)"), std::string::npos) << reader_->GetLastError();
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-50"));
+}
+
 TEST_F(BinlogReaderObstacleTest, TheObstacleSurvivesARollBackThatClearsTheError) {
   RunUntilStopped({GtidFrame(51), Query("XA START 'x'")});
 

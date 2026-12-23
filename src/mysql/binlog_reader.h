@@ -662,6 +662,11 @@ class BinlogReader final : public IBinlogReader {
   void RejectUnsafeStatementEvent(const std::string& statement);
 
   /**
+   * @brief Fail closed for a rollback that follows rows already handed to the worker.
+   */
+  void RejectRollbackAfterRows(const std::string& statement);
+
+  /**
    * @brief Verify a fetched frame under its file's checksum algorithm before anything reads it.
    *
    * On success the arguments are replaced by the frame in the layout the
