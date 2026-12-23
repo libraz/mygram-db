@@ -123,8 +123,8 @@ TEST(ConnectionRecoveryTest, UniqueColumnCheckKeepsTheCauseOfAFailedQuery) {
   const struct {
     Session session;
     ErrorCode expected;
-  } cases[] = {{Session{"KEY_COLUMN_USAGE"}, ErrorCode::kMySQLDisconnected},
-               {Session{"KEY_COLUMN_USAGE", kTableAccessDenied}, ErrorCode::kPermissionDenied}};
+  } cases[] = {{Session{"information_schema.STATISTICS"}, ErrorCode::kMySQLDisconnected},
+               {Session{"information_schema.STATISTICS", kTableAccessDenied}, ErrorCode::kPermissionDenied}};
   for (const auto& test_case : cases) {
     SCOPED_TRACE(test_case.session.error_code);
     FakeMysqlServer server({test_case.session});

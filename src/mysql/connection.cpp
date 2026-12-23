@@ -11,7 +11,6 @@
 
 #include <algorithm>
 #include <cctype>
-#include <charconv>
 #include <cstring>
 #include <sstream>
 #include <string>
@@ -121,6 +120,14 @@ bool IsTransientSourceError(mygram::utils::ErrorCode code) {
   using mygram::utils::ErrorCode;
   return code == ErrorCode::kMySQLConnectionFailed || code == ErrorCode::kMySQLDisconnected ||
          code == ErrorCode::kMySQLTimeout;
+}
+
+bool internal::HasSingleColumnUniqueIndex(const std::vector<UniqueIndexPart>& parts, const std::string& column) {
+  return std::any_of(parts.begin(), parts.end(), [&](const UniqueIndexPart& part) {
+    return part.column.has_value() && mygram::utils::EqualsAsciiCaseInsensitive(*part.column, column) &&
+           std::count_if(parts.begin(), parts.end(),
+                         [&](const UniqueIndexPart& other) { return other.index_name == part.index_name; }) == 1;
+  });
 }
 
 mygram::utils::Expected<internal::BinlogSnapshotPosition, mygram::utils::Error> internal::ParseBinlogSnapshotStatus(
@@ -1062,20 +1069,10 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::ValidateUniqueCo
   const std::string table_literal = mygram::utils::EncodeMySQLStringLiteral(table);
   const std::string column_literal = mygram::utils::EncodeMySQLStringLiteral(column);
 
-  // Count PRIMARY KEY and UNIQUE constraints made of exactly this column. A
-  // composite key of either kind does not identify a row by this column alone.
-  std::string query =
-      "SELECT COUNT(*) FROM information_schema.KEY_COLUMN_USAGE "
-      "WHERE TABLE_SCHEMA = " +
-      database_literal + " AND TABLE_NAME = " + table_literal + " AND COLUMN_NAME = " + column_literal +
-      " AND CONSTRAINT_NAME IN "
-      "(SELECT CONSTRAINT_NAME FROM information_schema.TABLE_CONSTRAINTS "
-      "WHERE TABLE_SCHEMA = " +
-      database_literal + " AND TABLE_NAME = " + table_literal +
-      " AND CONSTRAINT_TYPE IN ('PRIMARY KEY', 'UNIQUE') AND CONSTRAINT_NAME IN "
-      "(SELECT CONSTRAINT_NAME FROM information_schema.KEY_COLUMN_USAGE "
-      "WHERE TABLE_SCHEMA = " +
-      database_literal + " AND TABLE_NAME = " + table_literal + " GROUP BY CONSTRAINT_NAME HAVING COUNT(*) = 1))";
+  // KEY_COLUMN_USAGE omits functional key parts, so only STATISTICS shows every part of a key.
+  const std::string query =
+      "SELECT INDEX_NAME, COLUMN_NAME FROM information_schema.STATISTICS WHERE NON_UNIQUE = 0 AND TABLE_SCHEMA = " +
+      database_literal + " AND TABLE_NAME = " + table_literal;
 
   auto result_exp = Execute(query);
   if (!result_exp) {
@@ -1084,21 +1081,17 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::ValidateUniqueCo
                                     database + "." + table));
   }
 
-  MYSQL_ROW row = mysql_fetch_row(result_exp->get());
-  if ((row == nullptr) || (row[0] == nullptr)) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLQueryFailed, "Failed to fetch result for unique column validation",
-                                    database + "." + table + "." + column));
+  std::vector<internal::UniqueIndexPart> parts;
+  while (MYSQL_ROW row = mysql_fetch_row(result_exp->get())) {
+    if (row[0] == nullptr) {
+      return MakeUnexpected(MakeError(ErrorCode::kMySQLQueryFailed,
+                                      "Failed to fetch result for unique column validation",
+                                      database + "." + table + "." + column));
+    }
+    parts.push_back({row[0], row[1] == nullptr ? std::nullopt : std::make_optional<std::string>(row[1])});
   }
 
-  int count = 0;
-  auto [ptr, ec] = std::from_chars(row[0], row[0] + std::strlen(row[0]), count);
-  if (ec != std::errc{}) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidSchema, "Invalid count value in unique column validation",
-                                    database + "." + table + "." + column));
-  }
-  // result is automatically freed by MySQLResult destructor
-
-  if (count == 0) {
+  if (!internal::HasSingleColumnUniqueIndex(parts, column)) {
     // Column is not a single-column PRIMARY KEY or UNIQUE KEY
     // Check if column exists and provide more specific error
     std::string column_check_query =

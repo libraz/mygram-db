@@ -65,6 +65,50 @@ TEST(ConnectionValidateUnitTest, NullHandleDoesNotCrash) {
   EXPECT_FALSE(result.error().message().empty());
 }
 
+TEST(UniqueIndexTest, OnlyAKeyOfTheColumnAloneIdentifiesARow) {
+  using internal::HasSingleColumnUniqueIndex;
+  using Parts = std::vector<internal::UniqueIndexPart>;
+
+  EXPECT_TRUE(HasSingleColumnUniqueIndex(Parts{{"PRIMARY", "id"}}, "id"));
+  EXPECT_TRUE(HasSingleColumnUniqueIndex(Parts{{"PRIMARY", "Id"}}, "iD")) << "column names ignore case";
+  // STATISTICS reports a prefix key with the plain column name.
+  EXPECT_TRUE(HasSingleColumnUniqueIndex(Parts{{"PRIMARY", "tenant"}, {"PRIMARY", "id"}, {"uk_id", "id"}}, "id"));
+
+  EXPECT_FALSE(HasSingleColumnUniqueIndex(Parts{}, "id"));
+  EXPECT_FALSE(HasSingleColumnUniqueIndex(Parts{{"PRIMARY", "other"}}, "id"));
+  EXPECT_FALSE(HasSingleColumnUniqueIndex(Parts{{"PRIMARY", "tenant"}, {"PRIMARY", "id"}}, "id"));
+  EXPECT_FALSE(HasSingleColumnUniqueIndex(Parts{{"uk", std::nullopt}}, "id")) << "functional key";
+  EXPECT_FALSE(HasSingleColumnUniqueIndex(Parts{{"uk", "id"}, {"uk", std::nullopt}}, "id"))
+      << "a functional part widens the key";
+}
+
+TEST(ConnectionValidateIntegrationTest, FunctionalPartWidensAKeyAndAPrefixDoesNot) {
+  if (!testing::ShouldRunMySQLIntegrationTests()) {
+    GTEST_SKIP() << "MySQL integration tests are disabled";
+  }
+
+  const auto config = testing::GetMySQLTestConfig();
+  Connection connection(config);
+  auto connect = connection.Connect("validate-functional-key-integration-test");
+  ASSERT_TRUE(connect) << connect.error().message();
+
+  const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
+  const std::string table = "validate_functional_key_" + suffix;
+  const std::string quoted_table = "`" + table + "`";
+  auto cleanup = utils::ScopeGuard([&]() { (void)connection.ExecuteUpdate("DROP TABLE IF EXISTS " + quoted_table); });
+
+  ASSERT_TRUE(connection.ExecuteUpdate("CREATE TABLE " + quoted_table +
+                                       " (code VARCHAR(64) NOT NULL, name VARCHAR(64) NOT NULL,"
+                                       " UNIQUE KEY prefix_key (code(10))) ENGINE=InnoDB"));
+  EXPECT_TRUE(connection.ValidateUniqueColumn(config.database, table, "code"));
+
+  if (connection.GetFlavor() == ServerFlavor::kMySQL) {
+    ASSERT_TRUE(connection.ExecuteUpdate("ALTER TABLE " + quoted_table +
+                                         " ADD UNIQUE KEY functional_key (name, (LOWER(code)))"));
+    EXPECT_FALSE(connection.ValidateUniqueColumn(config.database, table, "name"));
+  }
+}
+
 TEST(ConnectionValidateIntegrationTest, ValidatesRealKeyMetadataAndEncodesInputs) {
   if (!testing::ShouldRunMySQLIntegrationTests()) {
     GTEST_SKIP() << "MySQL integration tests are disabled";

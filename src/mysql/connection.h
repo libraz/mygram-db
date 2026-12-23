@@ -113,6 +113,15 @@ struct BinlogSnapshotPosition {
 mygram::utils::Expected<BinlogSnapshotPosition, mygram::utils::Error> ParseBinlogSnapshotStatus(
     const std::vector<std::pair<std::string, std::string>>& status_rows);
 
+/// One part of a unique index, from information_schema.STATISTICS.
+struct UniqueIndexPart {
+  std::string index_name;
+  std::optional<std::string> column;  ///< nullopt for a functional part
+};
+
+/// Whether some unique index consists of @p column alone, in full or by prefix.
+bool HasSingleColumnUniqueIndex(const std::vector<UniqueIndexPart>& parts, const std::string& column);
+
 }  // namespace internal
 
 /**
