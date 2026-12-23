@@ -600,37 +600,41 @@ Expected<std::string, Error> internal::DecodeColumnValue(uint8_t col_type, const
   return CanonicalizeBinlogValue(std::move(value), enum_set_values);
 }
 
-// ---------------------------------------------------------------------------
-// ParseWriteRowsEvent
-// ---------------------------------------------------------------------------
+namespace {
 
-Expected<std::vector<RowData>, Error> ParseWriteRowsEvent(const unsigned char* buffer, unsigned long length,
-                                                          const TableMetadata* table_metadata,
-                                                          const std::string& pk_column_name,
-                                                          const std::string& text_column_name,
-                                                          mybinlog::EventType event_type,
-                                                          const RetainedColumns* retained_columns) {
+/// How a rows event with one image per row names itself in errors and logs.
+struct SingleImageRowsNames {
+  const char* function;
+  const char* event_type;
+  const char* event_label;
+};
+
+Expected<std::vector<RowData>, Error> ParseSingleImageRowsEvent(
+    const unsigned char* buffer, unsigned long length, const TableMetadata* table_metadata,
+    const std::string& pk_column_name, const std::string& text_column_name, mybinlog::EventType event_type,
+    const RetainedColumns* retained_columns, const SingleImageRowsNames& names) {
   if ((buffer == nullptr) || (table_metadata == nullptr)) {
     return MakeUnexpected(
-        MakeError(ErrorCode::kMySQLBinlogError, "Null buffer or table_metadata in ParseWriteRowsEvent"));
+        MakeError(ErrorCode::kMySQLBinlogError, std::string("Null buffer or table_metadata in ") + names.function));
   }
 
   try {
     auto layout = ReadRowsEventLayout(buffer, length, event_type, table_metadata, pk_column_name, text_column_name,
-                                      /*update=*/false, "write_rows");
+                                      /*update=*/false, names.event_type);
     if (!layout) {
       return MakeUnexpected(layout.error());
     }
 
     std::vector<RowData> rows;
     rows.reserve(EstimatedRows(*layout, mygram::constants::kEstimatedBytesPerBinlogRow));
-    if (auto decoded = DecodeRows(*layout, *table_metadata, retained_columns, "WRITE_ROWS", &rows, nullptr); !decoded) {
+    if (auto decoded = DecodeRows(*layout, *table_metadata, retained_columns, names.event_label, &rows, nullptr);
+        !decoded) {
       return MakeUnexpected(decoded.error());
     }
 
     mygram::utils::StructuredLog()
         .Event("binlog_debug")
-        .Field("action", "parsed_write_rows")
+        .Field("action", std::string("parsed_") + names.event_type)
         .Field("rows", static_cast<uint64_t>(rows.size()))
         .Field("database", table_metadata->database_name)
         .Field("table", table_metadata->table_name)
@@ -642,12 +646,28 @@ Expected<std::vector<RowData>, Error> ParseWriteRowsEvent(const unsigned char* b
     mygram::utils::StructuredLog()
         .Event("mysql_binlog_error")
         .Field("type", "parse_exception")
-        .Field("event_type", "write_rows")
+        .Field("event_type", names.event_type)
         .Field("error", e.what())
         .Error();
-    return MakeUnexpected(
-        MakeError(ErrorCode::kMySQLBinlogError, std::string("Exception parsing WRITE_ROWS event: ") + e.what()));
+    return MakeUnexpected(MakeError(ErrorCode::kMySQLBinlogError,
+                                    std::string("Exception parsing ") + names.event_label + " event: " + e.what()));
   }
+}
+
+}  // namespace
+
+// ---------------------------------------------------------------------------
+// ParseWriteRowsEvent
+// ---------------------------------------------------------------------------
+
+Expected<std::vector<RowData>, Error> ParseWriteRowsEvent(const unsigned char* buffer, unsigned long length,
+                                                          const TableMetadata* table_metadata,
+                                                          const std::string& pk_column_name,
+                                                          const std::string& text_column_name,
+                                                          mybinlog::EventType event_type,
+                                                          const RetainedColumns* retained_columns) {
+  return ParseSingleImageRowsEvent(buffer, length, table_metadata, pk_column_name, text_column_name, event_type,
+                                   retained_columns, {"ParseWriteRowsEvent", "write_rows", "WRITE_ROWS"});
 }
 
 // ---------------------------------------------------------------------------
@@ -709,45 +729,8 @@ Expected<std::vector<RowData>, Error> ParseDeleteRowsEvent(const unsigned char* 
                                                            const std::string& text_column_name,
                                                            mybinlog::EventType event_type,
                                                            const RetainedColumns* retained_columns) {
-  if ((buffer == nullptr) || (table_metadata == nullptr)) {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kMySQLBinlogError, "Null buffer or table_metadata in ParseDeleteRowsEvent"));
-  }
-
-  try {
-    auto layout = ReadRowsEventLayout(buffer, length, event_type, table_metadata, pk_column_name, text_column_name,
-                                      /*update=*/false, "delete_rows");
-    if (!layout) {
-      return MakeUnexpected(layout.error());
-    }
-
-    std::vector<RowData> rows;
-    rows.reserve(EstimatedRows(*layout, mygram::constants::kEstimatedBytesPerBinlogRow));
-    if (auto decoded = DecodeRows(*layout, *table_metadata, retained_columns, "DELETE_ROWS", &rows, nullptr);
-        !decoded) {
-      return MakeUnexpected(decoded.error());
-    }
-
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "parsed_delete_rows")
-        .Field("rows", static_cast<uint64_t>(rows.size()))
-        .Field("database", table_metadata->database_name)
-        .Field("table", table_metadata->table_name)
-        .Debug();
-
-    return rows;
-
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("mysql_binlog_error")
-        .Field("type", "parse_exception")
-        .Field("event_type", "delete_rows")
-        .Field("error", e.what())
-        .Error();
-    return MakeUnexpected(
-        MakeError(ErrorCode::kMySQLBinlogError, std::string("Exception parsing DELETE_ROWS event: ") + e.what()));
-  }
+  return ParseSingleImageRowsEvent(buffer, length, table_metadata, pk_column_name, text_column_name, event_type,
+                                   retained_columns, {"ParseDeleteRowsEvent", "delete_rows", "DELETE_ROWS"});
 }
 
 }  // namespace mygramdb::mysql
