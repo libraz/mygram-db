@@ -235,7 +235,8 @@ TEST_F(HttpServerTest, CORSPreflight) {
 
   ASSERT_TRUE(res);
   EXPECT_EQ(res->status, 204);
-  EXPECT_TRUE(res->has_header("Access-Control-Allow-Origin"));
+  // A browser refuses a preflight that carries the field more than once.
+  EXPECT_EQ(res->get_header_value_count("Access-Control-Allow-Origin"), 1U);
   EXPECT_TRUE(res->has_header("Access-Control-Allow-Methods"));
   EXPECT_EQ(res->get_header_value("Access-Control-Allow-Headers"), "Content-Type, Authorization");
 

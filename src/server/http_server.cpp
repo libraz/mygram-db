@@ -972,9 +972,8 @@ void HttpServer::SetupAccessControl() {
 void HttpServer::SetupCors() {
   const std::string allow_origin = config_.cors_allow_origin;
 
-  // CORS preflight
-  server_->Options(".*", [allow_origin](const httplib::Request& /*req*/, httplib::Response& res) {
-    res.set_header("Access-Control-Allow-Origin", allow_origin);
+  // CORS preflight. The post-routing handler below adds the origin here too.
+  server_->Options(".*", [](const httplib::Request& /*req*/, httplib::Response& res) {
     res.set_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
     res.set_header("Access-Control-Allow-Headers", "Content-Type, Authorization");
     res.status = kHttpNoContent;
