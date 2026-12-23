@@ -66,7 +66,7 @@
         },
         "read_timeout_ms": {
           "type": "integer",
-          "description": "Read timeout in milliseconds (for long-running binlog connections)",
+          "description": "Read timeout in milliseconds for the MySQL connections used by startup checks, snapshot loading, SYNC and metadata queries. The binlog connection uses a fixed read timeout instead.",
           "default": 3600000,
           "minimum": 1000,
           "maximum": 86400000
