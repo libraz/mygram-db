@@ -979,6 +979,26 @@ TEST(QueryASTParserBugFixTest, ModerateParenNestingAccepted) {
   EXPECT_NE(result, nullptr) << "31 levels of paren nesting should be accepted";
 }
 
+TEST(QueryASTParserBugFixTest, NestingLimitIsTheSameForParenthesesAndNot) {
+  const auto nested = [](size_t depth) { return std::string(depth, '(') + "term" + std::string(depth, ')'); };
+  const auto negated = [](size_t depth) {
+    std::string expression;
+    for (size_t i = 0; i < depth; ++i) {
+      expression += "NOT ";
+    }
+    return expression + "term";
+  };
+  constexpr size_t kLimit = 32;
+  for (const auto& expression : {nested(kLimit), negated(kLimit)}) {
+    QueryASTParser parser;
+    EXPECT_NE(parser.Parse(expression), nullptr) << expression << ": " << parser.GetError();
+  }
+  for (const auto& expression : {nested(kLimit + 1), negated(kLimit + 1)}) {
+    QueryASTParser parser;
+    EXPECT_EQ(parser.Parse(expression), nullptr) << expression;
+  }
+}
+
 TEST(QueryASTTest, ParenthesesGluedToATermBelongToIt) {
   const std::vector<std::pair<std::string, std::string>> cases = {
       {"b OR f(x)", R"x(OR(TERM("b"), TERM("f(x)")))x"},
