@@ -1261,15 +1261,15 @@ TEST(ValueCanonicalizerTest, TextSanitizationIsSharedBySnapshotAndBinlogInputs) 
   EXPECT_EQ(CanonicalizeColumnValue("valid text", CanonicalValueKind::kText), "valid text");
 }
 
-TEST_F(DateTimeParsingTest, ZeroTimestampRejectsNonZeroFraction) {
-  std::array<unsigned char, 7> invalid_timestamp2{};
-  invalid_timestamp2.back() = 1;
+TEST_F(DateTimeParsingTest, FractionInTheFirstSecondOf1970IsAnInstant) {
+  std::array<unsigned char, 7> first_microsecond{};
+  first_microsecond.back() = 1;
 
-  auto result = internal::DecodeColumnValue(static_cast<uint8_t>(ColumnType::kTimestamp2), invalid_timestamp2.data(), 6,
-                                            false, invalid_timestamp2.data() + invalid_timestamp2.size(), false);
+  auto result = internal::DecodeColumnValue(static_cast<uint8_t>(ColumnType::kTimestamp2), first_microsecond.data(), 6,
+                                            false, first_microsecond.data() + first_microsecond.size(), false);
 
-  ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kMySQLInvalidMetadata);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  EXPECT_EQ(*result, CanonicalizeColumnValue("1970-01-01 00:00:00.000001", CanonicalValueKind::kTemporal));
 }
 
 TEST_F(DateTimeParsingTest, Timestamp2Precision1UsesMySQLStoredByteScale) {

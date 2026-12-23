@@ -223,14 +223,10 @@ mygram::utils::Expected<std::string, mygram::utils::Error> FormatUtcTimestamp(ui
     return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidMetadata, "Invalid TIMESTAMP fractional value"));
   }
 
-  // MySQL reserves an all-zero binary TIMESTAMP for the legacy zero temporal
-  // value. The snapshot connection renders it as zero calendar text, so keep
-  // the binlog path identical instead of interpreting it as the Unix epoch.
-  if (epoch_seconds == 0) {
-    if (microseconds != 0) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kMySQLInvalidMetadata, "Zero TIMESTAMP has a non-zero fractional value"));
-    }
+  // An all-zero binary TIMESTAMP is the legacy zero temporal value, which the
+  // snapshot connection renders as zero calendar text. A fraction alone is an
+  // instant in the first second of 1970, which MariaDB stores.
+  if (epoch_seconds == 0 && microseconds == 0) {
     std::string zero_timestamp = "0000-00-00 00:00:00";
     if (precision > 0) {
       zero_timestamp += ".000000";
