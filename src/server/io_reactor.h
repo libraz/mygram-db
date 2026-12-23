@@ -52,10 +52,6 @@ class RequestDispatcher;
  * (`api.tcp.*`) feed into this struct.
  */
 struct ReactorConfig {
-  /// Number of event-loop threads. Currently ignored (hard-coded to 1);
-  /// sharding is Step 3.5 (design doc §7 R2).
-  int event_loop_threads = 1;
-
   /// Per-connection soft cap on pending write bytes before the reactor
   /// forcibly closes a slow reader.
   size_t max_write_queue_bytes = ReactorConnection::kDefaultMaxWriteQueueBytes;

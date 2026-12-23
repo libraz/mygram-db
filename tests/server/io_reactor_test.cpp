@@ -805,7 +805,6 @@ TEST_F(IoReactorTest, IdleConnectionIsReaped) {
   cfg.poll_timeout_ms = 50;     // tight loop so the reaper interval check fires quickly
   cfg.idle_timeout_sec = 1;     // age out after 1s of no activity
   cfg.reaper_interval_sec = 1;  // sweep every 1s
-  cfg.event_loop_threads = 1;
 
   auto pool = std::make_unique<ThreadPool>(1, 16);
   auto reactor = std::make_unique<IoReactor>(cfg);
@@ -853,7 +852,6 @@ TEST_F(IoReactorTest, ActiveConnectionIsNotReaped) {
   cfg.poll_timeout_ms = 50;
   cfg.idle_timeout_sec = 2;
   cfg.reaper_interval_sec = 1;
-  cfg.event_loop_threads = 1;
 
   auto pool = std::make_unique<ThreadPool>(1, 16);
   auto reactor = std::make_unique<IoReactor>(cfg);
@@ -925,7 +923,6 @@ TEST_F(IoReactorTest, InitialReadTimeoutClosesConnectionDespitePartialBytes) {
   cfg.idle_timeout_sec = 300;
   cfg.initial_read_timeout_sec = 1;
   cfg.reaper_interval_sec = 1;
-  cfg.event_loop_threads = 1;
 
   auto pool = std::make_unique<ThreadPool>(1, 16);
   auto reactor = std::make_unique<IoReactor>(cfg);
