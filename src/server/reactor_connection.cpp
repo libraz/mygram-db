@@ -433,9 +433,13 @@ bool ReactorConnection::DisarmReadsForDeferredCloseLocked() {
 
 bool ReactorConnection::CloseWithReadRejection(ReadAppendStatus status) {
   size_t read_buffer_size = 0;
+  size_t pending_frames = 0;
+  size_t pending_frame_bytes = 0;
   {
     std::lock_guard<std::mutex> lock(frame_mutex_);
     read_buffer_size = read_buf_.size();
+    pending_frames = pending_frames_.size();
+    pending_frame_bytes = pending_frame_bytes_;
   }
   // Each rejection keeps its own event name and wire error: an operator
   // reading the log, and a client branching on the numeric code, must
@@ -457,8 +461,8 @@ bool ReactorConnection::CloseWithReadRejection(ReadAppendStatus status) {
       .Field("fd", static_cast<int64_t>(fd_))
       .Field("buf_bytes", static_cast<uint64_t>(read_buffer_size))
       .Field("cap_bytes", static_cast<uint64_t>(kMaxReadBufferBytes))
-      .Field("pending_frames", static_cast<uint64_t>(PendingFrameCountForTest()))
-      .Field("pending_frame_bytes", static_cast<uint64_t>(PendingFrameBytesForTest()))
+      .Field("pending_frames", static_cast<uint64_t>(pending_frames))
+      .Field("pending_frame_bytes", static_cast<uint64_t>(pending_frame_bytes))
       .Warn();
   // CloseWithError publishes closing_ while holding write_mutex_, before
   // checking the queue or sending. An in-flight handler therefore cannot
