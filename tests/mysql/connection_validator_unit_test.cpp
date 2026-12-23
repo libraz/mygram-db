@@ -37,7 +37,6 @@ TEST(ConnectionValidatorUnitTest, ValidationResultDefaultState) {
   ValidationResult result;
   EXPECT_FALSE(result.valid);
   EXPECT_TRUE(result.error_message.empty());
-  EXPECT_TRUE(result.warnings.empty());
   EXPECT_FALSE(result.server_uuid.has_value());
 }
 
@@ -350,8 +349,6 @@ TEST(ConnectionValidatorErrorTest, ErrorMessagePropagation) {
   EXPECT_FALSE(result.valid);
   // Error message should be populated from the first failed check
   EXPECT_FALSE(result.error_message.empty());
-  // Should not have failover detected on a non-connected server
-  EXPECT_FALSE(result.failover_detected);
 }
 
 }  // namespace mygramdb::mysql

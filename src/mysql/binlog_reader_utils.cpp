@@ -439,27 +439,6 @@ bool BinlogReader::ValidateConnection() {
     last_server_uuid_ = *result.server_uuid;
   }
 
-  // Log warnings if any (e.g., failover detected)
-  if (!result.warnings.empty()) {
-    for (const auto& warning : result.warnings) {
-      mygram::utils::StructuredLog()
-          .Event("binlog_warning")
-          .Field("type", "connection_validation")
-          .Field("warning", warning)
-          .Warn();
-    }
-  }
-
-  // Log failover detection if applicable
-  if (result.failover_detected) {
-    mygram::utils::StructuredLog()
-        .Event("mysql_failover_handled")
-        .Field("old_uuid", expected_uuid.value_or(""))
-        .Field("new_uuid", result.server_uuid.value_or(""))
-        .Field("gtid", GetCurrentGTID())
-        .Info();
-  }
-
   return true;
 }
 

@@ -35,10 +35,8 @@ enum class PositionState : uint8_t {
  */
 struct ValidationResult {
   bool valid = false;
-  bool failover_detected = false;  ///< True when server UUID changed
   std::string error_message;
   std::optional<mygram::utils::ErrorCode> error_code;
-  std::vector<std::string> warnings;
   std::optional<std::string> server_uuid;  ///< Detected server UUID
   PositionState position_state = PositionState::kOk;
 
@@ -52,7 +50,7 @@ struct ValidationResult {
  * @brief MySQL connection validator
  *
  * Validates MySQL server connections to detect:
- * - Failover scenarios (server UUID change)
+ * - A different server than the one validated before (server UUID change)
  * - Invalid servers (missing tables, GTID disabled, inconsistent state)
  */
 class ConnectionValidator {
@@ -128,11 +126,11 @@ class ConnectionValidator {
                                                                               const std::vector<RequiredTable>& tables);
 
   /**
-   * @brief Check server UUID and detect failover
+   * @brief Read the server UUID and refuse a server other than the expected one
    * @return Expected<std::string, Error> - actual UUID or error
    */
   static mygram::utils::Expected<std::string, mygram::utils::Error> CheckServerUUID(
-      Connection& conn, const std::optional<std::string>& expected_uuid, std::vector<std::string>& warnings);
+      Connection& conn, const std::optional<std::string>& expected_uuid);
 
   /**
    * @brief Check GTID consistency

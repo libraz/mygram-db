@@ -293,7 +293,7 @@ ValidationResult ConnectionValidator::ValidateServer(Connection& conn,
   // 2. Check server UUID. A changed upstream is never accepted implicitly:
   // credentials and replication state belong to the originally validated
   // server, and explicit operator reconfiguration is required for failover.
-  auto uuid_check = CheckServerUUID(conn, expected_uuid, result.warnings);
+  auto uuid_check = CheckServerUUID(conn, expected_uuid);
   if (!uuid_check) {
     result.error_message = uuid_check.error().message();
     result.error_code = uuid_check.error().code();
@@ -428,13 +428,6 @@ ValidationResult ConnectionValidator::ValidateServer(Connection& conn,
   // All checks passed
   result.valid = true;
 
-  if (!result.warnings.empty()) {
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_succeeded_with_warnings")
-        .Field("warning_count", static_cast<int64_t>(result.warnings.size()))
-        .Warn();
-  }
-
   return result;
 }
 
@@ -507,8 +500,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectionValidator::CheckTa
 }
 
 mygram::utils::Expected<std::string, mygram::utils::Error> ConnectionValidator::CheckServerUUID(
-    Connection& conn, const std::optional<std::string>& expected_uuid, std::vector<std::string>& warnings) {
-  static_cast<void>(warnings);
+    Connection& conn, const std::optional<std::string>& expected_uuid) {
   auto uuid_result = conn.GetServerUUID();
   if (!uuid_result) {
     return mygram::utils::MakeUnexpected(uuid_result.error());
