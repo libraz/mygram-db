@@ -9,6 +9,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -17,6 +18,7 @@
 #include "mysql/binlog_filter_evaluator.h"
 #include "server/server_stats.h"
 #include "storage/document_field_validation.h"
+#include "storage/filter_index.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
@@ -71,6 +73,18 @@ void InvalidateCache(cache::CacheManager* cache_manager, const std::string& tabl
   } else {
     cache_manager->ClearTable(table_name);
   }
+}
+
+/// Filter values are equal when the filter index files them under the same key, so 0.0 and -0.0 differ.
+bool FiltersEqual(const storage::FilterMap& lhs, const storage::FilterMap& rhs) {
+  if (lhs.size() != rhs.size()) {
+    return false;
+  }
+  return std::all_of(lhs.begin(), lhs.end(), [&rhs](const auto& entry) {
+    const auto other = rhs.find(entry.first);
+    return other != rhs.end() && storage::FilterIndex::SerializeFilterValue(entry.second) ==
+                                     storage::FilterIndex::SerializeFilterValue(other->second);
+  });
 }
 
 }  // namespace
@@ -445,7 +459,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
           stats->IncrementReplUpdateModified();
         }
         InvalidateCache(cache_manager, event.table_name, stored_normalized, new_normalized,
-                        old_filters != event.filters);
+                        !FiltersEqual(old_filters, event.filters));
 
       } else {
         // !exists && !matches_required -> do nothing

@@ -1441,6 +1441,45 @@ TEST_F(BinlogEventProcessorTest, CacheInvalidationUsesNormalizedBinlogText) {
       << "full-width binlog text must be normalized before cache invalidation n-gram extraction";
 }
 
+TEST_F(BinlogEventProcessorTest, SignedZeroFilterChangeInvalidatesCachedResults) {
+  config::CacheConfig cache_config;
+  cache_config.enabled = true;
+  cache_config.max_memory_bytes = 10 * 1024 * 1024;
+
+  cache::NgramConfigMap ngram_configs;
+  cache::NgramConfig ngram_config{};
+  ngram_config.ngram_size = index_->GetNgramSize();
+  ngram_config.kanji_ngram_size = index_->GetKanjiNgramSize();
+  ngram_config.cross_boundary_ngrams = index_->GetCrossBoundaryNgrams();
+  ngram_configs[table_config_.name] = ngram_config;
+  cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
+
+  BinlogEvent insert_event = BinlogEvent::CreateInsert(table_config_.name, "pk1", "alpha");
+  insert_event.filters["score"] = 0.0;
+  ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(insert_event, *index_, *doc_store_, table_config_, mysql_config_,
+                                                 nullptr, &cache_manager));
+
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = table_config_.name;
+  query.search_text = "alpha";
+  query.filters.push_back({"score", query::FilterOp::EQ, "0"});
+  query.limit = 100;
+  AttachCanonicalCacheKey(query, *index_);
+  ASSERT_TRUE(cache_manager.Insert(query, {1}, {"al", "lp", "ph", "ha"}, 15.0, index_->GetNgramSize(),
+                                   index_->GetKanjiNgramSize(), index_->GetCrossBoundaryNgrams()));
+  ASSERT_TRUE(cache_manager.Lookup(query).has_value());
+
+  BinlogEvent update_event = BinlogEvent::CreateUpdate(table_config_.name, "pk1", "alpha", "alpha");
+  update_event.filters["score"] = -0.0;
+  ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(update_event, *index_, *doc_store_, table_config_, mysql_config_,
+                                                 nullptr, &cache_manager));
+
+  std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  EXPECT_FALSE(cache_manager.Lookup(query).has_value())
+      << "the filter index files 0.0 and -0.0 separately, so the cached result is stale";
+}
+
 TEST_F(BinlogEventProcessorTest, AlterTableClearsTableCacheWithoutClearingData) {
   config::CacheConfig cache_config;
   cache_config.enabled = true;
