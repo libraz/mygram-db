@@ -58,6 +58,7 @@ namespace {
 
 using dump_internal::ApplyPendingTableLoads;
 using dump_internal::BoundedInputStream;
+using dump_internal::CheckNotCancelled;
 using dump_internal::LoadPendingDocumentStore;
 using dump_internal::LoadPendingIndex;
 using dump_internal::PendingTableLoad;
@@ -1063,7 +1064,7 @@ Expected<void, Error> ReadDumpV2(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts, DumpStatistics* stats,
     std::unordered_map<std::string, TableStatistics>* table_stats, dump_format::IntegrityError* integrity_error,
     const DumpConfigValidationCallback& config_validator, const RestoreLimits& restore_limits,
-    DumpSourceIdentity* source_identity) {
+    DumpSourceIdentity* source_identity, const DumpCancellationCallback& cancelled) {
   try {
     if (source_identity != nullptr) {
       *source_identity = {};
@@ -1181,6 +1182,9 @@ Expected<void, Error> ReadDumpV2(
     uint64_t staged_memory_bytes = 0;
 
     for (uint32_t i = 0; i < header.section_count; ++i) {
+      if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
+        return result;
+      }
       dump_format::SectionEnvelope envelope;
       if (auto result = ReadSectionEnvelope(ifs, envelope); !result) {
         return result;
@@ -1378,6 +1382,10 @@ Expected<void, Error> ReadDumpV2(
                                             "(dump.restore_memory_budget_mb)"));
           }
 
+          if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
+            return result;
+          }
+
           // Read docstore data
           uint64_t doc_len = 0;
           if (!ReadBinary(table_stream, doc_len)) {
@@ -1492,6 +1500,9 @@ Expected<void, Error> ReadDumpV2(
       return result;
     }
 
+    if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
+      return result;
+    }
     if (config_validator) {
       if (auto result = config_validator(loaded_config, header.gtid); !result) {
         return result;
@@ -1545,7 +1556,7 @@ Expected<void, Error> ReadDump(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts, DumpStatistics* stats,
     std::unordered_map<std::string, TableStatistics>* table_stats, dump_format::IntegrityError* integrity_error,
     const DumpConfigValidationCallback& config_validator, const RestoreLimits& restore_limits,
-    DumpSourceIdentity* source_identity) {
+    DumpSourceIdentity* source_identity, const DumpCancellationCallback& cancelled) {
   if (source_identity != nullptr) {
     // A V1 container has no field for the MySQL source, so its source stays
     // unknown unless the V2 reader below records one.
@@ -1582,11 +1593,11 @@ Expected<void, Error> ReadDump(
 
   if (version == static_cast<uint32_t>(dump_format::FormatVersion::V1)) {
     return dump_v1::ReadDumpV1(filepath, gtid, config, table_contexts, stats, table_stats, integrity_error,
-                               config_validator, restore_limits);
+                               config_validator, restore_limits, cancelled);
   }
 
   return ReadDumpV2(filepath, gtid, config, table_contexts, stats, table_stats, integrity_error, config_validator,
-                    restore_limits, source_identity);
+                    restore_limits, source_identity, cancelled);
 }
 
 Expected<void, Error> VerifyDumpIntegrity(const std::string& filepath, dump_format::IntegrityError& integrity_error,

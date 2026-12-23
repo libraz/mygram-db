@@ -3004,6 +3004,47 @@ TEST_F(DumpHandlerAsyncTest, RefusalNamesTheOperationHoldingTheCoordinator) {
   }
 }
 
+TEST_F(DumpHandlerAsyncTest, DumpsAreRefusedOnceShutdownHasBegun) {
+  OperationCoordinator coordinator;
+  handler_ctx_->operation_coordinator = &coordinator;
+  coordinator.BlockNewOperationsForShutdown();
+  for (const auto command : {query::QueryType::DUMP_SAVE, query::QueryType::DUMP_LOAD}) {
+    query::Query query;
+    query.type = command;
+    query.filepath = test_filepath_;
+    const std::string response = handler_->Handle(query, conn_ctx_);
+    EXPECT_EQ(response.rfind("ERROR 6027 ", 0), 0U) << response;
+  }
+}
+
+TEST_F(DumpHandlerAsyncTest, LoadGivesUpWhenTheServerShutsDown) {
+  query::Query save;
+  save.type = query::QueryType::DUMP_SAVE;
+  save.filepath = test_filepath_;
+  ASSERT_EQ(handler_->Handle(save, conn_ctx_).rfind("OK DUMP_STARTED ", 0), 0U);
+  handler_ctx_->dump_progress->JoinWorker();
+  const auto doc_ids_before = table_ctx_->doc_store->GetAllDocIds();
+  ASSERT_TRUE(table_ctx_->doc_store->AddDocument("added after the save"));
+
+  std::atomic<bool> shutting_down{true};
+  handler_ctx_->shutdown_flag = &shutting_down;
+  query::Query load = save;
+  load.type = query::QueryType::DUMP_LOAD;
+  const std::string response = handler_->Handle(load, conn_ctx_);
+  handler_ctx_->shutdown_flag = nullptr;
+
+  EXPECT_EQ(response.rfind("ERROR 6027 ", 0), 0U) << response;
+  EXPECT_NE(response.find("server is shutting down"), std::string::npos) << response;
+  EXPECT_EQ(table_ctx_->doc_store->Size(), doc_ids_before.size() + 1) << "the live table was replaced";
+  EXPECT_FALSE(handler_ctx_->dump_load_in_progress.load());
+
+  query::Query status;
+  status.type = query::QueryType::DUMP_STATUS;
+  const std::string reported = handler_->Handle(status, conn_ctx_);
+  EXPECT_NE(reported.find("status: FAILED"), std::string::npos) << reported;
+  EXPECT_NE(reported.find("server is shutting down"), std::string::npos) << reported;
+}
+
 TEST_F(DumpHandlerAsyncTest, SaveWorkerReportsAnExceptionAsAFailedDump) {
   MockBinlogReader reader;
   reader.SetGtidForTest("uuid:1-10");

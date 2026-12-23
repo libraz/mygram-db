@@ -411,7 +411,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotSkipsWhileSyncInProgress) {
 
 TEST_F(SnapshotSchedulerTest, AutoSnapshotUsesCoordinatorWithoutSyncManager) {
   OperationCoordinator coordinator;
-  auto competing_operation = coordinator.TryAcquire(LongOperation::kDumpSave, "manual save");
+  auto competing_operation = coordinator.Acquire(LongOperation::kDumpSave, "save dump", "manual save");
   ASSERT_TRUE(competing_operation.has_value());
 
   DumpConfig dump_config;

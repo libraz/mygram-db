@@ -79,6 +79,7 @@ using mygram::utils::MakeUnexpected;
 
 using DumpTableProgressCallback = std::function<void(const std::string& table_name, size_t tables_processed)>;
 using DumpConfigValidationCallback = dump_v1::DumpConfigValidationCallback;
+using DumpCancellationCallback = dump_v1::DumpCancellationCallback;
 
 // Reuse string limits from V1
 using dump_v1::kMaxConfigSectionLength;
@@ -219,6 +220,7 @@ Expected<void, Error> WriteDumpV2(
  * @param config_validator Optional callback to validate loaded config and GTID before applying table data
  * @param restore_limits Ceilings the artifact must satisfy while it is restored
  * @param source_identity Optional output for the MySQL source the dump records
+ * @param cancelled Optional callback that makes the restore give up with kCancelled
  * @return Expected<void, Error>
  */
 Expected<void, Error> ReadDumpV2(
@@ -226,7 +228,8 @@ Expected<void, Error> ReadDumpV2(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts,
     DumpStatistics* stats = nullptr, std::unordered_map<std::string, TableStatistics>* table_stats = nullptr,
     dump_format::IntegrityError* integrity_error = nullptr, const DumpConfigValidationCallback& config_validator = {},
-    const RestoreLimits& restore_limits = {}, DumpSourceIdentity* source_identity = nullptr);
+    const RestoreLimits& restore_limits = {}, DumpSourceIdentity* source_identity = nullptr,
+    const DumpCancellationCallback& cancelled = {});
 
 // ============================================================================
 // Version dispatch functions
@@ -257,7 +260,8 @@ Expected<void, Error> ReadDump(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts,
     DumpStatistics* stats = nullptr, std::unordered_map<std::string, TableStatistics>* table_stats = nullptr,
     dump_format::IntegrityError* integrity_error = nullptr, const DumpConfigValidationCallback& config_validator = {},
-    const RestoreLimits& restore_limits = {}, DumpSourceIdentity* source_identity = nullptr);
+    const RestoreLimits& restore_limits = {}, DumpSourceIdentity* source_identity = nullptr,
+    const DumpCancellationCallback& cancelled = {});
 
 /**
  * @brief Verify dump file integrity (auto-detects V1 or V2 format)

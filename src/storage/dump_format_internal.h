@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <fstream>
+#include <functional>
 #include <istream>
 #include <memory>
 #include <ostream>
@@ -238,6 +239,9 @@ struct PendingTableLoad {
 
 Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream);
 Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream);
+/// kCancelled once @p cancelled asks the restore of @p filepath to give up.
+Expected<void, Error> CheckNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath);
+
 Expected<void, Error> ApplyPendingTableLoads(const std::vector<PendingTableLoad>& pending_loads);
 Expected<void, Error> ValidateDumpTableSet(
     const std::unordered_set<std::string>& dump_tables,

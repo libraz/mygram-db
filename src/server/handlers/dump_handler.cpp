@@ -603,7 +603,13 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
                                                 1024ULL * 1024ULL,
                                             static_cast<uint64_t>(ctx_.full_config->dump.restore_max_section_mb) *
                                                 1024ULL * 1024ULL},
-      &loaded_source_identity);
+      &loaded_source_identity,
+      [this] { return ctx_.shutdown_flag != nullptr && ctx_.shutdown_flag->load(std::memory_order_acquire); });
+  if (!result && result.error().code() == mygram::utils::ErrorCode::kCancelled) {
+    // Only a shutdown cancels a load.
+    result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kServerShuttingDown, result.error().message() + ": server is shutting down"));
+  }
 
 #ifdef USE_MYSQL
   if (result) {

@@ -440,6 +440,13 @@ Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::i
   return {};
 }
 
+Expected<void, Error> CheckNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath) {
+  if (cancelled && cancelled()) {
+    return MakeUnexpected(MakeError(ErrorCode::kCancelled, "Dump restore was cancelled", filepath));
+  }
+  return {};
+}
+
 Expected<void, Error> ApplyPendingTableLoads(const std::vector<PendingTableLoad>& pending_loads) {
   std::vector<DumpLoadAccess::LoadedTableReplacement> replacements;
   replacements.reserve(pending_loads.size());

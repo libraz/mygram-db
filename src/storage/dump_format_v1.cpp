@@ -55,6 +55,7 @@ namespace {
 // Use shared WriteBinary/ReadBinary from utils/binary_io.h
 using dump_internal::ApplyPendingTableLoads;
 using dump_internal::BoundedInputStream;
+using dump_internal::CheckNotCancelled;
 using dump_internal::LoadPendingDocumentStore;
 using dump_internal::LoadPendingIndex;
 using dump_internal::PendingTableLoad;
@@ -688,7 +689,8 @@ Expected<void, Error> ReadDumpV1(
     const std::string& filepath, std::string& gtid, config::Config& config,
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts, DumpStatistics* stats,
     std::unordered_map<std::string, TableStatistics>* table_stats, dump_format::IntegrityError* integrity_error,
-    const DumpConfigValidationCallback& config_validator, const RestoreLimits& restore_limits) {
+    const DumpConfigValidationCallback& config_validator, const RestoreLimits& restore_limits,
+    const DumpCancellationCallback& cancelled) {
   try {
     if (restore_limits.memory_budget_bytes == 0 || restore_limits.max_section_bytes == 0) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "V1 restore limits must be greater than zero"));
@@ -905,6 +907,9 @@ Expected<void, Error> ReadDumpV1(
     uint64_t staged_memory_bytes = 0;
 
     for (uint32_t i = 0; i < table_count; ++i) {
+      if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
+        return result;
+      }
       std::string table_name;
       if (!ReadString(ifs, table_name, kMaxIdentifierLength)) {
         return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Read operation failed"));
@@ -1035,6 +1040,10 @@ Expected<void, Error> ReadDumpV1(
                       "Loaded index exceeds configured V1 restore memory budget (dump.restore_memory_budget_mb)"));
       }
 
+      if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
+        return result;
+      }
+
       // Read document store data
       uint64_t doc_len = 0;
       if (!ReadBinary(ifs, doc_len)) {
@@ -1089,6 +1098,9 @@ Expected<void, Error> ReadDumpV1(
       return result;
     }
 
+    if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
+      return result;
+    }
     if (config_validator) {
       if (auto result = config_validator(loaded_config, loaded_gtid); !result) {
         return result;

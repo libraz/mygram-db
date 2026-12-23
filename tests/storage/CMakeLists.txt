@@ -191,6 +191,21 @@ gtest_discover_tests(dump_format_v1_test
   PROPERTIES RESOURCE_LOCK storage_io
 )
 
+# Dump restore cancellation tests
+add_executable(dump_restore_cancellation_test
+  dump_restore_cancellation_test.cpp
+)
+
+target_link_libraries(dump_restore_cancellation_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+gtest_discover_tests(dump_restore_cancellation_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Dump format V2 tests (section envelope format)
 add_executable(dump_format_v2_test
   dump_format_v2_test.cpp
