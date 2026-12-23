@@ -24,6 +24,7 @@
 #include "mysql/source_requirements.h"
 #include "query/synonym_dictionary.h"
 #include "server/dump_config_validator.h"
+#include "server/dump_path.h"
 #include "server/http_server.h"
 #include "server/request_dispatcher.h"
 #include "server/tcp_server.h"
@@ -664,108 +665,115 @@ Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
   return {};
 }
 
+Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
+    const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
+    std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables) {
+  auto filepath = server::ResolveDumpFilepath(config.dump.default_filename, dump_dir);
+  if (!filepath) {
+    return mygram::utils::MakeUnexpected(filepath.error());
+  }
+  StartupDump dump;
+  dump.filepath = std::move(*filepath);
+
+  storage::DumpSourceIdentity loaded_source_identity;
+  config::Config loaded_config;
+  storage::dump_format::IntegrityError integrity_error;
+  auto restored = storage::dump_v2::ReadDump(
+      dump.filepath, dump.gtid, loaded_config, tables, nullptr, nullptr, &integrity_error,
+      [&](const config::Config& dump_config,
+          const std::string& dump_gtid) -> mygram::utils::Expected<void, mygram::utils::Error> {
+        if (auto mismatch = server::FindDumpConfigMismatch(dump_config, config); mismatch.has_value()) {
+          return mygram::utils::MakeUnexpected(
+              mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageVersionMismatch, *mismatch));
+        }
+        if (dump_config.mysql.host != config.mysql.host || dump_config.mysql.port != config.mysql.port ||
+            dump_config.mysql.database != config.mysql.database) {
+          return mygram::utils::MakeUnexpected(
+              mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageVersionMismatch,
+                                       "dump MySQL source does not match the configured host/port/database"));
+        }
+        if (auto source_mismatch =
+                storage::FindDumpSourceIdentityMismatch(loaded_source_identity, expected_source_server_uuid);
+            source_mismatch.has_value()) {
+          return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+              mygram::utils::ErrorCode::kStorageVersionMismatch, std::string(source_mismatch->detail)));
+        }
+        if (config.replication.enable && dump_gtid.empty()) {
+          return mygram::utils::MakeUnexpected(
+              mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpReadError,
+                                       "startup dump has no GTID from which replication can resume"));
+        }
+        return {};
+      },
+      storage::dump_v2::RestoreLimits{
+          static_cast<uint64_t>(config.dump.restore_memory_budget_mb) * mygram::constants::kBytesPerMegabyte,
+          static_cast<uint64_t>(config.dump.restore_max_section_mb) * mygram::constants::kBytesPerMegabyte},
+      &loaded_source_identity);
+  if (!restored) {
+    return mygram::utils::MakeUnexpected(restored.error());
+  }
+  return dump;
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::RestoreStartupDump() {
 #ifdef USE_MYSQL
   if (deps_.config.dump.load_on_startup) {
-    const std::string filepath = (std::filesystem::path(deps_.dump_dir) / deps_.config.dump.default_filename).string();
-    mygram::utils::StructuredLog().Event("startup_dump_load_starting").Field("filepath", filepath).Info();
+    const std::string& filename = deps_.config.dump.default_filename;
+    mygram::utils::StructuredLog()
+        .Event("startup_dump_load_starting")
+        .Field("filepath", (std::filesystem::path(deps_.dump_dir) / filename).string())
+        .Info();
 
-    auto expected_uuid_result = mysql_connection_->GetServerUUID();
-    if (expected_uuid_result) {
-      std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>> dump_contexts;
-      dump_contexts.reserve(table_contexts_.size());
-      for (const auto& [table_name, table_ctx] : table_contexts_) {
-        dump_contexts.emplace(table_name, std::make_pair(table_ctx->index.get(), table_ctx->doc_store.get()));
-      }
-
-      std::string loaded_gtid;
-      storage::DumpSourceIdentity loaded_source_identity;
-      config::Config loaded_config;
-      storage::dump_format::IntegrityError integrity_error;
-      const std::string expected_source_server_uuid = *expected_uuid_result;
-      auto restore_result = storage::dump_v2::ReadDump(
-          filepath, loaded_gtid, loaded_config, dump_contexts, nullptr, nullptr, &integrity_error,
-          [this, &expected_source_server_uuid, &loaded_source_identity](
-              const config::Config& dump_config,
-              const std::string& dump_gtid) -> mygram::utils::Expected<void, mygram::utils::Error> {
-            if (auto mismatch = server::FindDumpConfigMismatch(dump_config, deps_.config); mismatch.has_value()) {
-              return mygram::utils::MakeUnexpected(
-                  mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageVersionMismatch, *mismatch));
-            }
-            if (dump_config.mysql.host != deps_.config.mysql.host ||
-                dump_config.mysql.port != deps_.config.mysql.port ||
-                dump_config.mysql.database != deps_.config.mysql.database) {
-              return mygram::utils::MakeUnexpected(
-                  mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageVersionMismatch,
-                                           "dump MySQL source does not match the configured host/port/database"));
-            }
-            if (auto source_mismatch =
-                    storage::FindDumpSourceIdentityMismatch(loaded_source_identity, expected_source_server_uuid);
-                source_mismatch.has_value()) {
-              return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-                  mygram::utils::ErrorCode::kStorageVersionMismatch, std::string(source_mismatch->detail)));
-            }
-            if (deps_.config.replication.enable && dump_gtid.empty()) {
-              return mygram::utils::MakeUnexpected(
-                  mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpReadError,
-                                           "startup dump has no GTID from which replication can resume"));
-            }
-            return {};
-          },
-          storage::dump_v2::RestoreLimits{
-              static_cast<uint64_t>(deps_.config.dump.restore_memory_budget_mb) * mygram::constants::kBytesPerMegabyte,
-              static_cast<uint64_t>(deps_.config.dump.restore_max_section_mb) * mygram::constants::kBytesPerMegabyte},
-          &loaded_source_identity);
-
-      if (restore_result) {
-        snapshot_gtid_ = loaded_gtid;
-        restored_from_dump_ = true;
-        for (const auto& [table_name, table_ctx] : table_contexts_) {
-          auto all_doc_ids = table_ctx->doc_store->GetAllDocIds();
-          auto all_texts = table_ctx->doc_store->GetNormalizedTextBatch(all_doc_ids);
-          uint64_t total_length = 0;
-          uint64_t doc_count = 0;
-          for (const auto& text : all_texts) {
-            if (text.has_value() && !text->empty()) {
-              total_length += mygram::utils::CountCodePoints(*text);
-              ++doc_count;
-            }
-          }
-          table_ctx->bm25_stats.SetCorpusStats(total_length, doc_count);
-          initial_data_readiness_.MarkTableInitialized(table_name);
-        }
-
-        if (deps_.config.replication.enable && !table_contexts_.empty()) {
-          auto catchup_target = mysql_connection_->GetLatestGTID();
-          if (catchup_target) {
-            snapshot_catchup_target_gtid_ = *catchup_target;
-          } else {
-            // Decided by FinishStartupCatchup once the reader exists, like a failed catch-up wait.
-            snapshot_catchup_target_error_ = catchup_target.error();
-          }
-        }
-        mygram::utils::StructuredLog()
-            .Event("startup_dump_load_completed")
-            .Field("filepath", filepath)
-            .Field("gtid", snapshot_gtid_)
-            .Info();
-        return {};
-      }
-
-      mygram::utils::StructuredLog()
-          .Event("startup_dump_load_failed")
-          .Field("filepath", filepath)
-          .FieldError(restore_result.error())
-          .Field("action", "fallback_to_mysql_snapshot")
-          .Warn();
-    } else {
-      mygram::utils::StructuredLog()
-          .Event("startup_dump_load_failed")
-          .Field("filepath", filepath)
-          .FieldError(expected_uuid_result.error())
-          .Field("action", "fallback_to_mysql_snapshot")
-          .Warn();
+    std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>> dump_contexts;
+    dump_contexts.reserve(table_contexts_.size());
+    for (const auto& [table_name, table_ctx] : table_contexts_) {
+      dump_contexts.emplace(table_name, std::make_pair(table_ctx->index.get(), table_ctx->doc_store.get()));
     }
+    auto source_uuid = mysql_connection_->GetServerUUID();
+    auto restored = source_uuid ? ReadStartupDump(deps_.config, deps_.dump_dir, *source_uuid, dump_contexts)
+                                : Expected<StartupDump, Error>(mygram::utils::MakeUnexpected(source_uuid.error()));
+
+    if (restored) {
+      snapshot_gtid_ = restored->gtid;
+      restored_from_dump_ = true;
+      for (const auto& [table_name, table_ctx] : table_contexts_) {
+        auto all_doc_ids = table_ctx->doc_store->GetAllDocIds();
+        auto all_texts = table_ctx->doc_store->GetNormalizedTextBatch(all_doc_ids);
+        uint64_t total_length = 0;
+        uint64_t doc_count = 0;
+        for (const auto& text : all_texts) {
+          if (text.has_value() && !text->empty()) {
+            total_length += mygram::utils::CountCodePoints(*text);
+            ++doc_count;
+          }
+        }
+        table_ctx->bm25_stats.SetCorpusStats(total_length, doc_count);
+        initial_data_readiness_.MarkTableInitialized(table_name);
+      }
+
+      if (deps_.config.replication.enable && !table_contexts_.empty()) {
+        auto catchup_target = mysql_connection_->GetLatestGTID();
+        if (catchup_target) {
+          snapshot_catchup_target_gtid_ = *catchup_target;
+        } else {
+          // Decided by FinishStartupCatchup once the reader exists, like a failed catch-up wait.
+          snapshot_catchup_target_error_ = catchup_target.error();
+        }
+      }
+      mygram::utils::StructuredLog()
+          .Event("startup_dump_load_completed")
+          .Field("filepath", restored->filepath)
+          .Field("gtid", snapshot_gtid_)
+          .Info();
+      return {};
+    }
+
+    mygram::utils::StructuredLog()
+        .Event("startup_dump_load_failed")
+        .Field("filepath", (std::filesystem::path(deps_.dump_dir) / filename).string())
+        .FieldError(restored.error())
+        .Field("action", "fallback_to_mysql_snapshot")
+        .Warn();
   }
 
 #endif

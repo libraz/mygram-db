@@ -65,6 +65,19 @@ gtest_discover_tests(application_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Which file the startup dump restore opens
+add_executable(startup_dump_test startup_dump_test.cpp)
+target_link_libraries(startup_dump_test
+    PRIVATE
+    mygramdb_app
+    GTest::gtest_main
+)
+
+gtest_discover_tests(startup_dump_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Outcome of the post-start replication catch-up
 if(USE_MYSQL AND MYSQL_FOUND)
   add_executable(startup_catchup_test startup_catchup_test.cpp)

@@ -15,6 +15,7 @@
 #include <string_view>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "app/exit_status.h"
@@ -109,6 +110,24 @@ class InitialDataReadinessTracker {
 [[nodiscard]] Expected<bool, mygram::utils::Error> FinishStartupCatchup(
     mysql::IBinlogReader& binlog_reader, bool restored_from_dump, std::string_view target_gtid,
     const Expected<void, mygram::utils::Error>& catchup_result);
+
+/// A dump restored at startup.
+struct StartupDump {
+  std::string filepath;
+  std::string gtid;
+};
+
+/**
+ * @brief Read the configured default dump into @p tables, leaving them unchanged on failure.
+ *
+ * The path is resolved like that of DUMP SAVE and DUMP LOAD, and the dump must
+ * match the configuration, the MySQL source and, with replication, carry a GTID.
+ *
+ * @param expected_source_server_uuid UUID of the connected MySQL server
+ */
+[[nodiscard]] Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
+    const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
+    std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables);
 
 /**
  * @brief Collect configured table identities for MySQL reconnection validation.

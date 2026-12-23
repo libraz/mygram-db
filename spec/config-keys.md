@@ -553,7 +553,7 @@ The types that pass are the ones both paths render identically: the integer widt
 
 - `network.allow_cidrs` empty or omitted — every connection will be denied, health probes included; logged as `network_acl_empty` and startup proceeds (`src/app/server_orchestrator.cpp`).
 - Physical memory size cannot be detected — the `cache.max_memory_mb` ratio check is skipped; logged as `config_warning` with reason `system_memory_info_unavailable` (`src/config/config.cpp`).
-- `dump.load_on_startup: true` and the dump cannot be read, fails an integrity or identity check, or the MySQL source UUID is unavailable — logged as `startup_dump_load_failed` with `action: fallback_to_mysql_snapshot`. If startup reaches the listening stage, the server loads uninitialized tables from MySQL in the background (`src/app/server_orchestrator.cpp`).
+- `dump.load_on_startup: true` and the dump resolves outside `dump.dir` (a symlink, for example), cannot be read, fails an integrity or identity check, or the MySQL source UUID is unavailable — logged as `startup_dump_load_failed` with `action: fallback_to_mysql_snapshot`. If startup reaches the listening stage, the server loads uninitialized tables from MySQL in the background (`src/app/server_orchestrator.cpp`).
 - `logging.level` outside the enum — logged as "Unknown log level, keeping current level" and startup continues (`src/app/configuration_manager.cpp`). Unreachable through a schema-validated configuration, because the schema enum rejects the value first.
 
 ## Known divergences
