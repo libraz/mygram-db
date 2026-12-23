@@ -543,11 +543,26 @@ TEST(SearchExpressionTest, BareOrExpressionMatchesItsParenthesizedForm) {
   }
 }
 
+TEST(SearchExpressionTest, LeadingPrefixBeforeOrMatchesItsParenthesizedForm) {
+  const std::vector<std::pair<std::string, std::string>> golden = {
+      {"+golang OR rust", "(golang OR rust)"},
+      {"-old draft OR new", "(NOT old draft OR new)"},
+      {"-(a b) OR c", "(NOT (a b) OR c)"},
+  };
+  for (const auto& [expression, expected] : golden) {
+    auto bare = ConvertSearchExpression(expression);
+    ASSERT_TRUE(bare) << expression << ": " << bare.error().message();
+    EXPECT_EQ(*bare, expected) << expression;
+
+    auto wrapped = ConvertSearchExpression("(" + expression + ")");
+    ASSERT_TRUE(wrapped) << expression;
+    EXPECT_EQ(*wrapped, "(" + *bare + ")") << expression;
+  }
+}
+
 TEST(SearchExpressionTest, MalformedOrChainsAreRejected) {
   const std::vector<std::string> expressions = {
-      "a OR -b",
-      "a b OR",
-      "foo OR",
+      "a OR -b", "a b OR", "foo OR", "a OR b -", "a OR b +", "a - OR b", "- OR b",
   };
 
   for (const auto& expression : expressions) {

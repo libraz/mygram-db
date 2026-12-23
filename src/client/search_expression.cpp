@@ -368,24 +368,31 @@ class Parser {
     std::ostringstream oss;
     TokenType previous_type = TokenType::kEnd;
     bool pending_not = false;
+    bool pending_prefix = false;
+    const auto dangling_prefix = [] {
+      return MakeUnexpected(MakeError(ErrorCode::kClientExpressionParseError, "Expected term after '+' or '-'"));
+    };
 
     while (current_.type != TokenType::kEnd) {
       switch (current_.type) {
         case TokenType::kOr:
+          if (pending_prefix) {
+            return dangling_prefix();
+          }
           if (previous_type == TokenType::kEnd || previous_type == TokenType::kOr) {
             return MakeUnexpected(MakeError(ErrorCode::kClientExpressionParseError, "Unexpected 'OR' operator"));
           }
-          pending_not = false;
           oss << " OR ";
           previous_type = TokenType::kOr;
           Advance();
           break;
         case TokenType::kPlus:
         case TokenType::kMinus:
-          if (previous_type == TokenType::kEnd || previous_type == TokenType::kOr) {
+          if (previous_type == TokenType::kOr) {
             return MakeUnexpected(MakeError(ErrorCode::kClientExpressionParseError, "Expected term next to 'OR'"));
           }
           pending_not = current_.type == TokenType::kMinus;
+          pending_prefix = true;
           Advance();
           break;
         case TokenType::kRParen:
@@ -414,6 +421,7 @@ class Parser {
             oss << "NOT ";
             pending_not = false;
           }
+          pending_prefix = false;
           oss << operand;
           previous_type = is_group ? TokenType::kRParen : operand_type;
           break;
@@ -421,6 +429,9 @@ class Parser {
       }
     }
 
+    if (pending_prefix) {
+      return dangling_prefix();
+    }
     if (previous_type == TokenType::kOr) {
       return MakeUnexpected(MakeError(ErrorCode::kClientExpressionParseError, "Expected term after 'OR'"));
     }
