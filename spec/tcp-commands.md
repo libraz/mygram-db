@@ -750,6 +750,9 @@ FUZZY [1|2]
 - A non-clause-keyword argument that is unparseable or outside `1..2` →
   `ERROR 3000 FUZZY distance must be 1 or 2, got: <token>`
   (`src/query/query_parser_clauses.cpp`).
+- `FUZZY` widens what a positive term matches and never what a `NOT` removes. A term under `NOT`
+  excludes only its exact occurrences, whether written as a clause or inside a boolean expression
+  (`src/server/search_pipeline.cpp`).
 
 ---
 

@@ -522,6 +522,26 @@ TEST_F(SearchPathParityTest, BooleanFuzzyKeepsFuzzyMatchesOfAHybridTerm) {
   EXPECT_EQ(RunPath(Path::kBoolean, hybrid_term, fuzzy_one), RunPath(Path::kRegular, hybrid_term, fuzzy_one));
 }
 
+// FUZZY widens what a positive term matches, never what a NOT removes, however
+// the NOT is written.
+TEST_F(SearchPathParityTest, FuzzyNotExcludesOnlyExactMatchesInClauseAndAstForm) {
+  AddDocument("doc_near_draft", "report drift", {});
+
+  for (const char* policy : {"off", "all"}) {
+    SCOPED_TRACE(policy);
+    config_.memory.verify_text = policy;
+    const auto clause = RunPath(Path::kRegular, "report", [](query::Query& query) {
+      query.fuzzy_max_distance = 1;
+      query.not_terms = {"draft"};
+    });
+    const auto ast =
+        RunPath(Path::kRegular, "report AND (NOT draft)", [](query::Query& query) { query.fuzzy_max_distance = 1; });
+    EXPECT_EQ(ast, clause);
+    EXPECT_TRUE(std::binary_search(ast.begin(), ast.end(), "doc_near_draft"));
+    EXPECT_FALSE(std::binary_search(ast.begin(), ast.end(), "doc_beta"));
+  }
+}
+
 // FUZZY takes precedence over synonyms for NOT terms on the boolean path as on
 // the flat one: the exclusion removes the term itself, not its synonyms.
 TEST_F(SearchPathParityTest, FuzzyNotTermIsNotSynonymExpandedOnEitherPath) {

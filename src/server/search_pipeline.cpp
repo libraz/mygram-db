@@ -291,24 +291,29 @@ std::optional<mygram::utils::Error> SubstringFallbackError(const std::vector<Sea
       "memory.verify_text controls substring post-filtering only; it does not enable text retention.");
 }
 
-bool BooleanAstMatchesExpandedText(const query::QueryNode& node,
-                                   const std::function<bool(const std::string&)>& term_matches) {
+/// Term callbacks of the boolean evaluators receive the term and whether it stands under a NOT.
+/// FUZZY widens what a positive term matches, never what a NOT removes, so negated terms match exactly.
+using AstTermMatcher = std::function<bool(const std::string& term, bool negated)>;
+using AstTermSearch = std::function<std::vector<storage::DocId>(const std::string& term, bool negated)>;
+
+bool BooleanAstMatchesExpandedText(const query::QueryNode& node, const AstTermMatcher& term_matches,
+                                   bool negated = false) {
   switch (node.type) {
     case query::NodeType::TERM:
-      return term_matches(node.term);
+      return term_matches(node.term, negated);
     case query::NodeType::AND:
       return std::all_of(node.children.begin(), node.children.end(), [&](const auto& child) {
-        return child != nullptr && BooleanAstMatchesExpandedText(*child, term_matches);
+        return child != nullptr && BooleanAstMatchesExpandedText(*child, term_matches, negated);
       });
     case query::NodeType::OR:
       return std::any_of(node.children.begin(), node.children.end(), [&](const auto& child) {
-        return child != nullptr && BooleanAstMatchesExpandedText(*child, term_matches);
+        return child != nullptr && BooleanAstMatchesExpandedText(*child, term_matches, negated);
       });
     case query::NodeType::NOT:
       if (node.children.empty() || node.children[0] == nullptr) {
         return true;
       }
-      return !BooleanAstMatchesExpandedText(*node.children[0], term_matches);
+      return !BooleanAstMatchesExpandedText(*node.children[0], term_matches, /*negated=*/true);
   }
   return false;
 }
@@ -398,12 +403,12 @@ bool AstNeedsCorpus(const query::QueryNode& node) {
   return AstYieldsComplement(node) || AstNeedsCorpusDuringEvaluation(node);
 }
 
-AstDocumentSet EvaluateBooleanAstExpanded(
-    const query::QueryNode& node, const std::function<std::vector<storage::DocId>(const std::string&)>& search_term,
-    const CorpusProvider& corpus, const ExclusionVerifier& verify_exclusion = nullptr) {
+AstDocumentSet EvaluateBooleanAstExpanded(const query::QueryNode& node, const AstTermSearch& search_term,
+                                          const CorpusProvider& corpus,
+                                          const ExclusionVerifier& verify_exclusion = nullptr, bool negated = false) {
   switch (node.type) {
     case query::NodeType::TERM:
-      return {search_term(node.term), false};
+      return {search_term(node.term, negated), false};
     case query::NodeType::AND: {
       std::vector<storage::DocId> matched;
       std::vector<storage::DocId> excluded;
@@ -413,7 +418,7 @@ AstDocumentSet EvaluateBooleanAstExpanded(
         if (child == nullptr) {
           return {};
         }
-        auto child_result = EvaluateBooleanAstExpanded(*child, search_term, corpus, verify_exclusion);
+        auto child_result = EvaluateBooleanAstExpanded(*child, search_term, corpus, verify_exclusion, negated);
         if (child_result.complement) {
           excluded = UnionSortedDocuments(std::move(excluded), std::move(child_result.docs));
           has_excluded = true;
@@ -447,7 +452,7 @@ AstDocumentSet EvaluateBooleanAstExpanded(
         if (child == nullptr) {
           continue;
         }
-        auto child_result = EvaluateBooleanAstExpanded(*child, search_term, corpus, verify_exclusion);
+        auto child_result = EvaluateBooleanAstExpanded(*child, search_term, corpus, verify_exclusion, negated);
         if (!child_result.complement) {
           matched = UnionSortedDocuments(std::move(matched), std::move(child_result.docs));
           continue;
@@ -471,7 +476,8 @@ AstDocumentSet EvaluateBooleanAstExpanded(
       if (node.children.empty() || node.children[0] == nullptr) {
         return {{}, true};
       }
-      auto child_result = EvaluateBooleanAstExpanded(*node.children[0], search_term, corpus, verify_exclusion);
+      auto child_result =
+          EvaluateBooleanAstExpanded(*node.children[0], search_term, corpus, verify_exclusion, /*negated=*/true);
       // A negated exclusion is the only shape whose operand cannot be named
       // without the corpus.
       std::vector<storage::DocId> excluded =
@@ -609,7 +615,7 @@ std::vector<storage::DocId> PostFilterByBooleanText(const std::vector<storage::D
                                                     const std::unordered_map<std::string, SearchTermInfo>& term_infos,
                                                     storage::DocumentStore* doc_store) {
   return RetainCandidatesMatchingText(candidates, doc_store, [&](const std::string& text) {
-    auto term_matches = [&](const std::string& term) {
+    auto term_matches = [&](const std::string& term, bool /*negated*/) {
       auto info_iter = term_infos.find(term);
       return info_iter != term_infos.end() && !info_iter->second.normalized_term.empty() &&
              text.find(info_iter->second.normalized_term) != std::string::npos;
@@ -2071,8 +2077,9 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
     });
   };
   auto matches_ast = [&](const query::QueryNode& node, const std::string& text, bool allow_fuzzy) {
-    return BooleanAstMatchesExpandedText(
-        node, [&](const std::string& term) { return term_present_in(text, term, allow_fuzzy); });
+    return BooleanAstMatchesExpandedText(node, [&](const std::string& term, bool negated) {
+      return term_present_in(text, term, allow_fuzzy && !negated);
+    });
   };
   auto matches_query_shape = [&](const std::string& text, bool allow_fuzzy) {
     return matches_ast(ast, text, allow_fuzzy) &&
@@ -2104,7 +2111,7 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
         }
       }
       return RetainCandidatesMatchingText(excluded, current_doc_store, [&](const std::string& text) {
-        return matches_ast(negated, text, fuzzy_max_distance.has_value());
+        return matches_ast(negated, text, /*allow_fuzzy=*/false);
       });
     };
   }
@@ -2116,27 +2123,18 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
   const auto all_docs = AstNeedsCorpus(ast) ? current_doc_store->GetAllDocIds() : std::vector<storage::DocId>{};
   CorpusProvider corpus = [&all_docs]() -> const std::vector<storage::DocId>& { return all_docs; };
 
-  if (fuzzy_max_distance.has_value()) {
-    result.results =
-        MaterializeAstDocumentSet(EvaluateBooleanAstExpanded(ast, fuzzy_term_search, corpus, verify_exclusion), corpus);
-  } else if (expansion_synonyms != nullptr) {
-    result.results = MaterializeAstDocumentSet(
-        EvaluateBooleanAstExpanded(ast, synonym_term_search, corpus, verify_exclusion), corpus);
-  } else {
-    result.results = MaterializeAstDocumentSet(
-        EvaluateBooleanAstExpanded(ast, regular_term_search, corpus, verify_exclusion), corpus);
-  }
+  const AstTermSearch term_search = [&](const std::string& term, bool negated) {
+    if (fuzzy_max_distance.has_value() && !negated) {
+      return fuzzy_term_search(term);
+    }
+    return expansion_synonyms != nullptr ? synonym_term_search(term) : regular_term_search(term);
+  };
+  result.results =
+      MaterializeAstDocumentSet(EvaluateBooleanAstExpanded(ast, term_search, corpus, verify_exclusion), corpus);
   result.total_candidates = result.results.size();
 
   for (const auto& and_term : query.and_terms) {
-    std::vector<storage::DocId> and_results;
-    if (fuzzy_max_distance.has_value()) {
-      and_results = fuzzy_term_search(and_term);
-    } else if (expansion_synonyms != nullptr) {
-      and_results = synonym_term_search(and_term);
-    } else {
-      and_results = regular_term_search(and_term);
-    }
+    const auto and_results = term_search(and_term, /*negated=*/false);
     if (and_results.empty()) {
       result.results.clear();
       result.empty_term_detected = true;
