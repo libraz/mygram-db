@@ -5,7 +5,14 @@
 
 #pragma once
 
+#include <memory>
+#include <string>
+
 #include "server/handlers/command_handler.h"
+#include "server/operation_coordinator.h"
+#include "storage/dump_format.h"
+#include "utils/error.h"
+#include "utils/expected.h"
 
 namespace mygramdb::server {
 
@@ -48,10 +55,31 @@ class DumpHandler : public CommandHandler {
 
   /**
    * @brief Background worker for async DUMP SAVE
+   *
+   * Owns dump_save_in_progress and the coordinator slot, and frees both before
+   * publishing the outcome. Never throws a std::exception.
+   *
    * @param filepath Path to save dump file
+   * @param operation_token Coordinator slot, or null when no coordinator is wired
    * @return true if the dump was saved successfully, false otherwise
    */
-  bool DumpSaveWorker(const std::string& filepath);
+  bool DumpSaveWorker(const std::string& filepath, const std::shared_ptr<OperationCoordinator::Token>& operation_token);
+
+  /**
+   * @brief Pause replication, write the dump and resume replication
+   * @param filepath Path to save dump file
+   * @param[out] gtid Position the dump is anchored at
+   */
+  mygram::utils::Expected<void, mygram::utils::Error> WriteSaveDump(const std::string& filepath, std::string& gtid);
+
+  /**
+   * @brief Replace the live tables with the dump's and resume replication
+   * @param filepath Path of the dump to load
+   * @param[out] gtid Position recorded in the dump
+   * @param[out] integrity_error Detail of an integrity failure
+   */
+  mygram::utils::Expected<void, mygram::utils::Error> InstallDump(
+      const std::string& filepath, std::string& gtid, storage::dump_format::IntegrityError& integrity_error);
 };
 
 }  // namespace mygramdb::server

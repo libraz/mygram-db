@@ -16,8 +16,10 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <future>
 #include <shared_mutex>
 #include <sstream>
+#include <stdexcept>
 #include <thread>
 
 #include "cache/cache_manager.h"
@@ -176,6 +178,44 @@ TEST_F(DumpHandlerTest, DumpSaveWithDefaultFilepath) {
     EXPECT_TRUE(std::filesystem::exists(filepath));
     std::filesystem::remove(filepath);
   }
+}
+
+/**
+ * @brief The path DUMP SAVE prints is one DUMP LOAD accepts, with a relative dump.dir too
+ */
+TEST_F(DumpHandlerTest, DefaultSavePathLoadsBackWithRelativeDumpDir) {
+  handler_ctx_->dump_dir = std::filesystem::relative(test_dump_dir_).string();
+  ASSERT_TRUE(std::filesystem::path(handler_ctx_->dump_dir).is_relative());
+
+  query::Query save;
+  save.type = query::QueryType::DUMP_SAVE;
+  const std::string saved = handler_->Handle(save, conn_ctx_);
+  const std::string prefix = "OK SAVED ";
+  ASSERT_EQ(saved.rfind(prefix, 0), 0U) << saved;
+
+  query::Query load;
+  load.type = query::QueryType::DUMP_LOAD;
+  load.filepath = saved.substr(prefix.size());
+  const std::string loaded = handler_->Handle(load, conn_ctx_);
+  EXPECT_EQ(loaded, "OK LOADED " + load.filepath);
+}
+
+TEST_F(DumpHandlerTest, DefaultSavePathRefusesASymlinkLeavingTheDumpDir) {
+  const auto outside = std::filesystem::temp_directory_path() / ("dump_outside_" + std::to_string(getpid()) + ".dmp");
+  { std::ofstream(outside) << "untouched"; }
+  const auto link = test_dump_dir_ / config_->dump.default_filename;
+  std::filesystem::create_symlink(outside, link);
+
+  query::Query save;
+  save.type = query::QueryType::DUMP_SAVE;
+  const std::string response = handler_->Handle(save, conn_ctx_);
+
+  EXPECT_EQ(response.rfind("ERROR 2 ", 0), 0U) << response;
+  EXPECT_TRUE(std::filesystem::is_symlink(link));
+  std::string content;
+  std::ifstream(outside) >> content;
+  EXPECT_EQ(content, "untouched");
+  std::filesystem::remove(outside);
 }
 
 TEST_F(DumpHandlerTest, DumpSaveWithRelativePath) {
@@ -1291,11 +1331,17 @@ class MockBinlogReader : public mysql::IBinlogReader {
 
   size_t GetQueueSize() const override { return queue_size_; }
 
-  std::string GetSourceServerUUID() const override { return source_server_uuid_; }
+  std::string GetSourceServerUUID() const override {
+    if (throw_on_source_uuid_) {
+      throw std::runtime_error("mock source UUID failure");
+    }
+    return source_server_uuid_;
+  }
 
   // Test helpers
   void SetGtidForTest(const std::string& gtid) { current_gtid_ = gtid; }
   void SetSourceServerUUIDForTest(std::string uuid) { source_server_uuid_ = std::move(uuid); }
+  void SetThrowOnSourceUUIDForTest(bool value) { throw_on_source_uuid_ = value; }
   void SetRunningForTest(bool running) { running_ = running; }
   void SetStartFailureForTest(bool fail) { fail_start_ = fail; }
   void SetIsRunningResponsesForTest(std::vector<bool> responses) {
@@ -1325,6 +1371,7 @@ class MockBinlogReader : public mysql::IBinlogReader {
  private:
   std::string current_gtid_;
   std::string source_server_uuid_;
+  bool throw_on_source_uuid_ = false;
   std::string last_error_;
   bool running_ = false;
   bool fail_start_ = false;
@@ -2860,7 +2907,7 @@ TEST_F(DumpHandlerAsyncTest, ConcurrentDumpSaveRaceProducesExactlyOneSuccess) {
  *
  * After the worker finishes (Complete()/Fail() returned and thread joined),
  * a fresh DUMP SAVE from a different client must succeed on the next
- * compare_exchange. dump_save_in_progress must be reset only AFTER Complete(), via RAII.
+ * compare_exchange.
  */
 TEST_F(DumpHandlerAsyncTest, DumpSaveSlotImmediatelyReusableAfterWorkerExits) {
   // First DUMP SAVE
@@ -2875,8 +2922,7 @@ TEST_F(DumpHandlerAsyncTest, DumpSaveSlotImmediatelyReusableAfterWorkerExits) {
   dump_progress_->JoinWorker();
   EXPECT_FALSE(dump_save_in_progress_.load(std::memory_order_acquire)) << "After worker exit, flag must be released";
 
-  // Second DUMP SAVE on the same handler. The flag must already be clear;
-  // Complete() must not race with the flag store.
+  // Second DUMP SAVE on the same handler. The flag must already be clear.
   query::Query q2;
   q2.type = query::QueryType::DUMP_SAVE;
   q2.filepath = "second_" + test_filepath_;
@@ -2885,6 +2931,124 @@ TEST_F(DumpHandlerAsyncTest, DumpSaveSlotImmediatelyReusableAfterWorkerExits) {
       << "Second DUMP SAVE should succeed immediately after first worker exits. Response: " << resp2;
 
   dump_progress_->JoinWorker();
+}
+
+#ifdef USE_MYSQL
+/**
+ * @brief A finished save has already given up its slots when it says so.
+ *
+ * The restart hook parks the worker between the write and the published
+ * outcome. Holding DumpProgress::mutex then blocks Complete(), so the slots
+ * can only be observed free if they are released before it.
+ */
+TEST_F(DumpHandlerAsyncTest, SaveSlotsAreFreeBeforeTheOutcomeIsPublished) {
+  MockBinlogReader reader;
+  reader.SetGtidForTest("uuid:1-10");
+  reader.SetRunningForTest(true);
+  OperationCoordinator coordinator;
+  handler_ctx_->binlog_reader = &reader;
+  handler_ctx_->operation_coordinator = &coordinator;
+
+  std::promise<void> write_finished;
+  std::promise<void> progress_locked;
+  auto progress_locked_future = progress_locked.get_future();
+  reader.SetOnStart([&]() {
+    write_finished.set_value();
+    progress_locked_future.wait();
+  });
+
+  query::Query query;
+  query.type = query::QueryType::DUMP_SAVE;
+  query.filepath = test_filepath_;
+  const std::string response = handler_->Handle(query, conn_ctx_);
+  ASSERT_EQ(response.rfind("OK DUMP_STARTED", 0), 0U) << response;
+
+  write_finished.get_future().wait();
+  {
+    std::lock_guard<std::mutex> lock(dump_progress_->mutex);
+    progress_locked.set_value();
+    EXPECT_TRUE(coordinator.WaitForIdle(std::chrono::seconds(5)));
+    EXPECT_FALSE(dump_save_in_progress_.load(std::memory_order_acquire));
+    EXPECT_EQ(dump_progress_->status, DumpStatus::SAVING);
+  }
+
+  // A client may start the next operation as soon as DUMP STATUS says COMPLETED.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (dump_progress_->GetSnapshot().status != DumpStatus::COMPLETED && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  ASSERT_EQ(dump_progress_->GetSnapshot().status, DumpStatus::COMPLETED);
+  reader.SetOnStart({});
+  query.type = query::QueryType::DUMP_LOAD;
+  const std::string loaded = handler_->Handle(query, conn_ctx_);
+  EXPECT_EQ(loaded.rfind("OK LOADED ", 0), 0U) << loaded;
+}
+
+TEST_F(DumpHandlerAsyncTest, SaveWorkerReportsAnExceptionAsAFailedDump) {
+  MockBinlogReader reader;
+  reader.SetGtidForTest("uuid:1-10");
+  reader.SetRunningForTest(true);
+  reader.SetThrowOnSourceUUIDForTest(true);
+  handler_ctx_->binlog_reader = &reader;
+
+  query::Query query;
+  query.type = query::QueryType::DUMP_SAVE;
+  query.filepath = test_filepath_;
+  const std::string response = handler_->Handle(query, conn_ctx_);
+  ASSERT_EQ(response.rfind("OK DUMP_STARTED", 0), 0U) << response;
+  dump_progress_->JoinWorker();
+
+  const auto progress = dump_progress_->GetSnapshot();
+  EXPECT_EQ(progress.status, DumpStatus::FAILED);
+  EXPECT_NE(progress.error_message.find("mock source UUID failure"), std::string::npos) << progress.error_message;
+  EXPECT_EQ(stats_->GetDumpFailuresManual(), 1U);
+  EXPECT_FALSE(dump_save_in_progress_.load());
+  EXPECT_FALSE(replication_paused_for_dump_.load());
+  EXPECT_TRUE(reader.IsRunning());
+}
+
+TEST_F(DumpHandlerAsyncTest, LoadReportsAnExceptionAsAFailedDump) {
+  query::Query save_query;
+  save_query.type = query::QueryType::DUMP_SAVE;
+  save_query.filepath = test_filepath_;
+  handler_->Handle(save_query, conn_ctx_);
+  dump_progress_->JoinWorker();
+
+  MockBinlogReader reader;
+  reader.SetGtidForTest("uuid:1-10");
+  reader.SetRunningForTest(true);
+  reader.SetThrowOnSourceUUIDForTest(true);
+  handler_ctx_->binlog_reader = &reader;
+
+  query::Query load_query;
+  load_query.type = query::QueryType::DUMP_LOAD;
+  load_query.filepath = test_filepath_;
+  std::string response;
+  ASSERT_NO_THROW(response = handler_->Handle(load_query, conn_ctx_));
+
+  EXPECT_EQ(response.rfind("ERROR 5011 ", 0), 0U) << response;
+  EXPECT_EQ(dump_progress_->GetSnapshot().status, DumpStatus::FAILED);
+  EXPECT_FALSE(dump_load_in_progress_.load());
+  EXPECT_TRUE(reader.IsRunning());
+}
+#endif  // USE_MYSQL
+
+/**
+ * @brief save_in_progress never reads false while the status still says SAVING.
+ */
+TEST_F(DumpHandlerAsyncTest, StatusFlagsAgreeWithUnpublishedOutcome) {
+  query::Query query;
+  query.type = query::QueryType::DUMP_STATUS;
+
+  dump_progress_->Reset(DumpStatus::SAVING, "/dumps/a.dmp", 1);
+  const std::string saving = handler_->Handle(query, conn_ctx_);
+  EXPECT_NE(saving.find("save_in_progress: true"), std::string::npos) << saving;
+  EXPECT_NE(saving.find("load_in_progress: false"), std::string::npos) << saving;
+
+  dump_progress_->Reset(DumpStatus::LOADING, "/dumps/a.dmp", 1);
+  const std::string loading = handler_->Handle(query, conn_ctx_);
+  EXPECT_NE(loading.find("save_in_progress: false"), std::string::npos) << loading;
+  EXPECT_NE(loading.find("load_in_progress: true"), std::string::npos) << loading;
 }
 
 /**

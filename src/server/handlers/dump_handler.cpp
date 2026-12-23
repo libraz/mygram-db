@@ -18,6 +18,7 @@
 
 #include "cache/cache_manager.h"
 #include "server/dump_config_validator.h"
+#include "server/dump_path.h"
 #include "server/log_field_names.h"
 #include "server/operation_coordinator.h"
 #include "server/operation_names.h"
@@ -31,7 +32,6 @@
 #include "storage/dump_source_identity.h"
 #include "utils/fd_guard.h"
 #include "utils/flag_guard.h"
-#include "utils/safe_path.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
@@ -40,18 +40,6 @@
 #endif
 
 namespace mygramdb::server {
-
-namespace {
-
-/// Convenience: resolve a dump-handler filepath via the shared safe-path utility
-/// using the "dump directory" label so traversal errors mention the dump dir.
-mygram::utils::Expected<std::string, mygram::utils::Error> ResolveDumpFilepath(const std::string& input,
-                                                                               const std::string& dump_dir) {
-  return mygram::utils::ResolveSafePath(input, dump_dir, /*allowed_extensions=*/{},
-                                        /*base_dir_label=*/"dump directory");
-}
-
-}  // namespace
 
 std::string DumpHandler::Handle(const query::Query& query, ConnectionContext& conn_ctx) {
   (void)conn_ctx;  // Unused for dump commands
@@ -112,16 +100,12 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
   }
 
   // Determine filepath
-  std::string filepath;
-  if (!query.filepath.empty()) {
-    auto resolved = ResolveDumpFilepath(query.filepath, ctx_.dump_dir);
-    if (!resolved) {
-      return ResponseFormatter::FormatError(resolved.error());
-    }
-    filepath = std::move(*resolved);
-  } else {
-    filepath = ctx_.dump_dir + "/" + ctx_.full_config->dump.default_filename;
+  auto resolved = ResolveDumpFilepath(query.filepath.empty() ? ctx_.full_config->dump.default_filename : query.filepath,
+                                      ctx_.dump_dir);
+  if (!resolved) {
+    return ResponseFormatter::FormatError(resolved.error());
   }
+  const std::string filepath = std::move(*resolved);
 
   std::shared_ptr<OperationCoordinator::Token> operation_token;
   if (ctx_.operation_coordinator != nullptr) {
@@ -222,10 +206,7 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
     // from TcpServer::Stop()) on the unique_ptr itself. JoinWorker()
     // above has already drained any prior worker, satisfying the
     // StartWorker pre-condition.
-    ctx_.dump_progress->StartWorker([this, filepath, operation_token]() {
-      (void)operation_token;  // Holds the coordinator slot through worker completion.
-      DumpSaveWorker(filepath);
-    });
+    ctx_.dump_progress->StartWorker([this, filepath, operation_token]() { DumpSaveWorker(filepath, operation_token); });
 
     // Thread created successfully — ownership of the dump_save_in_progress
     // flag transfers to the worker (DumpSaveWorker has its own RAII guard
@@ -246,7 +227,7 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
   // DumpSaveWorker has its own RAII guard that resets the flag at the end,
   // so dismiss this guard (don't clear) and hand ownership to the worker.
   flag_guard.Dismiss();
-  bool success = DumpSaveWorker(filepath);
+  bool success = DumpSaveWorker(filepath, operation_token);
 
   // Check result and return appropriate response (sync mode)
   if (success) {
@@ -255,24 +236,55 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
   return ResponseFormatter::FormatError("Dump save failed", mygram::utils::ErrorCode::kStorageDumpWriteError);
 }
 
-bool DumpHandler::DumpSaveWorker(const std::string& filepath) {
-  // Release dump_save_in_progress at thread exit, AFTER Complete()/Fail()
-  // notifications and AFTER any binlog Start() restart. Releasing via
-  // ScopeGuard at the END of the worker scope makes the flag visible-as-false
-  // strictly after every other worker side-effect, so any post-Complete()
-  // observer sees the slot as free instead of a misleading busy error.
-  //
-  // The release still uses memory_order_release to pair with the
-  // acquire on the next compare_exchange_strong in HandleDumpSave.
-  auto flag_release =
-      mygram::utils::ScopeGuard([this]() { ctx_.dump_save_in_progress.store(false, std::memory_order_release); });
+bool DumpHandler::DumpSaveWorker(const std::string& filepath,
+                                 const std::shared_ptr<OperationCoordinator::Token>& operation_token) {
+  std::string gtid;
+  mygram::utils::Expected<void, mygram::utils::Error> result;
+  try {
+    // Both slots are free before the outcome is published below, so a client
+    // that sees COMPLETED or FAILED can start the next operation at once.
+    auto slot_release = mygram::utils::ScopeGuard([this, &operation_token]() {
+      ctx_.dump_save_in_progress.store(false, std::memory_order_release);
+      if (operation_token != nullptr) {
+        operation_token->Release();
+      }
+    });
+    result = WriteSaveDump(filepath, gtid);
+  } catch (const std::exception& e) {
+    // The worker thread has no caller to propagate to.
+    result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kStorageDumpWriteError, std::string("Dump save raised an exception: ") + e.what()));
+  }
 
+  if (result) {
+    mygram::utils::StructuredLog().Event("dump_save_completed").Field("filepath", filepath).Field("gtid", gtid).Info();
+    if (ctx_.dump_progress != nullptr) {
+      ctx_.dump_progress->Complete(filepath);
+    }
+    ctx_.stats.RecordDumpSuccess();
+    return true;
+  }
+
+  mygram::utils::StructuredLog()
+      .Event("dump_save_failed")
+      .Field("filepath", filepath)
+      .Field("gtid", gtid)
+      .FieldError(result.error())
+      .Error();
+  if (ctx_.dump_progress != nullptr) {
+    ctx_.dump_progress->Fail("Failed to save dump: " + result.error().message());
+  }
+  ctx_.stats.IncrementDumpFailureManual();
+  return false;
+}
+
+mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::WriteSaveDump(const std::string& filepath,
+                                                                               std::string& gtid) {
 #ifdef USE_MYSQL
   assert(ctx_.replication_pause_counter != nullptr);
   replication_pause::Guard replication_pause(ctx_.binlog_reader, *ctx_.replication_pause_counter,
                                              ctx_.replication_paused_for_dump, ctx_.shutdown_flag, "dump_save");
   const auto pause_result = replication_pause.Pause();
-  std::string gtid;
   gtid = pause_result.drained_gtid;
   if (pause_result.engaged) {
     mygram::utils::StructuredLog()
@@ -285,7 +297,7 @@ bool DumpHandler::DumpSaveWorker(const std::string& filepath) {
         .Info();
   }
 #else
-  std::string gtid;
+  gtid.clear();
 #endif
 
   // Convert table contexts to format expected by dump API
@@ -337,32 +349,7 @@ bool DumpHandler::DumpSaveWorker(const std::string& filepath) {
   }
 #endif
 
-  // Update progress. The dump_save_in_progress flag is released by the
-  // ScopeGuard installed at the top of this function. Releasing
-  // AFTER Complete()/Fail() ensures any client that observed completion
-  // sees the slot as free on the next compare_exchange_strong.
-  bool success = result.has_value();
-  if (success) {
-    mygram::utils::StructuredLog().Event("dump_save_completed").Field("filepath", filepath).Field("gtid", gtid).Info();
-    if (ctx_.dump_progress != nullptr) {
-      ctx_.dump_progress->Complete(filepath);
-    }
-    ctx_.stats.RecordDumpSuccess();
-  } else {
-    std::string error_msg = result.error().message();
-    mygram::utils::StructuredLog()
-        .Event("dump_save_failed")
-        .Field("filepath", filepath)
-        .Field("gtid", gtid)
-        .FieldError(result.error())
-        .Error();
-    if (ctx_.dump_progress != nullptr) {
-      ctx_.dump_progress->Fail("Failed to save dump: " + error_msg);
-    }
-    ctx_.stats.IncrementDumpFailureManual();
-  }
-
-  return success;
+  return result;
 }
 
 std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
@@ -423,9 +410,7 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
   // OperationGuard::TryAcquire collapses the test-and-set into a single
   // atomic step, mirroring HandleDumpSave / TakeSnapshot.
   //
-  // The guard below releases the flag in the failure path (its destructor)
-  // and is dismissed via Release() on the success path AFTER post-load steps
-  // complete.
+  // The flag stays set through every post-load step in InstallDump.
   auto loading_guard = mygram::utils::OperationGuard::TryAcquire(ctx_.dump_load_in_progress);
   if (!loading_guard.engaged()) {
     return ResponseFormatter::FormatError(
@@ -453,9 +438,57 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
   // transition DUMP STATUS would keep reporting the previous DUMP SAVE as
   // COMPLETED for the entire wait (including its stale result filepath).
   if (ctx_.dump_progress != nullptr) {
+    // A save worker publishes its outcome after giving up the slot; let it
+    // finish so it cannot overwrite this operation's status.
+    ctx_.dump_progress->JoinWorker();
     ctx_.dump_progress->Reset(DumpStatus::LOADING, filepath, ctx_.table_catalog->GetTables().size());
   }
 
+  std::string gtid;
+  storage::dump_format::IntegrityError integrity_error;
+  mygram::utils::Expected<void, mygram::utils::Error> result;
+  try {
+    result = InstallDump(filepath, gtid, integrity_error);
+  } catch (const std::exception& e) {
+    result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kStorageDumpReadError, std::string("Dump load raised an exception: ") + e.what()));
+  }
+
+  // Free both slots before publishing the outcome, as DumpSaveWorker does.
+  loading_guard.Release();
+  operation_token.Release();
+
+  if (result) {
+    mygram::utils::StructuredLog()
+        .Event("dump_load_completed")
+        .Field(log_fields::kFieldFilepath, filepath)
+        .Field(log_fields::kFieldGtid, gtid)
+        .Info();
+    if (ctx_.dump_progress != nullptr) {
+      ctx_.dump_progress->Complete(filepath);
+    }
+    return ResponseFormatter::FormatLoadResponse(ResponseFormatter::SanitizeDelimitedField(filepath));
+  }
+
+  std::string error_msg = "Failed to load dump from " + filepath + ": " + result.error().message();
+  if (!integrity_error.message.empty()) {
+    error_msg += " (" + integrity_error.message + ")";
+  }
+  // Dedicated event name (formerly server_error + operation=dump_load) so log
+  // pipelines can filter dump_load failures without parsing a sub-field.
+  mygram::utils::StructuredLog()
+      .Event("dump_load_failed")
+      .Field("filepath", filepath)
+      .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
+      .Error();
+  if (ctx_.dump_progress != nullptr) {
+    ctx_.dump_progress->Fail(error_msg);
+  }
+  return ResponseFormatter::FormatError(mygram::utils::MakeError(result.error().code(), error_msg));
+}
+
+mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
+    const std::string& filepath, std::string& gtid, storage::dump_format::IntegrityError& integrity_error) {
   std::string previous_gtid;
 
 #ifdef USE_MYSQL
@@ -481,11 +514,6 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
 
   mygram::utils::StructuredLog().Event("dump_load_starting").Field(log_fields::kFieldFilepath, filepath).Info();
 
-  // The loading_guard (AtomicFlagResetGuard) was installed above immediately
-  // after compare_exchange_strong succeeded. It is Release()d only on the
-  // success path, after all post-load steps complete; on failure it falls
-  // through to the destructor and clears dump_load_in_progress.
-
   // Convert table contexts to format expected by dump API
   auto converted_contexts = ctx_.table_catalog->GetDumpableContexts();
 
@@ -500,8 +528,6 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
     generation_locks.emplace_back(*table_ctx->generation_mutex);
   }
 
-  // Variables to receive loaded data
-  std::string gtid;
   storage::DumpSourceIdentity loaded_source_identity;
   std::string expected_source_server_uuid;
 #ifdef USE_MYSQL
@@ -510,7 +536,6 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
   }
 #endif
   config::Config loaded_config;
-  storage::dump_format::IntegrityError integrity_error;
 
   // Call dump API (auto-detects V1 or V2 format)
   auto result = storage::dump_v2::ReadDump(
@@ -583,10 +608,6 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
                                             static_cast<uint64_t>(ctx_.full_config->dump.restore_max_section_mb) *
                                                 1024ULL * 1024ULL},
       &loaded_source_identity);
-
-  // The loading guard remains active through replication restart and cache
-  // rebuild. It is released only after the success path completes, ensuring
-  // dump_load_in_progress stays true if the load failed.
 
 #ifdef USE_MYSQL
   if (result) {
@@ -666,36 +687,7 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
   }
 #endif
 
-  if (result) {
-    mygram::utils::StructuredLog()
-        .Event("dump_load_completed")
-        .Field(log_fields::kFieldFilepath, filepath)
-        .Field(log_fields::kFieldGtid, gtid)
-        .Info();
-    if (ctx_.dump_progress != nullptr) {
-      ctx_.dump_progress->Complete(filepath);
-    }
-    loading_guard.Release();
-    return ResponseFormatter::FormatLoadResponse(ResponseFormatter::SanitizeDelimitedField(filepath));
-  }
-
-  // Failure path: loading_guard and restore_replication will run via their
-  // destructors, restoring replication and clearing dump_load_in_progress.
-  std::string error_msg = "Failed to load dump from " + filepath + ": " + result.error().message();
-  if (!integrity_error.message.empty()) {
-    error_msg += " (" + integrity_error.message + ")";
-  }
-  // Dedicated event name (formerly server_error + operation=dump_load) so log
-  // pipelines can filter dump_load failures without parsing a sub-field.
-  mygram::utils::StructuredLog()
-      .Event("dump_load_failed")
-      .Field("filepath", filepath)
-      .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
-      .Error();
-  if (ctx_.dump_progress != nullptr) {
-    ctx_.dump_progress->Fail(error_msg);
-  }
-  return ResponseFormatter::FormatError(mygram::utils::MakeError(result.error().code(), error_msg));
+  return result;
 }
 
 std::string DumpHandler::HandleDumpVerify(const query::Query& query) {
@@ -783,12 +775,22 @@ std::string DumpHandler::HandleDumpStatus() {
   std::ostringstream result;
   result << protocol::kOkDumpStatusPrefix << "\r\n";
 
+  // The snapshot is taken before the flags: a worker clears its flag first and
+  // publishes its outcome second, so this order never pairs a finished status
+  // with that operation's own flag.
+  std::optional<DumpProgress::Snapshot> progress;
+  if (ctx_.dump_progress != nullptr) {
+    progress = ctx_.dump_progress->GetSnapshot();
+  }
+
   // Check dump save status
-  bool save_in_progress = ctx_.dump_save_in_progress.load();
+  bool save_in_progress =
+      ctx_.dump_save_in_progress.load() || (progress.has_value() && progress->status == DumpStatus::SAVING);
   result << "save_in_progress: " << (save_in_progress ? "true" : "false") << "\r\n";
 
   // Check dump load status
-  bool load_in_progress = ctx_.dump_load_in_progress.load();
+  bool load_in_progress =
+      ctx_.dump_load_in_progress.load() || (progress.has_value() && progress->status == DumpStatus::LOADING);
   result << "load_in_progress: " << (load_in_progress ? "true" : "false") << "\r\n";
 
   // Check if replication is paused for dump
@@ -797,8 +799,8 @@ std::string DumpHandler::HandleDumpStatus() {
 
   // Overall status from DumpProgress (if available)
   std::string status;
-  if (ctx_.dump_progress != nullptr) {
-    auto progress_snapshot = ctx_.dump_progress->GetSnapshot();
+  if (progress.has_value()) {
+    const auto& progress_snapshot = *progress;
     switch (progress_snapshot.status) {
       case DumpStatus::IDLE:
         status = "IDLE";
