@@ -141,6 +141,11 @@ class SearchHandler : public CommandHandler {
   static void PopulateCacheHitDebugInfo(PipelineOutput& output);
 
   /**
+   * @brief Map the pipeline's cache miss reason onto the debug block's cache section.
+   */
+  static void PopulateCacheMissDebugInfo(PipelineOutput& output);
+
+  /**
    * @brief Populate debug_info for empty-term early exit (per path).
    */
   static void PopulateEmptyTermDebugInfo(PipelineOutput& output);

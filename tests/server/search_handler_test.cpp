@@ -807,5 +807,18 @@ TEST(SearchHandlerTest, PostFilterByText_MixedTextAndNullopt) {
   EXPECT_EQ(result[1], *doc_id3);
 }
 
+TEST_F(SearchHandlerCacheDebugTest, TermWithoutPostingsReportsACacheMiss) {
+  ConnectionContext connection;
+  connection.debug_mode = true;
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = "test";
+  query.search_text = "zzqq";
+  query.limit = 10;
+
+  const auto response = handler_->Handle(query, connection);
+  EXPECT_NE(response.find("cache: miss\r\ncache_reason: not_found\r\n"), std::string::npos) << response;
+}
+
 }  // namespace server
 }  // namespace mygramdb

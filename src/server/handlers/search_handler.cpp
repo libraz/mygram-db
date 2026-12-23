@@ -125,12 +125,33 @@ void SearchHandler::PopulateCacheHitDebugInfo(PipelineOutput& output) {
   output.debug_info.cache_info.cache_saved_ms = pipeline.cache_saved_ms;
 }
 
+void SearchHandler::PopulateCacheMissDebugInfo(PipelineOutput& output) {
+  const auto& pipeline = output.pipeline;
+  auto& cache_info = output.debug_info.cache_info;
+  switch (pipeline.cache_miss_reason) {
+    case search_pipeline::CacheMissReason::kStale:
+    case search_pipeline::CacheMissReason::kInvalidated:
+      cache_info.status = query::CacheDebugInfo::Status::MISS_INVALIDATED;
+      break;
+    case search_pipeline::CacheMissReason::kHit:  // Hits go through PopulateCacheHitDebugInfo.
+    case search_pipeline::CacheMissReason::kNotFound:
+    case search_pipeline::CacheMissReason::kCostBelowThreshold:
+      cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
+      break;
+    case search_pipeline::CacheMissReason::kDisabled:
+      cache_info.status = query::CacheDebugInfo::Status::MISS_DISABLED;
+      return;
+  }
+  cache_info.query_cost_ms = pipeline.query_time_ms;
+}
+
 void SearchHandler::PopulateEmptyTermDebugInfo(PipelineOutput& output) {
   const auto& pipeline = output.pipeline;
   output.debug_info.optimization_used = OptimizationLabel(pipeline.path_taken, /*empty_term_detected=*/true);
   output.debug_info.final_results = 0;
   output.debug_info.query_time_ms = pipeline.query_time_ms;
   output.debug_info.index_time_ms = pipeline.query_time_ms;
+  PopulateCacheMissDebugInfo(output);
 }
 
 void SearchHandler::PopulatePostPipelineDebugInfo(const query::Query& query, PipelineOutput& output) const {
@@ -152,30 +173,7 @@ void SearchHandler::PopulatePostPipelineDebugInfo(const query::Query& query, Pip
   output.debug_info.query_time_ms = pipeline.query_time_ms;
   output.debug_info.index_time_ms = pipeline.query_time_ms;
 
-  // Map the pipeline's authoritative miss reason to the debug protocol's
-  // CacheDebugInfo::Status. Stale and Invalidated both report invalidated,
-  // Disabled reports disabled, and everything else reports not_found.
-  switch (pipeline.cache_miss_reason) {
-    case search_pipeline::CacheMissReason::kHit:
-      // Should not reach here: the cache-hit branch is handled by
-      // PopulateCacheHitDebugInfo. Treat as not-found to keep the field set.
-      output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
-      output.debug_info.cache_info.query_cost_ms = pipeline.query_time_ms;
-      break;
-    case search_pipeline::CacheMissReason::kStale:
-    case search_pipeline::CacheMissReason::kInvalidated:
-      output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_INVALIDATED;
-      output.debug_info.cache_info.query_cost_ms = pipeline.query_time_ms;
-      break;
-    case search_pipeline::CacheMissReason::kNotFound:
-    case search_pipeline::CacheMissReason::kCostBelowThreshold:
-      output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
-      output.debug_info.cache_info.query_cost_ms = pipeline.query_time_ms;
-      break;
-    case search_pipeline::CacheMissReason::kDisabled:
-      output.debug_info.cache_info.status = query::CacheDebugInfo::Status::MISS_DISABLED;
-      break;
-  }
+  PopulateCacheMissDebugInfo(output);
 }
 
 std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, ConnectionContext& conn_ctx,
