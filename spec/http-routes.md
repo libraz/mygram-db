@@ -44,6 +44,7 @@ The *Auth* column is the descriptor's `requires_admin_token` flag, declared in t
 - The GET document route is last in the table (`src/server/http_server.cpp`), so it cannot shadow the fixed endpoints. It does match `GET /tables/{identity}/search`, which is treated as a document lookup for the primary key `search`, and — being greedy — `GET /tables/{identity}/search/anything`, as a lookup for `search/anything`.
 - Unmatched method/path combinations receive cpp-httplib's default `404` with an empty body. No `set_error_handler` is registered, so these 404s are **not** JSON.
 - `Range` is not supported. A well-formed range, satisfiable or not, is ignored and the whole response is sent. On `GET` and `HEAD`, a malformed `bytes` range gets cpp-httplib's `416` with an empty body. cpp-httplib sends it while parsing the headers, so it precedes the network ACL, the rate limiter and request counting, on every path.
+- No request content coding is supported. A request that announces a body and carries a `Content-Encoding` other than `identity` (ASCII-case-insensitive) gets `415` with `kNetworkInvalidRequest` (6007), whatever the coding and the path. The pre-routing handler sends it after the network ACL and the rate limiter and before the body is read (`HasEncodedBody`, `src/server/http_server.cpp`), so it precedes routing, the bearer token and `Content-Type`. It is counted in `total_requests` as a rate-limited request is. A request without a body is not refused.
 
 ---
 
@@ -164,6 +165,7 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | 400 | Any other pipeline / sorter error | error's own code | `src/server/search_pipeline.cpp` |
 | 404 | Table not resolvable, including a bare name under multi-database configuration | `kTableNotFound` (4007) | `src/server/http_server.cpp` |
 | 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) | `src/server/http_server.cpp` |
+| 415 | `Content-Encoding` other than `identity` | `kNetworkInvalidRequest` (6007) | `HasEncodedBody`, `src/server/http_server.cpp` |
 | 500 | Resolved table has a null index or document store | `kInternalError` (5) | `HttpServer::ResolveHttpTableContext`, `src/server/http_server.cpp` |
 | 500 | Unhandled exception in the handler | `kInternalError` (5) | `HttpServer::HandleSearch`'s `catch`, `src/server/http_server.cpp` |
 | 503 | Server loading a dump | `kServerLoading` (6028) | `HttpServer::PrepareHttpJsonRequest`, `src/server/http_server.cpp` |
@@ -560,7 +562,7 @@ Every error row in this table is implemented in `src/server/http_server.cpp`.
 
 Runs the shared maintenance handler for one table or for every configured table. Requires a bearer token when `api.admin_token` is configured (`src/server/http_server.cpp`), as do `GET /config` and `GET /replication/status`.
 
-Order of checks: network ACL → rate limit → bearer token → `Content-Type` → JSON parse → object shape → field allowlist → table resolution → callback availability. The ACL and the rate limiter run in the pre-routing handler (`src/server/http_server.cpp`), the token in `HttpServer::SetupRoutes`' shared route wrapper, and everything from `Content-Type` onward inside `HttpServer::HandleOptimize`. The bearer token is therefore validated **before** `Content-Type`: a request with no credentials and a wrong `Content-Type` gets `401`, not `415`.
+Order of checks: network ACL → rate limit → `Content-Encoding` → bearer token → `Content-Type` → JSON parse → object shape → field allowlist → table resolution → callback availability. The ACL, the rate limiter and the `Content-Encoding` check run in the pre-routing handler (`src/server/http_server.cpp`), the token in `HttpServer::SetupRoutes`' shared route wrapper, and everything from `Content-Type` onward inside `HttpServer::HandleOptimize`. The bearer token is therefore validated **before** `Content-Type`: a request with no credentials and a wrong `Content-Type` gets `401`, not `415`. An unsupported `Content-Encoding` is refused earlier still, so it gets `415` with or without credentials.
 
 ### Request body
 
@@ -591,6 +593,7 @@ The body must be a JSON object (`src/server/http_server.cpp`) and **any field ot
 | 401 | Missing or wrong bearer token (adds `WWW-Authenticate: Bearer`) | `kPermissionDenied` (7) |
 | 404 | Table not resolvable | `kTableNotFound` (4007) |
 | 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) |
+| 415 | `Content-Encoding` other than `identity` | `kNetworkInvalidRequest` (6007) |
 | 500 | Resolved table has a null index or document store (`ResolveHttpTableContext`) | `kInternalError` (5) |
 | 503 | No optimize callback wired | `kServerInitMissingDependency` (6026) |
 | 503 | Callback returned a coded `ERROR` frame | the frame's own code |
@@ -714,6 +717,7 @@ A small set of handlers supplies a status explicitly because the transport or op
 | ACL denial | 403 | `kPermissionDenied` (7) |
 | Missing/bad bearer token on a protected route | 401 | `kPermissionDenied` (7) |
 | Wrong `Content-Type` | 415 | `kNetworkInvalidRequest` (6007) |
+| `Content-Encoding` other than `identity` | 415 | `kNetworkInvalidRequest` (6007) |
 | Rate limit | 429 | `kServerBusy` (6030) |
 | Replication endpoint in a build without MySQL support | 503 | `kNotImplemented` (4) |
 | Optimize callback failure | 503 | callback frame code or `kInternalError` (5) |

@@ -175,6 +175,18 @@ TEST_F(HttpAdminAuthTest, AdministrativeRoutesRejectRequestsWithoutABearerToken)
   }
 }
 
+TEST_F(HttpAdminAuthTest, EncodedBodyIsRefusedBeforeTheBearerToken) {
+  httplib::Client client("http://127.0.0.1:" + std::to_string(port_));
+  const auto encoded =
+      client.Post("/optimize", httplib::Headers{{"Content-Encoding", "gzip"}}, "{}", "application/json");
+  ASSERT_TRUE(encoded);
+  EXPECT_EQ(encoded->status, 415);
+
+  const auto plain = client.Post("/optimize", "{}", "application/json");
+  ASSERT_TRUE(plain);
+  EXPECT_EQ(plain->status, 401);
+}
+
 TEST_F(HttpAdminAuthTest, AdministrativeRoutesRejectNearMissTokens) {
   const std::string valid(kAdminToken);
   const std::array<std::string, 3> rejected = {

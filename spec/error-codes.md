@@ -189,7 +189,7 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 | 6004 | `kNetworkConnectionClosed` | Connection closed | `unreferenced` | — |
 | 6005 | `kNetworkSendFailed` | Send failed | `unreferenced` | — |
 | 6006 | `kNetworkReceiveFailed` | Receive failed | `unreferenced` | — |
-| 6007 | `kNetworkInvalidRequest` | Invalid request | `TCP+` (oversized request frame), `HTTP` (415 on a non-JSON `Content-Type`) | `src/server/reactor_connection.cpp`, `src/server/http_server.cpp` |
+| 6007 | `kNetworkInvalidRequest` | Invalid request | `TCP+` (oversized request frame), `HTTP` (415 on a non-JSON `Content-Type` or a `Content-Encoding` other than `identity`) | `src/server/reactor_connection.cpp`, `src/server/http_server.cpp` |
 | 6008 | `kNetworkProtocolError` | Protocol error | `unreferenced` | — |
 | 6010 | `kNetworkServerNotStarted` | Server not started | `internal` | `src/server/connection_acceptor.cpp`, `src/server/io_reactor.cpp` |
 | 6011 | `kNetworkAlreadyRunning` | Server already running | `internal` — startup and periodic-worker guards | `src/server/connection_acceptor.cpp`, `src/server/tcp_server.cpp`, `src/server/http_server.cpp` (5 sites total) |
@@ -263,7 +263,7 @@ Some routes choose an explicit status while still passing an `Error`, so the JSO
 |-----------------|-----------------|
 | Missing or invalid bearer credentials on a protected route when an admin token is configured | 401 Unauthorized, 7 `kPermissionDenied` |
 | Request blocked by the CIDR allow-list | 403 Forbidden, 7 `kPermissionDenied` |
-| Non-JSON `Content-Type` on JSON endpoints | 415 Unsupported Media Type, 6007 `kNetworkInvalidRequest` |
+| Non-JSON `Content-Type` on JSON endpoints, or a request body with a `Content-Encoding` other than `identity` | 415 Unsupported Media Type, 6007 `kNetworkInvalidRequest` |
 | HTTP rate limit exceeded | 429 Too Many Requests, 6030 `kServerBusy` |
 | `GET /replication/status` in a build without MySQL support | 503 Service Unavailable, 4 `kNotImplemented` |
 | `POST /optimize` has no callback | 503 Service Unavailable, 6026 `kServerInitMissingDependency` |

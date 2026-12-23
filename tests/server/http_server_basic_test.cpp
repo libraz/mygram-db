@@ -511,6 +511,62 @@ TEST_F(HttpServerTest, DeniedPeerIsRefusedBeforeItsBodyIsRead) {
   restricted_server->Stop();
 }
 
+TEST_F(HttpServerTest, EncodedRequestBodyIsRefusedWithTheJsonError) {
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("http://127.0.0.1:" + std::to_string(port_));
+  for (const char* path : {"/tables/test/count", "/optimize"}) {
+    for (const char* coding : {"gzip", "GZIP", "x-gzip", "deflate", "br", "zstd", "gzip, br", "bogus"}) {
+      SCOPED_TRACE(std::string(path) + " " + coding);
+      const uint64_t requests_before = http_server_->GetTotalRequests();
+      const auto response = client.Post(path, httplib::Headers{{"Content-Encoding", coding}}, "{}", "application/json");
+      ASSERT_TRUE(response);
+      EXPECT_EQ(response->status, 415);
+      const auto body = json::parse(response->body, nullptr, /*allow_exceptions=*/false);
+      ASSERT_TRUE(body.is_object()) << response->body;
+      EXPECT_EQ(body.value("error_code", 0), static_cast<int>(mygram::utils::ErrorCode::kNetworkInvalidRequest));
+      EXPECT_EQ(http_server_->GetTotalRequests(), requests_before + 1);
+    }
+  }
+}
+
+TEST_F(HttpServerTest, IdentityOrBodilessContentEncodingIsNotRefused) {
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("http://127.0.0.1:" + std::to_string(port_));
+  for (const char* coding : {"identity", "Identity", "IDENTITY"}) {
+    const auto response =
+        client.Post("/tables/test/count", httplib::Headers{{"Content-Encoding", coding}}, "{}", "application/json");
+    ASSERT_TRUE(response) << coding;
+    EXPECT_EQ(response->status, 200) << coding << " " << response->body;
+  }
+
+  const httplib::Headers gzip{{"Content-Encoding", "gzip"}};
+  for (const char* path : {"/config", "/tables/test/article_1"}) {
+    const auto get = client.Get(path, gzip);
+    ASSERT_TRUE(get) << path;
+    EXPECT_EQ(get->status, 200) << path;
+    const auto head = client.Head(path, gzip);
+    ASSERT_TRUE(head) << path;
+    EXPECT_EQ(head->status, 200) << path;
+  }
+}
+
+TEST_F(HttpServerTest, DeniedPeerWithAnEncodedBodyGetsTheAclRefusal) {
+  HttpServerConfig restricted_config;
+  restricted_config.bind = "127.0.0.1";
+  restricted_config.port = port_;
+  restricted_config.allow_cidrs = {"10.0.0.0/8"};
+  http_server_ = std::make_unique<HttpServer>(restricted_config, table_contexts_, config_.get(), nullptr);
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("http://127.0.0.1:" + std::to_string(port_));
+  const auto response =
+      client.Post("/tables/test/count", httplib::Headers{{"Content-Encoding", "gzip"}}, "{}", "application/json");
+  ASSERT_TRUE(response);
+  EXPECT_EQ(response->status, 403);
+}
+
 TEST_F(HttpServerTest, EmptyAndInvalidAclFailClosedForAllEndpoints) {
   for (const auto& cidrs : std::vector<std::vector<std::string>>{{}, {"not-a-cidr", "999.1.2.3/24"}}) {
     uint16_t port = testing::FindAvailableLoopbackPort();

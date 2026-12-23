@@ -407,6 +407,18 @@ bool HasJsonContentType(const httplib::Request& req) {
   return mygram::utils::EqualsAsciiCaseInsensitive(media_type, "application/json");
 }
 
+/// @brief Whether the request announces a body whose coding is not identity.
+/// No content coding is supported, so such a body could never be read as JSON.
+bool HasEncodedBody(const httplib::Request& req) {
+  if (!req.has_header("Transfer-Encoding") && req.get_header_value_u64("Content-Length") == 0) {
+    return false;
+  }
+  const auto codings = req.headers.equal_range("Content-Encoding");
+  return std::any_of(codings.first, codings.second, [](const auto& header) {
+    return !mygram::utils::EqualsAsciiCaseInsensitive(header.second, "identity");
+  });
+}
+
 /// @brief Canonicalize each trusted-proxy entry and add its IPv4-mapped-IPv6
 /// form when it is an IPv4 address.
 ///
@@ -919,6 +931,17 @@ void HttpServer::SetupAccessControl() {
             .Warn();
       }
       SendError(res, kHttpTooManyRequests, MakeError(ErrorCode::kServerBusy, "Rate limit exceeded"));
+      return httplib::Server::HandlerResponse::Handled;
+    }
+
+    // Refused here, before the body is read, because cpp-httplib would answer
+    // some codings itself with an empty body and hand the others over undecoded.
+    if (HasEncodedBody(req)) {
+      if (counts_requests) {
+        RecordRequest();
+      }
+      SendError(res, kHttpUnsupportedMediaType,
+                MakeError(ErrorCode::kNetworkInvalidRequest, "Content-Encoding is not supported"));
       return httplib::Server::HandlerResponse::Handled;
     }
 
