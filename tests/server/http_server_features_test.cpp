@@ -14,7 +14,10 @@
 #include <chrono>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <stdexcept>
 #include <thread>
+#include <utility>
+#include <vector>
 
 #include "config/config.h"
 #include "index/index.h"
@@ -689,6 +692,44 @@ TEST_F(HttpServerTest, SyncingTableRejectsHttpReadsAndReadiness) {
   EXPECT_EQ(ready->status, 503);
   const auto ready_body = json::parse(ready->body);
   EXPECT_EQ(ready_body["reason"], "SYNC is in progress");
+}
+
+// An exception inside any route answers the JSON error object, on the health
+// probes and /optimize as on the query routes.
+TEST_F(HttpServerTest, AnExceptionInARouteAnswersTheJsonInternalError) {
+  auto table_syncing = [](const std::string&) -> bool { throw std::runtime_error("private detail"); };
+  auto any_syncing = []() -> bool { throw std::runtime_error("private detail"); };
+
+  HttpServerConfig http_config;
+  http_config.bind = "127.0.0.1";
+  http_config.port = port_;
+  http_config.allow_cidrs = {"127.0.0.1/32"};
+
+  http_server_ = std::make_unique<HttpServer>(http_config, table_contexts_, config_.get(), nullptr, nullptr, nullptr,
+                                              nullptr, nullptr, nullptr, nullptr, table_syncing, any_syncing);
+  http_server_->SetOptimizeCallback(
+      [](const std::string&) -> std::string { throw std::runtime_error("private detail"); });
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client(LoopbackUrl(port_));
+  const std::vector<std::pair<std::string, std::string>> requests = {
+      {"/health/ready", ""},
+      {"/health/detail", ""},
+      {"/tables/test/article_1", ""},
+      {"/tables/test/search", R"({"q":"machine"})"},
+      {"/optimize", "{}"},
+  };
+  for (const auto& [path, body] : requests) {
+    SCOPED_TRACE(path);
+    auto response = body.empty() ? client.Get(path) : client.Post(path, body, "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 500);
+    EXPECT_EQ(response->get_header_value("Content-Type"), "application/json");
+    const auto error = json::parse(response->body, nullptr, /*allow_exceptions=*/false);
+    EXPECT_EQ(error, json({{"error", "Internal server error"},
+                           {"error_code", static_cast<int>(mygram::utils::ErrorCode::kInternalError)}}))
+        << response->body;
+  }
 }
 
 /**

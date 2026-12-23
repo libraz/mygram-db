@@ -855,7 +855,18 @@ void HttpServer::InvokeRoute(const RouteDescriptor& route, const httplib::Reques
               MakeError(ErrorCode::kPermissionDenied, "Administrative endpoint requires a valid bearer token"));
     return;
   }
-  (this->*route.handler)(req, res);
+  // The one place a handler's exception is turned into a response, so every
+  // route answers it in the JSON error shape.
+  try {
+    (this->*route.handler)(req, res);
+  } catch (const std::exception& e) {
+    mygram::utils::StructuredLog()
+        .Event("http_handler_error")
+        .Field("route", route.pattern)
+        .Field("error", e.what())
+        .Error();
+    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
+  }
 }
 
 void HttpServer::SetupRoutes() {
@@ -1508,224 +1519,189 @@ std::optional<HttpServer::PreparedHttpQuery> HttpServer::PrepareHttpFacetQuery(c
 void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& res) {
   RecordRequest();
 
-  try {
-    auto prepared = PrepareHttpSearchQuery(req, res, "SEARCH", /*apply_pagination=*/true);
-    if (!prepared) {
-      return;
-    }
-    auto* table_ctx = prepared->table_ctx;
-    auto* current_doc_store = table_ctx->doc_store.get();
-    auto& query_ref = prepared->query;
-    auto* query = &query_ref;
-
-    // Build pipeline parameters via the shared helper. SEARCH attaches BM25
-    // stats so the pipeline can score `_score` sorts; COUNT does not.
-    auto params = search_pipeline::BuildPipelineParamsFromContext(*table_ctx, full_config_, cache_manager_,
-                                                                  SearchHandler::GetFilterThreshold(),
-                                                                  /*attach_bm25_stats=*/true);
-
-    // Execute the unified search pipeline
-    auto pipeline_output = search_pipeline::ExecuteFullPipeline(*query, params);
-    if (!pipeline_output) {
-      SendError(res, pipeline_output.error());
-      return;
-    }
-
-    auto& output = *pipeline_output;
-    auto total_count = static_cast<size_t>(output.total_matched);
-    auto topn = search_pipeline::ApplySearchTopNOptimization(
-        *query, params.current_index, params.current_doc_store, full_config_, output.term_infos,
-        output.all_search_terms, output.semantics_reproducible_by_single_term_ngram_and, output.cache_hit,
-        params.primary_key_column, output.results, params.synonym_dict);
-    if (topn.applicable) {
-      total_count = topn.total_results;
-    }
-
-    // Checked before the page is ordered, as on TCP.
-    if (query->highlight.has_value() && !current_doc_store->IsStoreTextsEnabled()) {
-      SendError(res, MakeError(ErrorCode::kNotImplemented,
-                               "HIGHLIGHT requires normalized text in the document store. memory.verify_text "
-                               "controls substring post-filtering only; it does not enable text retention."));
-      return;
-    }
-
-    auto sorted_result = search_pipeline::SortAndPaginateResults(
-        *query, output, BuildRelevanceSortParams(*table_ctx, full_config_), params.primary_key_column);
-    if (!sorted_result.has_value()) {
-      SendError(res, sorted_result.error());
-      return;
-    }
-    auto sorted_results = std::move(sorted_result.value());
-
-    // Build JSON response
-    json response;
-    response["count"] = total_count;
-    response["limit"] = query->limit;
-    response["offset"] = query->offset;
-
-    json results_array = json::array();
-    auto docs = current_doc_store->GetDocumentsBatch(sorted_results);
-    std::vector<std::string> highlight_snippets;
-    if (query->highlight.has_value()) {
-      highlight_snippets = search_pipeline::GenerateHighlightSnippets(*query, output.all_search_terms, sorted_results,
-                                                                      table_ctx->index.get(), current_doc_store,
-                                                                      table_ctx->synonym_dict.get());
-    }
-    for (size_t i = 0; i < docs.size(); ++i) {
-      if (docs[i]) {
-        json doc_obj;
-        doc_obj["primary_key"] = docs[i]->primary_key;
-
-        if (!docs[i]->filters.empty()) {
-          doc_obj["filters"] = FilterMapToJson(docs[i]->filters);
-        }
-
-        if (i < highlight_snippets.size()) {
-          doc_obj["highlight"] = highlight_snippets[i];
-        }
-
-        results_array.push_back(doc_obj);
-      }
-    }
-    response["results"] = results_array;
-
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("http_handler_error")
-        .Field("handler", "search")
-        .Field("error", e.what())
-        .Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
+  auto prepared = PrepareHttpSearchQuery(req, res, "SEARCH", /*apply_pagination=*/true);
+  if (!prepared) {
+    return;
   }
+  auto* table_ctx = prepared->table_ctx;
+  auto* current_doc_store = table_ctx->doc_store.get();
+  auto& query_ref = prepared->query;
+  auto* query = &query_ref;
+
+  // Build pipeline parameters via the shared helper. SEARCH attaches BM25
+  // stats so the pipeline can score `_score` sorts; COUNT does not.
+  auto params = search_pipeline::BuildPipelineParamsFromContext(*table_ctx, full_config_, cache_manager_,
+                                                                SearchHandler::GetFilterThreshold(),
+                                                                /*attach_bm25_stats=*/true);
+
+  // Execute the unified search pipeline
+  auto pipeline_output = search_pipeline::ExecuteFullPipeline(*query, params);
+  if (!pipeline_output) {
+    SendError(res, pipeline_output.error());
+    return;
+  }
+
+  auto& output = *pipeline_output;
+  auto total_count = static_cast<size_t>(output.total_matched);
+  auto topn = search_pipeline::ApplySearchTopNOptimization(
+      *query, params.current_index, params.current_doc_store, full_config_, output.term_infos, output.all_search_terms,
+      output.semantics_reproducible_by_single_term_ngram_and, output.cache_hit, params.primary_key_column,
+      output.results, params.synonym_dict);
+  if (topn.applicable) {
+    total_count = topn.total_results;
+  }
+
+  // Checked before the page is ordered, as on TCP.
+  if (query->highlight.has_value() && !current_doc_store->IsStoreTextsEnabled()) {
+    SendError(res, MakeError(ErrorCode::kNotImplemented,
+                             "HIGHLIGHT requires normalized text in the document store. memory.verify_text "
+                             "controls substring post-filtering only; it does not enable text retention."));
+    return;
+  }
+
+  auto sorted_result = search_pipeline::SortAndPaginateResults(
+      *query, output, BuildRelevanceSortParams(*table_ctx, full_config_), params.primary_key_column);
+  if (!sorted_result.has_value()) {
+    SendError(res, sorted_result.error());
+    return;
+  }
+  auto sorted_results = std::move(sorted_result.value());
+
+  // Build JSON response
+  json response;
+  response["count"] = total_count;
+  response["limit"] = query->limit;
+  response["offset"] = query->offset;
+
+  json results_array = json::array();
+  auto docs = current_doc_store->GetDocumentsBatch(sorted_results);
+  std::vector<std::string> highlight_snippets;
+  if (query->highlight.has_value()) {
+    highlight_snippets = search_pipeline::GenerateHighlightSnippets(*query, output.all_search_terms, sorted_results,
+                                                                    table_ctx->index.get(), current_doc_store,
+                                                                    table_ctx->synonym_dict.get());
+  }
+  for (size_t i = 0; i < docs.size(); ++i) {
+    if (docs[i]) {
+      json doc_obj;
+      doc_obj["primary_key"] = docs[i]->primary_key;
+
+      if (!docs[i]->filters.empty()) {
+        doc_obj["filters"] = FilterMapToJson(docs[i]->filters);
+      }
+
+      if (i < highlight_snippets.size()) {
+        doc_obj["highlight"] = highlight_snippets[i];
+      }
+
+      results_array.push_back(doc_obj);
+    }
+  }
+  response["results"] = results_array;
+
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleCount(const httplib::Request& req, httplib::Response& res) {
   RecordRequest();
 
-  try {
-    auto prepared = PrepareHttpSearchQuery(req, res, "COUNT", /*apply_pagination=*/false);
-    if (!prepared) {
-      return;
-    }
-    auto* table_ctx = prepared->table_ctx;
-    auto& query_ref = prepared->query;
-    auto* query = &query_ref;
-
-    // COUNT does not need BM25 stats (no `_score` sort), so leave them off.
-    auto params = search_pipeline::BuildPipelineParamsFromContext(*table_ctx, full_config_, cache_manager_,
-                                                                  SearchHandler::GetFilterThreshold(),
-                                                                  /*attach_bm25_stats=*/false);
-
-    // Execute the unified search pipeline
-    auto pipeline_output = search_pipeline::ExecuteFullPipeline(*query, params);
-    if (!pipeline_output) {
-      SendError(res, pipeline_output.error());
-      return;
-    }
-
-    // Build JSON response - just return count
-    json response;
-    response["count"] = pipeline_output->total_matched;
-
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("http_handler_error")
-        .Field("handler", "count")
-        .Field("error", e.what())
-        .Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
+  auto prepared = PrepareHttpSearchQuery(req, res, "COUNT", /*apply_pagination=*/false);
+  if (!prepared) {
+    return;
   }
+  auto* table_ctx = prepared->table_ctx;
+  auto& query_ref = prepared->query;
+  auto* query = &query_ref;
+
+  // COUNT does not need BM25 stats (no `_score` sort), so leave them off.
+  auto params = search_pipeline::BuildPipelineParamsFromContext(*table_ctx, full_config_, cache_manager_,
+                                                                SearchHandler::GetFilterThreshold(),
+                                                                /*attach_bm25_stats=*/false);
+
+  // Execute the unified search pipeline
+  auto pipeline_output = search_pipeline::ExecuteFullPipeline(*query, params);
+  if (!pipeline_output) {
+    SendError(res, pipeline_output.error());
+    return;
+  }
+
+  // Build JSON response - just return count
+  json response;
+  response["count"] = pipeline_output->total_matched;
+
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleFacet(const httplib::Request& req, httplib::Response& res) {
   RecordRequest();
 
-  try {
-    auto prepared = PrepareHttpFacetQuery(req, res);
-    if (!prepared) {
-      return;
-    }
-
-    auto* table_ctx = prepared->table_ctx;
-    auto& query_ref = prepared->query;
-    auto* query = &query_ref;
-    auto params = search_pipeline::BuildFacetPipelineParamsFromContext(*table_ctx, full_config_, cache_manager_,
-                                                                       SearchHandler::GetFilterThreshold());
-    params.load_in_progress = [this]() { return loading_ != nullptr && loading_->load(std::memory_order_acquire); };
-    auto facet_output = search_pipeline::ExecuteFacetPipeline(*query, params);
-    if (!facet_output) {
-      SendError(res, facet_output.error());
-      return;
-    }
-
-    json facets = json::array();
-    for (auto& [serialized, count] : facet_output->value_counts) {
-      facets.push_back({
-          {"value", storage::FilterIndex::DeserializeToDisplayString(serialized)},
-          {"count", count},
-      });
-    }
-
-    json response;
-    response["column"] = query->facet_column;
-    response["count"] = facets.size();
-    response["total_count"] = facet_output->total_values;
-    response["facets"] = std::move(facets);
-
-    SendJson(res, kHttpOk, response);
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("http_handler_error")
-        .Field("handler", "facet")
-        .Field("error", e.what())
-        .Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
+  auto prepared = PrepareHttpFacetQuery(req, res);
+  if (!prepared) {
+    return;
   }
+
+  auto* table_ctx = prepared->table_ctx;
+  auto& query_ref = prepared->query;
+  auto* query = &query_ref;
+  auto params = search_pipeline::BuildFacetPipelineParamsFromContext(*table_ctx, full_config_, cache_manager_,
+                                                                     SearchHandler::GetFilterThreshold());
+  params.load_in_progress = [this]() { return loading_ != nullptr && loading_->load(std::memory_order_acquire); };
+  auto facet_output = search_pipeline::ExecuteFacetPipeline(*query, params);
+  if (!facet_output) {
+    SendError(res, facet_output.error());
+    return;
+  }
+
+  json facets = json::array();
+  for (auto& [serialized, count] : facet_output->value_counts) {
+    facets.push_back({
+        {"value", storage::FilterIndex::DeserializeToDisplayString(serialized)},
+        {"count", count},
+    });
+  }
+
+  json response;
+  response["column"] = query->facet_column;
+  response["count"] = facets.size();
+  response["total_count"] = facet_output->total_values;
+  response["facets"] = std::move(facets);
+
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleGet(const httplib::Request& req, httplib::Response& res) {
   RecordRequest();
 
-  try {
-    // The route itself is the whole parse, so the command counts before the table is resolved.
-    RecordCommand(query::QueryType::GET);
-    const std::string primary_key = ExtractRoutePrimaryKey(req);
-    const auto table = AcquireHttpTable(ExtractRouteTableKey(req), res);
-    if (!table) {
-      return;
-    }
-    auto* current_doc_store = table->table_ctx->doc_store.get();
-
-    auto doc_id = current_doc_store->GetDocId(primary_key);
-    if (!doc_id.has_value()) {
-      SendError(res, MakeError(ErrorCode::kIndexDocumentNotFound, "Document not found"));
-      return;
-    }
-
-    auto doc = current_doc_store->GetDocument(*doc_id);
-    if (!doc) {
-      SendError(res, MakeError(ErrorCode::kIndexDocumentNotFound, "Document not found"));
-      return;
-    }
-
-    // Build JSON response
-    json response;
-    response["primary_key"] = doc->primary_key;
-
-    if (!doc->filters.empty()) {
-      response["filters"] = FilterMapToJson(doc->filters);
-    }
-
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog().Event("http_handler_error").Field("handler", "get").Field("error", e.what()).Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
+  // The route itself is the whole parse, so the command counts before the table is resolved.
+  RecordCommand(query::QueryType::GET);
+  const std::string primary_key = ExtractRoutePrimaryKey(req);
+  const auto table = AcquireHttpTable(ExtractRouteTableKey(req), res);
+  if (!table) {
+    return;
   }
+  auto* current_doc_store = table->table_ctx->doc_store.get();
+
+  auto doc_id = current_doc_store->GetDocId(primary_key);
+  if (!doc_id.has_value()) {
+    SendError(res, MakeError(ErrorCode::kIndexDocumentNotFound, "Document not found"));
+    return;
+  }
+
+  auto doc = current_doc_store->GetDocument(*doc_id);
+  if (!doc) {
+    SendError(res, MakeError(ErrorCode::kIndexDocumentNotFound, "Document not found"));
+    return;
+  }
+
+  // Build JSON response
+  json response;
+  response["primary_key"] = doc->primary_key;
+
+  if (!doc->filters.empty()) {
+    response["filters"] = FilterMapToJson(doc->filters);
+  }
+
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -1733,152 +1709,141 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
   RecordRequest();
   RecordCommand(query::QueryType::INFO);
 
-  try {
-    json response;
+  json response;
 
-    // Use TCP server's stats if available (includes all protocol stats), otherwise use HTTP-only stats
-    ServerStats& effective_stats = GetEffectiveStats();
+  // Use TCP server's stats if available (includes all protocol stats), otherwise use HTTP-only stats
+  ServerStats& effective_stats = GetEffectiveStats();
 
-    // Server info
-    response["server"] = "MygramDB";
-    response["version"] = ::mygramdb::Version::String();
-    response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
+  // Server info
+  response["server"] = "MygramDB";
+  response["version"] = ::mygramdb::Version::String();
+  response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
 
-    // Statistics (from TCP server if available)
-    auto srv_stats = effective_stats.GetStatistics();
-    response["total_requests"] = srv_stats.total_requests;
-    response["total_commands_processed"] = srv_stats.total_commands_processed;
+  // Statistics (from TCP server if available)
+  auto srv_stats = effective_stats.GetStatistics();
+  response["total_requests"] = srv_stats.total_requests;
+  response["total_commands_processed"] = srv_stats.total_commands_processed;
 
-    // TCP INFO, /info and /metrics share one bounded snapshot because memory
-    // accounting traverses retained document/index data and is expensive.
-    const auto aggregated_metrics = effective_stats.SnapshotCache().Get(table_contexts_);
+  // TCP INFO, /info and /metrics share one bounded snapshot because memory
+  // accounting traverses retained document/index data and is expensive.
+  const auto aggregated_metrics = effective_stats.SnapshotCache().Get(table_contexts_);
 
-    json tables_obj;
-    for (const auto& [table_name, ctx] : table_contexts_) {
-      const auto metrics_iter = aggregated_metrics.tables.find(table_name);
-      if (metrics_iter == aggregated_metrics.tables.end()) {
-        continue;
-      }
-      const auto& table_metrics = metrics_iter->second;
-
-      // Per-table stats
-      json table_obj;
-      table_obj["documents"] = table_metrics.documents;
-      table_obj["terms"] = table_metrics.terms;
-      table_obj["postings"] = table_metrics.postings;
-      table_obj["ngram_size"] = ctx->config.ngram_size;
-      table_obj["memory_bytes"] = table_metrics.index_memory + table_metrics.document_memory;
-      table_obj["memory_human"] =
-          mygram::utils::FormatBytes(table_metrics.index_memory + table_metrics.document_memory);
-      tables_obj[table_name] = table_obj;
+  json tables_obj;
+  for (const auto& [table_name, ctx] : table_contexts_) {
+    const auto metrics_iter = aggregated_metrics.tables.find(table_name);
+    if (metrics_iter == aggregated_metrics.tables.end()) {
+      continue;
     }
+    const auto& table_metrics = metrics_iter->second;
 
-    // Update memory usage on the effective stats instance
-    StatisticsService::UpdateServerStatistics(effective_stats, aggregated_metrics);
-
-    json memory_obj;
-    memory_obj["used_memory_bytes"] = aggregated_metrics.total_memory;
-    memory_obj["used_memory_human"] = mygram::utils::FormatBytes(aggregated_metrics.total_memory);
-    const auto peak_memory = effective_stats.GetPeakMemoryUsage();
-    memory_obj["peak_memory_bytes"] = peak_memory;
-    memory_obj["peak_memory_human"] = mygram::utils::FormatBytes(peak_memory);
-    memory_obj["used_memory_index"] = mygram::utils::FormatBytes(aggregated_metrics.total_index_memory);
-    memory_obj["used_memory_documents"] = mygram::utils::FormatBytes(aggregated_metrics.total_doc_memory);
-
-    // System memory information
-    auto sys_info = mygram::utils::GetSystemMemoryInfo();
-    if (sys_info) {
-      memory_obj["total_system_memory"] = sys_info->total_physical_bytes;
-      memory_obj["total_system_memory_human"] = mygram::utils::FormatBytes(sys_info->total_physical_bytes);
-      memory_obj["available_system_memory"] = sys_info->available_physical_bytes;
-      memory_obj["available_system_memory_human"] = mygram::utils::FormatBytes(sys_info->available_physical_bytes);
-      if (sys_info->total_physical_bytes > 0) {
-        double usage_ratio = 1.0 - static_cast<double>(sys_info->available_physical_bytes) /
-                                       static_cast<double>(sys_info->total_physical_bytes);
-        memory_obj["system_memory_usage_ratio"] = usage_ratio;
-      }
-    }
-
-    // Process memory information
-    auto proc_info = mygram::utils::GetProcessMemoryInfo();
-    if (proc_info) {
-      memory_obj["process_rss"] = proc_info->rss_bytes;
-      memory_obj["process_rss_human"] = mygram::utils::FormatBytes(proc_info->rss_bytes);
-      memory_obj["process_rss_peak"] = proc_info->peak_rss_bytes;
-      memory_obj["process_rss_peak_human"] = mygram::utils::FormatBytes(proc_info->peak_rss_bytes);
-    }
-
-    // Memory health status
-    auto health = mygram::utils::GetMemoryHealthStatus();
-    memory_obj["memory_health"] = mygram::utils::MemoryHealthStatusToString(health);
-
-    response["memory"] = memory_obj;
-
-    // Aggregated index statistics
-    json index_obj;
-    index_obj["total_documents"] = aggregated_metrics.total_documents;
-    index_obj["total_terms"] = aggregated_metrics.total_terms;
-    index_obj["total_postings"] = aggregated_metrics.total_postings;
-    if (aggregated_metrics.total_terms > 0) {
-      index_obj["avg_postings_per_term"] =
-          static_cast<double>(aggregated_metrics.total_postings) / static_cast<double>(aggregated_metrics.total_terms);
-    }
-    index_obj["delta_encoded_lists"] = aggregated_metrics.total_delta_encoded;
-    index_obj["roaring_bitmap_lists"] = aggregated_metrics.total_roaring_bitmap;
-    response["index"] = index_obj;
-
-    // Per-table breakdown
-    response["tables"] = tables_obj;
-
-    // Cache statistics
-    json cache_obj;
-    if (cache_manager_ != nullptr && cache_manager_->IsEnabled()) {
-      auto cache_stats = cache_manager_->GetStatistics();
-      cache_obj["enabled"] = true;
-      cache_obj["hits"] = cache_stats.cache_hits;
-      cache_obj["misses"] = cache_stats.cache_misses;
-      cache_obj["misses_not_found"] = cache_stats.cache_misses_not_found;
-      cache_obj["misses_ttl_expired"] = cache_stats.cache_misses_ttl_expired;
-      cache_obj["misses_invalidated"] = cache_stats.cache_misses_invalidated;
-      cache_obj["total_queries"] = cache_stats.total_queries;
-      cache_obj["hit_rate"] = cache_stats.HitRate();
-      cache_obj["current_entries"] = cache_stats.current_entries;
-      cache_obj["memory_bytes"] = cache_stats.current_memory_bytes;
-      cache_obj["memory_human"] = mygram::utils::FormatBytes(cache_stats.current_memory_bytes);
-      cache_obj["invalidation_index_memory_bytes"] = cache_stats.invalidation_index_memory_bytes;
-      cache_obj["invalidation_queue_memory_bytes"] = cache_stats.invalidation_queue_memory_bytes;
-      cache_obj["accounted_memory_bytes"] = cache_stats.accounted_memory_bytes;
-      cache_obj["accounted_memory_human"] = mygram::utils::FormatBytes(cache_stats.accounted_memory_bytes);
-      cache_obj["evictions"] = cache_stats.evictions;
-      cache_obj["ttl_expirations"] = cache_stats.ttl_expirations;
-      cache_obj["rejection_count"] = cache_stats.rejection_count;
-      cache_obj["rejection_oversize"] = cache_stats.rejection_oversize;
-      cache_obj["rejection_memory_budget"] = cache_stats.rejection_memory_budget;
-      cache_obj["rejection_duplicate"] = cache_stats.rejection_duplicate;
-      cache_obj["stale_entry_removals"] = cache_stats.stale_entry_removals;
-      cache_obj["decompression_failures"] = cache_stats.decompression_failures;
-      cache_obj["stale_lru_entries"] = cache_stats.stale_lru_entries;
-      cache_obj["invalidations_immediate"] = cache_stats.invalidations_immediate;
-      cache_obj["invalidations_deferred"] = cache_stats.invalidations_deferred;
-      cache_obj["invalidations_batches"] = cache_stats.invalidations_batches;
-      cache_obj["avg_hit_latency_ms"] = cache_stats.AverageCacheHitLatency();
-      cache_obj["avg_miss_latency_ms"] = cache_stats.AverageCacheMissLatency();
-      cache_obj["total_time_saved_ms"] = cache_stats.TotalTimeSaved();
-    } else {
-      cache_obj["enabled"] = false;
-    }
-    response["cache"] = cache_obj;
-
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("http_handler_error")
-        .Field("handler", "info")
-        .Field("error", e.what())
-        .Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
+    // Per-table stats
+    json table_obj;
+    table_obj["documents"] = table_metrics.documents;
+    table_obj["terms"] = table_metrics.terms;
+    table_obj["postings"] = table_metrics.postings;
+    table_obj["ngram_size"] = ctx->config.ngram_size;
+    table_obj["memory_bytes"] = table_metrics.index_memory + table_metrics.document_memory;
+    table_obj["memory_human"] = mygram::utils::FormatBytes(table_metrics.index_memory + table_metrics.document_memory);
+    tables_obj[table_name] = table_obj;
   }
+
+  // Update memory usage on the effective stats instance
+  StatisticsService::UpdateServerStatistics(effective_stats, aggregated_metrics);
+
+  json memory_obj;
+  memory_obj["used_memory_bytes"] = aggregated_metrics.total_memory;
+  memory_obj["used_memory_human"] = mygram::utils::FormatBytes(aggregated_metrics.total_memory);
+  const auto peak_memory = effective_stats.GetPeakMemoryUsage();
+  memory_obj["peak_memory_bytes"] = peak_memory;
+  memory_obj["peak_memory_human"] = mygram::utils::FormatBytes(peak_memory);
+  memory_obj["used_memory_index"] = mygram::utils::FormatBytes(aggregated_metrics.total_index_memory);
+  memory_obj["used_memory_documents"] = mygram::utils::FormatBytes(aggregated_metrics.total_doc_memory);
+
+  // System memory information
+  auto sys_info = mygram::utils::GetSystemMemoryInfo();
+  if (sys_info) {
+    memory_obj["total_system_memory"] = sys_info->total_physical_bytes;
+    memory_obj["total_system_memory_human"] = mygram::utils::FormatBytes(sys_info->total_physical_bytes);
+    memory_obj["available_system_memory"] = sys_info->available_physical_bytes;
+    memory_obj["available_system_memory_human"] = mygram::utils::FormatBytes(sys_info->available_physical_bytes);
+    if (sys_info->total_physical_bytes > 0) {
+      double usage_ratio = 1.0 - static_cast<double>(sys_info->available_physical_bytes) /
+                                     static_cast<double>(sys_info->total_physical_bytes);
+      memory_obj["system_memory_usage_ratio"] = usage_ratio;
+    }
+  }
+
+  // Process memory information
+  auto proc_info = mygram::utils::GetProcessMemoryInfo();
+  if (proc_info) {
+    memory_obj["process_rss"] = proc_info->rss_bytes;
+    memory_obj["process_rss_human"] = mygram::utils::FormatBytes(proc_info->rss_bytes);
+    memory_obj["process_rss_peak"] = proc_info->peak_rss_bytes;
+    memory_obj["process_rss_peak_human"] = mygram::utils::FormatBytes(proc_info->peak_rss_bytes);
+  }
+
+  // Memory health status
+  auto health = mygram::utils::GetMemoryHealthStatus();
+  memory_obj["memory_health"] = mygram::utils::MemoryHealthStatusToString(health);
+
+  response["memory"] = memory_obj;
+
+  // Aggregated index statistics
+  json index_obj;
+  index_obj["total_documents"] = aggregated_metrics.total_documents;
+  index_obj["total_terms"] = aggregated_metrics.total_terms;
+  index_obj["total_postings"] = aggregated_metrics.total_postings;
+  if (aggregated_metrics.total_terms > 0) {
+    index_obj["avg_postings_per_term"] =
+        static_cast<double>(aggregated_metrics.total_postings) / static_cast<double>(aggregated_metrics.total_terms);
+  }
+  index_obj["delta_encoded_lists"] = aggregated_metrics.total_delta_encoded;
+  index_obj["roaring_bitmap_lists"] = aggregated_metrics.total_roaring_bitmap;
+  response["index"] = index_obj;
+
+  // Per-table breakdown
+  response["tables"] = tables_obj;
+
+  // Cache statistics
+  json cache_obj;
+  if (cache_manager_ != nullptr && cache_manager_->IsEnabled()) {
+    auto cache_stats = cache_manager_->GetStatistics();
+    cache_obj["enabled"] = true;
+    cache_obj["hits"] = cache_stats.cache_hits;
+    cache_obj["misses"] = cache_stats.cache_misses;
+    cache_obj["misses_not_found"] = cache_stats.cache_misses_not_found;
+    cache_obj["misses_ttl_expired"] = cache_stats.cache_misses_ttl_expired;
+    cache_obj["misses_invalidated"] = cache_stats.cache_misses_invalidated;
+    cache_obj["total_queries"] = cache_stats.total_queries;
+    cache_obj["hit_rate"] = cache_stats.HitRate();
+    cache_obj["current_entries"] = cache_stats.current_entries;
+    cache_obj["memory_bytes"] = cache_stats.current_memory_bytes;
+    cache_obj["memory_human"] = mygram::utils::FormatBytes(cache_stats.current_memory_bytes);
+    cache_obj["invalidation_index_memory_bytes"] = cache_stats.invalidation_index_memory_bytes;
+    cache_obj["invalidation_queue_memory_bytes"] = cache_stats.invalidation_queue_memory_bytes;
+    cache_obj["accounted_memory_bytes"] = cache_stats.accounted_memory_bytes;
+    cache_obj["accounted_memory_human"] = mygram::utils::FormatBytes(cache_stats.accounted_memory_bytes);
+    cache_obj["evictions"] = cache_stats.evictions;
+    cache_obj["ttl_expirations"] = cache_stats.ttl_expirations;
+    cache_obj["rejection_count"] = cache_stats.rejection_count;
+    cache_obj["rejection_oversize"] = cache_stats.rejection_oversize;
+    cache_obj["rejection_memory_budget"] = cache_stats.rejection_memory_budget;
+    cache_obj["rejection_duplicate"] = cache_stats.rejection_duplicate;
+    cache_obj["stale_entry_removals"] = cache_stats.stale_entry_removals;
+    cache_obj["decompression_failures"] = cache_stats.decompression_failures;
+    cache_obj["stale_lru_entries"] = cache_stats.stale_lru_entries;
+    cache_obj["invalidations_immediate"] = cache_stats.invalidations_immediate;
+    cache_obj["invalidations_deferred"] = cache_stats.invalidations_deferred;
+    cache_obj["invalidations_batches"] = cache_stats.invalidations_batches;
+    cache_obj["avg_hit_latency_ms"] = cache_stats.AverageCacheHitLatency();
+    cache_obj["avg_miss_latency_ms"] = cache_stats.AverageCacheMissLatency();
+    cache_obj["total_time_saved_ms"] = cache_stats.TotalTimeSaved();
+  } else {
+    cache_obj["enabled"] = false;
+  }
+  response["cache"] = cache_obj;
+
+  SendJson(res, kHttpOk, response);
 }
 
 ReadinessInputs HttpServer::CurrentReadinessInputs() const {
@@ -2070,45 +2035,35 @@ void HttpServer::HandleConfig(const httplib::Request& /*req*/, httplib::Response
     return;
   }
 
-  try {
-    json response;
+  json response;
 
-    // MySQL config summary (no credentials)
-    json mysql_obj;
-    mysql_obj["configured"] = !full_config_->mysql.user.empty() || !full_config_->mysql.host.empty();
-    mysql_obj["database_defined"] = !full_config_->mysql.database.empty();
-    response["mysql"] = mysql_obj;
+  // MySQL config summary (no credentials)
+  json mysql_obj;
+  mysql_obj["configured"] = !full_config_->mysql.user.empty() || !full_config_->mysql.host.empty();
+  mysql_obj["database_defined"] = !full_config_->mysql.database.empty();
+  response["mysql"] = mysql_obj;
 
-    // API config summary (no bind/port exposure)
-    json api_obj;
-    api_obj["tcp"]["enabled"] = true;
-    api_obj["http"]["enabled"] = full_config_->api.http.enable;
-    api_obj["http"]["cors_enabled"] = full_config_->api.http.enable_cors;
-    response["api"] = api_obj;
+  // API config summary (no bind/port exposure)
+  json api_obj;
+  api_obj["tcp"]["enabled"] = true;
+  api_obj["http"]["enabled"] = full_config_->api.http.enable;
+  api_obj["http"]["cors_enabled"] = full_config_->api.http.enable_cors;
+  response["api"] = api_obj;
 
-    // Network ACL status
-    json net_obj;
-    net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
-    response["network"] = net_obj;
+  // Network ACL status
+  json net_obj;
+  net_obj["allow_cidrs_configured"] = !full_config_->network.allow_cidrs.empty();
+  response["network"] = net_obj;
 
-    // Replication config summary
-    json repl_obj;
-    repl_obj["enable"] = full_config_->replication.enable;
-    response["replication"] = repl_obj;
+  // Replication config summary
+  json repl_obj;
+  repl_obj["enable"] = full_config_->replication.enable;
+  response["replication"] = repl_obj;
 
-    response["notes"] =
-        "Sensitive configuration values are redacted over HTTP. Use CONFIG SHOW over a secured connection for details.";
+  response["notes"] =
+      "Sensitive configuration values are redacted over HTTP. Use CONFIG SHOW over a secured connection for details.";
 
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("http_handler_error")
-        .Field("handler", "config")
-        .Field("error", e.what())
-        .Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
-  }
+  SendJson(res, kHttpOk, response);
 }
 
 void HttpServer::HandleReplicationStatus(const httplib::Request& /*req*/, httplib::Response& res) {
@@ -2121,32 +2076,22 @@ void HttpServer::HandleReplicationStatus(const httplib::Request& /*req*/, httpli
     return;
   }
 
-  try {
-    json response;
-    const bool is_running = binlog_reader_->IsRunning();
-    const auto replication_state = binlog_reader_->GetReplicationState();
-    response["enabled"] = is_running;
-    response["status"] = mysql::ToString(replication_state);
-    response["current_gtid"] = binlog_reader_->GetCurrentGTID();
-    response["processed_events"] = binlog_reader_->GetProcessedEvents();
-    response["queue_size"] = binlog_reader_->GetQueueSize();
-    response["crc_errors"] = binlog_reader_->GetCRCErrors();
-    response["schema_incompatible"] = binlog_reader_->HasSchemaIncompatibleError();
-    response["last_error_code"] = static_cast<uint16_t>(binlog_reader_->GetLastErrorCode());
-    response["last_error"] = binlog_reader_->GetLastError();
-    response["last_applied_unixtime"] = binlog_reader_->GetLastAppliedUnixTime();
-    response["seconds_since_last_applied"] = binlog_reader_->GetSecondsSinceLastApplied();
+  json response;
+  const bool is_running = binlog_reader_->IsRunning();
+  const auto replication_state = binlog_reader_->GetReplicationState();
+  response["enabled"] = is_running;
+  response["status"] = mysql::ToString(replication_state);
+  response["current_gtid"] = binlog_reader_->GetCurrentGTID();
+  response["processed_events"] = binlog_reader_->GetProcessedEvents();
+  response["queue_size"] = binlog_reader_->GetQueueSize();
+  response["crc_errors"] = binlog_reader_->GetCRCErrors();
+  response["schema_incompatible"] = binlog_reader_->HasSchemaIncompatibleError();
+  response["last_error_code"] = static_cast<uint16_t>(binlog_reader_->GetLastErrorCode());
+  response["last_error"] = binlog_reader_->GetLastError();
+  response["last_applied_unixtime"] = binlog_reader_->GetLastAppliedUnixTime();
+  response["seconds_since_last_applied"] = binlog_reader_->GetSecondsSinceLastApplied();
 
-    SendJson(res, kHttpOk, response);
-
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("http_handler_error")
-        .Field("handler", "replication_status")
-        .Field("error", e.what())
-        .Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
-  }
+  SendJson(res, kHttpOk, response);
 #else
   SendError(res, kHttpServiceUnavailable, MakeError(ErrorCode::kNotImplemented, "MySQL replication not compiled"));
 #endif
@@ -2215,29 +2160,20 @@ void HttpServer::HandleOptimize(const httplib::Request& req, httplib::Response& 
 void HttpServer::HandleMetrics(const httplib::Request& req, httplib::Response& res) {
   RecordRequest();
 
-  try {
-    ServerStats& effective_stats = GetEffectiveStats();
+  ServerStats& effective_stats = GetEffectiveStats();
 
-    // Aggregate metrics
-    auto aggregated_metrics = effective_stats.SnapshotCache().Get(table_contexts_);
+  // Aggregate metrics
+  auto aggregated_metrics = effective_stats.SnapshotCache().Get(table_contexts_);
 
-    // Update server statistics
-    StatisticsService::UpdateServerStatistics(effective_stats, aggregated_metrics);
+  // Update server statistics
+  StatisticsService::UpdateServerStatistics(effective_stats, aggregated_metrics);
 
-    // Format response
-    std::string metrics =
-        ResponseFormatter::FormatPrometheusMetrics(aggregated_metrics, effective_stats, table_contexts_, binlog_reader_,
-                                                   cache_manager_, thread_pool_, AdminCredentialsAccepted(req));
-    res.status = kHttpOk;
-    res.set_content(metrics, "text/plain; version=0.0.4; charset=utf-8");
-  } catch (const std::exception& e) {
-    mygram::utils::StructuredLog()
-        .Event("http_handler_error")
-        .Field("handler", "metrics")
-        .Field("error", e.what())
-        .Error();
-    SendError(res, MakeError(ErrorCode::kInternalError, "Internal server error"));
-  }
+  // Format response
+  std::string metrics =
+      ResponseFormatter::FormatPrometheusMetrics(aggregated_metrics, effective_stats, table_contexts_, binlog_reader_,
+                                                 cache_manager_, thread_pool_, AdminCredentialsAccepted(req));
+  res.status = kHttpOk;
+  res.set_content(metrics, "text/plain; version=0.0.4; charset=utf-8");
 }
 
 void HttpServer::SendJson(httplib::Response& res, int status_code, const nlohmann::json& body) {

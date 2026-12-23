@@ -167,7 +167,7 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) | `src/server/http_server.cpp` |
 | 415 | `Content-Encoding` other than `identity` | `kNetworkInvalidRequest` (6007) | `HasEncodedBody`, `src/server/http_server.cpp` |
 | 500 | Resolved table has a null index or document store | `kInternalError` (5) | `HttpServer::ResolveHttpTableContext`, `src/server/http_server.cpp` |
-| 500 | Unhandled exception in the handler | `kInternalError` (5) | `HttpServer::HandleSearch`'s `catch`, `src/server/http_server.cpp` |
+| 500 | Unhandled exception in the handler | `kInternalError` (5) | `HttpServer::InvokeRoute`, `src/server/http_server.cpp` |
 | 503 | Server loading a dump | `kServerLoading` (6028) | `HttpServer::AcquireHttpTable`, `src/server/http_server.cpp` |
 | 503 | Table is synchronizing | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
 | 503 | Configured table has no initial data yet | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
@@ -595,7 +595,7 @@ The body must be a JSON object (`src/server/http_server.cpp`) and **any field ot
 | 404 | Table not resolvable | `kTableNotFound` (4007) |
 | 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) |
 | 415 | `Content-Encoding` other than `identity` | `kNetworkInvalidRequest` (6007) |
-| 500 | Resolved table has a null index or document store (`ResolveHttpTableContext`) | `kInternalError` (5) |
+| 500 | Resolved table has a null index or document store (`ResolveHttpTableContext`); unhandled exception | `kInternalError` (5) |
 | 503 | No optimize callback wired | `kServerInitMissingDependency` (6026) |
 | 503 | Callback returned a coded `ERROR` frame | the frame's own code |
 | 503 | Callback returned anything else non-`OK` | `kInternalError` (5) |
@@ -680,7 +680,7 @@ A pre-routing handler runs before every route, including `/health*` and `/metric
 | Keep-alive | 5 s idle timeout, 100 requests per connection | cpp-httplib's own defaults (`third_party/CMakeLists.txt`) |
 | Startup readiness | `Start()` waits up to 5 s for the accept loop to come up, otherwise fails with `kNetworkBindFailed` | `src/server/http_server.cpp` |
 
-Rejections at the cpp-httplib layer (`413`, `414`, `416` on a malformed `Range`, `400` on a malformed request line) carry cpp-httplib's own body, not the JSON error object. The same holds for an exception escaping `HttpServer::HandleOptimize` or any of `HandleHealth`, `HandleHealthLive`, `HandleHealthReady` and `HandleHealthDetail` (`src/server/http_server.cpp`): those five handlers have no `try`/`catch`, and no `set_exception_handler` is registered, so an uncaught exception becomes cpp-httplib's own non-JSON `500`. Every other handler catches `std::exception` and answers `500` with `kInternalError` in the JSON envelope.
+Rejections at the cpp-httplib layer (`413`, `414`, `416` on a malformed `Range`, `400` on a malformed request line) carry cpp-httplib's own body, not the JSON error object. An exception escaping any route handler is not one of these: `HttpServer::InvokeRoute` catches `std::exception` for every route, the health routes and `/optimize` included, and answers `500` with `{"error":"Internal server error","error_code":5}` (`src/server/http_server.cpp`).
 
 ## CORS and security headers
 
