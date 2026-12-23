@@ -59,13 +59,16 @@ class MygramDBClient:
         """SEARCH and return (result_count, elapsed_ms)."""
         cmd = f"SEARCH {table} {query} SORT {sort} LIMIT {limit}"
         resp, elapsed = self._query(cmd)
-        count = resp.count("VALUE ")
-        return count, elapsed
+        return len(self._parse_ids(resp)), elapsed
 
     def search_ids(self, table: str, query: str, sort: str = "id", limit: int = 100) -> list[int]:
         """SEARCH and return list of matching IDs."""
         cmd = f"SEARCH {table} {query} SORT {sort} LIMIT {limit}"
         resp, _ = self._query(cmd)
+        return self._parse_ids(resp)
+
+    @staticmethod
+    def _parse_ids(resp: str) -> list[int]:
         # Response format: "OK RESULTS <total> <id1> <id2> ...\r\n"
         ids = []
         for line in resp.split("\r\n"):
