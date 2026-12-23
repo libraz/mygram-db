@@ -1536,6 +1536,14 @@ void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& re
       total_count = topn.total_results;
     }
 
+    // Checked before the page is ordered, as on TCP.
+    if (query->highlight.has_value() && !current_doc_store->IsStoreTextsEnabled()) {
+      SendError(res, MakeError(ErrorCode::kNotImplemented,
+                               "HIGHLIGHT requires normalized text in the document store. memory.verify_text "
+                               "controls substring post-filtering only; it does not enable text retention."));
+      return;
+    }
+
     auto sorted_result = search_pipeline::SortAndPaginateResults(
         *query, output, BuildRelevanceSortParams(*table_ctx, full_config_), params.primary_key_column);
     if (!sorted_result.has_value()) {
@@ -1554,12 +1562,6 @@ void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& re
     auto docs = current_doc_store->GetDocumentsBatch(sorted_results);
     std::vector<std::string> highlight_snippets;
     if (query->highlight.has_value()) {
-      if (!current_doc_store->IsStoreTextsEnabled()) {
-        SendError(res, MakeError(ErrorCode::kNotImplemented,
-                                 "HIGHLIGHT requires normalized text in the document store. memory.verify_text "
-                                 "controls substring post-filtering only; it does not enable text retention."));
-        return;
-      }
       highlight_snippets = search_pipeline::GenerateHighlightSnippets(*query, output.all_search_terms, sorted_results,
                                                                       table_ctx->index.get(), current_doc_store,
                                                                       table_ctx->synonym_dict.get());

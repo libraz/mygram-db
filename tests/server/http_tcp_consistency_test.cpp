@@ -2402,10 +2402,9 @@ TEST_F(HttpTcpConsistencyTest, HealthRoutesAreCountedOnNeitherHttpCounter) {
   EXPECT_GT(http_server_->GetStats().GetTotalRequests(), before);
 }
 
-// Row 47: a request that is faulty in two ways at once reports whichever fault
-// its surface checks first — the highlight storage check runs before the page
-// is ordered on TCP and after it on HTTP.
-TEST_F(HttpTcpConsistencyTest, TheSurfacesReportDifferentFaultsForADoublyInvalidRequest) {
+// A request that is faulty in two ways at once reports the same fault on both
+// surfaces: the highlight storage check runs before the page is ordered.
+TEST_F(HttpTcpConsistencyTest, TheSurfacesReportTheSameFaultForADoublyInvalidRequest) {
   // Neither highlighting nor _score ordering is available.
   table_ctx_.doc_store->SetStoreTexts(false);
   ASSERT_FALSE(config_->bm25.enable);
@@ -2422,8 +2421,7 @@ TEST_F(HttpTcpConsistencyTest, TheSurfacesReportDifferentFaultsForADoublyInvalid
   request["sort"] = {{"column", "_score"}, {"order", "DESC"}};
   auto http_response = client.Post("/tables/app.articles/search", request.dump(), "application/json");
   ASSERT_TRUE(http_response);
-  EXPECT_EQ(json::parse(http_response->body)["error_code"],
-            static_cast<int>(mygram::utils::ErrorCode::kQueryInvalidSort))
+  EXPECT_EQ(json::parse(http_response->body)["error_code"], static_cast<int>(mygram::utils::ErrorCode::kNotImplemented))
       << http_response->body;
 }
 

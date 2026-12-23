@@ -817,7 +817,6 @@ Both surfaces order a result page through `search_pipeline::SortAndPaginateResul
 | # | Aspect | TCP behaviour | HTTP behaviour |
 |---|---|---|---|
 | 38 | Top-N optimization | `ApplySearchTopNOptimization`, with the chosen strategy surfaced in debug output (`src/server/handlers/search_handler.cpp`) | Same call, but the strategy is not reported anywhere in the response |
-| 47 | Order of the HIGHLIGHT storage check | Rejected before the page is ordered, so a request that both asks for `HIGHLIGHT` without stored text and orders by an unavailable `_score` reports the highlight fault (`src/server/handlers/search_handler.cpp`) | Rejected after the page is ordered, so the same request reports the sort fault instead |
 
 ### Request and rate-limit accounting
 
