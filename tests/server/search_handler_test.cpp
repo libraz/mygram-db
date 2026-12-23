@@ -33,6 +33,7 @@
 #include "server/search_pipeline.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/handler_context.h"
 
 namespace mygramdb {
 namespace server {
@@ -114,26 +115,17 @@ class SearchHandlerCacheDebugTest : public ::testing::Test {
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
     cache::NgramConfigMap ngram_configs;
     ngram_configs["test"] = cache::NgramConfig{
-        .ngram_size = 2,
-        .kanji_ngram_size = 0,
-        .cross_boundary_ngrams = false,
+        /*ngram_size=*/2,
+        /*kanji_ngram_size=*/0,
+        /*cross_boundary_ngrams=*/false,
     };
     cache_manager_ = std::make_unique<cache::CacheManager>(config_->cache, std::move(ngram_configs));
     stats_ = std::make_unique<ServerStats>();
-    handler_context_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = "/tmp",
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-        .cache_manager = cache_manager_.get(),
-    });
+    handler_context_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
+        *stats_, config_.get(), "/tmp", dump_load_in_progress_, dump_save_in_progress_, optimization_in_progress_,
+        replication_paused_for_dump_));
+    handler_context_->table_catalog = table_catalog_.get();
+    handler_context_->cache_manager = cache_manager_.get();
     handler_ = std::make_unique<SearchHandler>(*handler_context_);
   }
 

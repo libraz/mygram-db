@@ -29,6 +29,7 @@
 #include "server/server_stats.h"
 #include "server/server_types.h"
 #include "server/table_catalog.h"
+#include "support/handler_context.h"
 
 namespace mygramdb::server {
 
@@ -50,21 +51,11 @@ class CacheHandlerTest : public ::testing::Test {
     catalog_ =
         std::make_unique<TableCatalog>(std::unordered_map<std::string, TableContext*>{{"app_db.articles", nullptr}});
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = "/tmp",
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-        .cache_manager = cache_manager_.get(),
-        .variable_manager = nullptr,
-    });
+    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
+        *stats_, config_.get(), "/tmp", dump_load_in_progress_, dump_save_in_progress_, optimization_in_progress_,
+        replication_paused_for_dump_));
+    handler_ctx_->table_catalog = catalog_.get();
+    handler_ctx_->cache_manager = cache_manager_.get();
 
     handler_ = std::make_unique<CacheHandler>(*handler_ctx_);
   }

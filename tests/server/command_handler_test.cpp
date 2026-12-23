@@ -29,6 +29,7 @@
 #include "server/sync_operation_manager.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/handler_context.h"
 
 namespace mygramdb::server {
 
@@ -81,19 +82,13 @@ class CommandHandlerLoadingTest : public ::testing::Test {
     stats_ = std::make_unique<ServerStats>();
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = "",
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
+    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
+        *stats_, config_.get(), "", dump_load_in_progress_, dump_save_in_progress_, optimization_in_progress_,
+        replication_paused_for_dump_));
+    handler_ctx_->table_catalog = table_catalog_.get();
 #ifdef USE_MYSQL
-        .sync_manager = sync_manager_.get(),
+    handler_ctx_->sync_manager = sync_manager_.get();
 #endif
-    });
   }
 
   void TearDown() override {
@@ -385,19 +380,9 @@ class SingleDbResolutionTest : public ::testing::Test {
     stats_ = std::make_unique<ServerStats>();
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = "",
-        .dump_load_in_progress = flag_,
-        .dump_save_in_progress = flag_,
-        .optimization_in_progress = flag_,
-        .replication_paused_for_dump = flag_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-    });
+    handler_ctx_ = std::make_unique<HandlerContext>(
+        mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "", flag_, flag_, flag_, flag_));
+    handler_ctx_->table_catalog = table_catalog_.get();
   }
 
   std::unique_ptr<TableContext> table_ctx_;
@@ -478,19 +463,9 @@ class MultiDbResolutionTest : public ::testing::Test {
     stats_ = std::make_unique<ServerStats>();
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = "",
-        .dump_load_in_progress = flag_,
-        .dump_save_in_progress = flag_,
-        .optimization_in_progress = flag_,
-        .replication_paused_for_dump = flag_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-    });
+    handler_ctx_ = std::make_unique<HandlerContext>(
+        mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "", flag_, flag_, flag_, flag_));
+    handler_ctx_->table_catalog = table_catalog_.get();
   }
 
   std::unique_ptr<TableContext> ctx_a_;
