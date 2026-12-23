@@ -3,8 +3,8 @@
  * @brief Loopback server speaking just enough of the MySQL protocol to connect a client
  *
  * Every statement is acknowledged with OK except the ones a session script
- * overrides, so a test can cut a connection at an exact statement without a
- * live source. The account must use an empty password.
+ * overrides, so a test can cut a connection at an exact statement, or answer
+ * it with rows, without a live source. The account must use an empty password.
  */
 
 #pragma once
@@ -15,9 +15,11 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <thread>
@@ -28,10 +30,17 @@ namespace mygramdb::mysql::testing {
 
 class FakeMysqlServer {
  public:
+  /// Rows returned for statements containing `match`; every row has the same number of values.
+  struct Answer {
+    std::string match;
+    std::vector<std::vector<std::optional<std::string>>> rows;
+  };
+
   /// How one accepted connection treats statements containing `match`.
   struct Session {
-    std::string match;        ///< Empty = no statement is treated specially
-    uint16_t error_code = 0;  ///< Error to answer with; 0 = close the socket instead of answering
+    std::string match;                 ///< Empty = no statement is treated specially
+    uint16_t error_code = 0;           ///< Error to answer with; 0 = close the socket instead of answering
+    std::vector<Answer> answers = {};  ///< Result sets for other statements; the first match wins
   };
 
   /// Connections beyond the end of @p sessions behave like the last one.
@@ -162,6 +171,40 @@ class FakeMysqlServer {
     return payload + "#HY000" + message;
   }
 
+  static void AppendText(std::string& payload, const std::string& text) {
+    payload.push_back(static_cast<char>(text.size()));  // length-encoded, below 251 bytes
+    payload += text;
+  }
+
+  static void WriteRows(int fd, const Answer& answer) {
+    const std::string eof("\xFE\x00\x00\x02\x00", 5);
+    const size_t columns = answer.rows.empty() ? 1 : answer.rows.front().size();
+    uint8_t sequence = 1;
+    WritePacket(fd, std::string(1, static_cast<char>(columns)), sequence++);
+    for (size_t i = 0; i < columns; ++i) {
+      std::string definition;
+      for (const char* text : {"def", "", "", "", "value", ""}) {
+        AppendText(definition, text);
+      }
+      // Fixed part: utf8mb4, length 255, VAR_STRING, no flags, no decimals
+      definition.append("\x0C\x2D\x00\xFF\x00\x00\x00\xFD\x00\x00\x00\x00\x00", 13);
+      WritePacket(fd, definition, sequence++);
+    }
+    WritePacket(fd, eof, sequence++);
+    for (const auto& row : answer.rows) {
+      std::string payload;
+      for (const auto& value : row) {
+        if (value) {
+          AppendText(payload, *value);
+        } else {
+          payload.push_back(static_cast<char>(0xFB));
+        }
+      }
+      WritePacket(fd, payload, sequence++);
+    }
+    WritePacket(fd, eof, sequence);
+  }
+
   void Serve() {
     while (WaitReadable(listen_fd_)) {
       const int client = ::accept(listen_fd_, nullptr, nullptr);
@@ -202,6 +245,13 @@ class FakeMysqlServer {
             return;
           }
           WritePacket(client, ErrorPayload(session.error_code, "refused by the test"), 1);
+          continue;
+        }
+        const auto answer = std::find_if(session.answers.begin(), session.answers.end(), [&](const Answer& candidate) {
+          return statement.find(candidate.match) != std::string::npos;
+        });
+        if (answer != session.answers.end()) {
+          WriteRows(client, *answer);
           continue;
         }
         if (statement.find("gtid_binlog_pos") != std::string::npos) {

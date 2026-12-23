@@ -6,7 +6,9 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include "fake_mysql_server.h"
 #include "mysql/connection.h"
@@ -134,6 +136,34 @@ TEST(ConnectionRecoveryTest, UniqueColumnCheckKeepsTheCauseOfAFailedQuery) {
     auto validated = connection.ValidateUniqueColumn("app", "articles", "id");
     ASSERT_FALSE(validated);
     EXPECT_EQ(validated.error().code(), test_case.expected) << validated.error().to_string();
+  }
+}
+
+TEST(ConnectionRecoveryTest, UniqueColumnCheckRefusesAKeyWidenedByAnExpression) {
+  using Row = std::vector<std::optional<std::string>>;
+  const struct {
+    const char* description;
+    std::vector<Row> key_parts;
+    bool accepted;
+  } cases[] = {{"the column alone", {Row{"uk", "id"}}, true},
+               {"the column and an expression", {Row{"uk", "id"}, Row{"uk", std::nullopt}}, false}};
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.description);
+    Session session;
+    session.answers = {// A server lists only the plain column here, for both keys.
+                       {"KEY_COLUMN_USAGE", {Row{"1"}}},
+                       {"information_schema.STATISTICS", test_case.key_parts},
+                       {"SELECT COUNT(*) FROM information_schema.COLUMNS", {Row{"1"}}},
+                       {"SELECT IS_NULLABLE", {Row{"NO"}}}};
+    FakeMysqlServer server({session});
+    Connection connection(ConfigFor(server));
+    ASSERT_TRUE(connection.Connect());
+
+    auto validated = connection.ValidateUniqueColumn("app", "articles", "id");
+    EXPECT_EQ(validated.has_value(), test_case.accepted);
+    if (!validated) {
+      EXPECT_EQ(validated.error().code(), ErrorCode::kMySQLDuplicateColumn) << validated.error().to_string();
+    }
   }
 }
 
