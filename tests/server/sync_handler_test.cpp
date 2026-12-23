@@ -21,6 +21,7 @@
 #include "server/request_dispatcher.h"
 #include "server/table_catalog.h"
 #include "server/tcp_server.h"
+#include "support/handler_context.h"
 
 namespace mygramdb::server {
 
@@ -83,21 +84,9 @@ TEST_F(SyncHandlerTest, CreateWithValidArgs_Succeeds) {
   std::atomic<bool> optimization{false};
   std::atomic<bool> replication_paused{false};
 
-  HandlerContext ctx{
-      .table_catalog = nullptr,
-      .stats = *stats_,
-      .full_config = config_.get(),
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = &sync_mgr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
+  ctx.sync_manager = &sync_mgr;
 
   auto result = SyncHandler::Create(ctx, &sync_mgr);
   ASSERT_TRUE(result) << "Create failed: " << result.error().to_string();
@@ -111,21 +100,8 @@ TEST_F(SyncHandlerTest, CreateWithNullSyncManager_ReturnsError) {
   std::atomic<bool> optimization{false};
   std::atomic<bool> replication_paused{false};
 
-  HandlerContext ctx{
-      .table_catalog = nullptr,
-      .stats = *stats_,
-      .full_config = config_.get(),
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = nullptr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
 
   auto result = SyncHandler::Create(ctx, nullptr);
   ASSERT_FALSE(result);
@@ -148,21 +124,8 @@ TEST_F(SyncHandlerTest, CreateWithNullSyncManagerReturnsCorrectErrorCode) {
   std::atomic<bool> optimization{false};
   std::atomic<bool> replication_paused{false};
 
-  HandlerContext ctx{
-      .table_catalog = nullptr,
-      .stats = *stats_,
-      .full_config = config_.get(),
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = nullptr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
 
   auto result = SyncHandler::Create(ctx, nullptr);
   ASSERT_FALSE(result);
@@ -210,21 +173,10 @@ TEST_F(SyncHandlerTest, BareSyncResolvesInSingleDatabaseConfig) {
   std::atomic<bool> optimization{false};
   std::atomic<bool> replication_paused{false};
 
-  HandlerContext ctx{
-      .table_catalog = &catalog,
-      .stats = *stats_,
-      .full_config = &cfg,
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = &sync_mgr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, &cfg, "/tmp/test", dump_load, dump_save, optimization,
+                                                   replication_paused);
+  ctx.table_catalog = &catalog;
+  ctx.sync_manager = &sync_mgr;
 
   auto handler = SyncHandler::Create(ctx, &sync_mgr);
   ASSERT_TRUE(handler) << handler.error().to_string();
@@ -258,21 +210,10 @@ TEST_F(SyncHandlerTest, AnEmptyTableNameIsNotAnOmittedOne) {
   std::atomic<bool> dump_save{false};
   std::atomic<bool> optimization{false};
   std::atomic<bool> replication_paused{false};
-  HandlerContext ctx{
-      .table_catalog = &catalog,
-      .stats = *stats_,
-      .full_config = config_.get(),
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = &sync_mgr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
+  ctx.table_catalog = &catalog;
+  ctx.sync_manager = &sync_mgr;
   auto handler = SyncHandler::Create(ctx, &sync_mgr);
   ASSERT_TRUE(handler) << handler.error().to_string();
   RequestDispatcher dispatcher(ctx, ServerConfig{});
@@ -303,21 +244,10 @@ TEST_F(SyncHandlerTest, SyncRejectedWhileOptimizeInProgress) {
   std::atomic<bool> optimization{true};
   std::atomic<bool> replication_paused{false};
 
-  HandlerContext ctx{
-      .table_catalog = &catalog,
-      .stats = *stats_,
-      .full_config = config_.get(),
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = &sync_mgr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
+  ctx.table_catalog = &catalog;
+  ctx.sync_manager = &sync_mgr;
 
   auto handler = SyncHandler::Create(ctx, &sync_mgr);
   ASSERT_TRUE(handler) << handler.error().to_string();
@@ -341,21 +271,10 @@ TEST_F(SyncHandlerTest, SyncRejectedWhileDumpSaveInProgress) {
   std::atomic<bool> optimization{false};
   std::atomic<bool> replication_paused{false};
 
-  HandlerContext ctx{
-      .table_catalog = &catalog,
-      .stats = *stats_,
-      .full_config = config_.get(),
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = &sync_mgr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
+  ctx.table_catalog = &catalog;
+  ctx.sync_manager = &sync_mgr;
 
   auto handler = SyncHandler::Create(ctx, &sync_mgr);
   ASSERT_TRUE(handler) << handler.error().to_string();
@@ -379,21 +298,10 @@ TEST_F(SyncHandlerTest, SyncRejectedWhileDumpLoadInProgress) {
   std::atomic<bool> optimization{false};
   std::atomic<bool> replication_paused{false};
 
-  HandlerContext ctx{
-      .table_catalog = &catalog,
-      .stats = *stats_,
-      .full_config = config_.get(),
-      .dump_dir = "/tmp/test",
-      .dump_load_in_progress = dump_load,
-      .dump_save_in_progress = dump_save,
-      .optimization_in_progress = optimization,
-      .replication_paused_for_dump = replication_paused,
-      .binlog_reader = nullptr,
-      .sync_manager = &sync_mgr,
-      .cache_manager = nullptr,
-      .variable_manager = nullptr,
-      .dump_progress = nullptr,
-  };
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
+  ctx.table_catalog = &catalog;
+  ctx.sync_manager = &sync_mgr;
 
   auto handler = SyncHandler::Create(ctx, &sync_mgr);
   ASSERT_TRUE(handler) << handler.error().to_string();

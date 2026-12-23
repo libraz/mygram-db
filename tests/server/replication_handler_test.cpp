@@ -27,6 +27,7 @@
 #include "server/server_types.h"
 #include "server/sync_operation_manager.h"
 #include "storage/document_store.h"
+#include "support/handler_context.h"
 
 namespace mygramdb::server {
 
@@ -42,17 +43,9 @@ class ReplicationHandlerTest : public ::testing::Test {
         dump_save_in_progress_(false),
         optimization_in_progress_(false),
         replication_paused_for_dump_(false),
-        handler_ctx_{.table_catalog = nullptr,
-                     .stats = stats_,
-                     .full_config = nullptr,
-                     .dump_dir = "",
-                     .dump_load_in_progress = dump_load_in_progress_,
-                     .dump_save_in_progress = dump_save_in_progress_,
-                     .optimization_in_progress = optimization_in_progress_,
-                     .replication_paused_for_dump = replication_paused_for_dump_,
-                     .sync_manager = nullptr,
-                     .cache_manager = nullptr,
-                     .variable_manager = nullptr} {}
+        handler_ctx_(mygramdb::testing::MakeHandlerContext(stats_, nullptr, "", dump_load_in_progress_,
+                                                           dump_save_in_progress_, optimization_in_progress_,
+                                                           replication_paused_for_dump_)) {}
 
   void SetUp() override {
     spdlog::set_level(spdlog::level::off);  // Suppress logs during tests
