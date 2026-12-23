@@ -7,9 +7,14 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
+#include <chrono>
 #include <cstdio>
+#include <numeric>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <utility>
@@ -2132,7 +2137,7 @@ TEST(DocumentStoreTest, VisitNormalizedTextChunksBoundsChunkSizeAndPreservesDocI
 
   std::vector<DocId> visited;
   size_t callback_count = 0;
-  store.VisitNormalizedTextChunks(kChunkSize, [&](const std::vector<DocumentStore::NormalizedTextEntry>& chunk) {
+  store.VisitNormalizedTextChunks(kChunkSize, [&](const std::vector<DocumentStore::NormalizedTextView>& chunk) {
     ++callback_count;
     EXPECT_LE(chunk.size(), kChunkSize);
     for (const auto& entry : chunk) {
@@ -2145,24 +2150,25 @@ TEST(DocumentStoreTest, VisitNormalizedTextChunksBoundsChunkSizeAndPreservesDocI
   EXPECT_EQ(visited, *added);
 }
 
-TEST(DocumentStoreTest, VisitNormalizedTextChunksInvokesVisitorWithoutStoreLock) {
+TEST(DocumentStoreTest, VisitNormalizedTextChunksPassesStoredTextInPlaceAndStopsOnRequest) {
   DocumentStore store;
-  auto first = store.AddDocument("1", {}, "before");
-  ASSERT_TRUE(first.has_value());
+  ASSERT_TRUE(store.AddDocument("1", {}, "one").has_value());
+  ASSERT_TRUE(store.AddDocument("2", {}, "two").has_value());
 
-  size_t callback_count = 0;
-  store.VisitNormalizedTextChunks(1, [&](const std::vector<DocumentStore::NormalizedTextEntry>& chunk) {
-    ++callback_count;
-    EXPECT_EQ(chunk.size(), 1);
-    if (chunk.empty()) {
+  std::vector<const char*> addresses;
+  for (int walk = 0; walk < 2; ++walk) {
+    size_t callback_count = 0;
+    store.VisitNormalizedTextChunks(1, [&](const std::vector<DocumentStore::NormalizedTextView>& chunk) {
+      ++callback_count;
+      EXPECT_EQ(chunk.size(), 1U);
+      EXPECT_EQ(chunk.front().text, "one");
+      addresses.push_back(chunk.front().text.data());
       return false;
-    }
-    store.SetNormalizedText(chunk.front().doc_id, "after");
-    return false;
-  });
-
-  EXPECT_EQ(callback_count, 1);
-  EXPECT_EQ(store.GetNormalizedText(*first), std::optional<std::string>("after"));
+    });
+    EXPECT_EQ(callback_count, 1U);
+  }
+  ASSERT_EQ(addresses.size(), 2U);
+  EXPECT_EQ(addresses[0], addresses[1]);
 }
 
 TEST(DocumentStoreTest, VisitNormalizedTextChunksHandlesSparseIdsAtExhaustedHighWaterMark) {
@@ -2184,7 +2190,7 @@ TEST(DocumentStoreTest, VisitNormalizedTextChunksHandlesSparseIdsAtExhaustedHigh
 
   std::vector<DocId> visited;
   size_t callback_count = 0;
-  store.VisitNormalizedTextChunks(2, [&](const std::vector<DocumentStore::NormalizedTextEntry>& chunk) {
+  store.VisitNormalizedTextChunks(2, [&](const std::vector<DocumentStore::NormalizedTextView>& chunk) {
     ++callback_count;
     EXPECT_LE(chunk.size(), 2U);
     for (const auto& entry : chunk) {
@@ -2197,34 +2203,43 @@ TEST(DocumentStoreTest, VisitNormalizedTextChunksHandlesSparseIdsAtExhaustedHigh
   EXPECT_EQ(visited, (std::vector<DocId>{*first, 3, UINT32_MAX}));
 }
 
+/// A writer queued during one chunk gets the store before a later chunk, and the walk then
+/// neither returns the document it removed nor the one it added.
 TEST(DocumentStoreTest, VisitNormalizedTextChunksSkipsDeletedAndLaterAddedIds) {
   DocumentStore store;
-  const auto first = store.AddDocument("first", {}, "first text");
-  const auto second = store.AddDocument("second", {}, "second text");
-  ASSERT_TRUE(first.has_value());
-  ASSERT_TRUE(second.has_value());
+  constexpr DocId kDocumentCount = 5000;
+  for (DocId i = 1; i <= kDocumentCount; ++i) {
+    ASSERT_TRUE(store.AddDocument(std::to_string(i), {}, "text").has_value());
+  }
 
   std::vector<DocId> visited;
-  size_t callback_count = 0;
-  store.VisitNormalizedTextChunks(1, [&](const std::vector<DocumentStore::NormalizedTextEntry>& chunk) {
-    ++callback_count;
-    EXPECT_EQ(chunk.size(), 1U);
-    if (chunk.empty()) {
-      return false;
-    }
+  std::atomic<bool> writer_started{false};
+  std::optional<DocId> later;
+  std::thread writer;
+  store.VisitNormalizedTextChunks(1, [&](const std::vector<DocumentStore::NormalizedTextView>& chunk) {
     visited.push_back(chunk.front().doc_id);
-    EXPECT_TRUE(store.RemoveDocument(*second));
-    const auto later = store.AddDocument("later", {}, "later text");
-    EXPECT_TRUE(later.has_value());
-    if (!later.has_value()) {
-      return false;
+    if (!writer.joinable()) {
+      writer = std::thread([&] {
+        writer_started = true;
+        if (const auto added = store.AddDocument("later", {}, "later text")) {
+          later = *added;
+        }
+        EXPECT_TRUE(store.RemoveDocument(kDocumentCount));
+      });
+      while (!writer_started) {
+        std::this_thread::yield();
+      }
+      // Let the writer reach the store lock, which this visitor holds shared.
+      std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
-    EXPECT_EQ(*later, 3U);
     return true;
   });
+  writer.join();
 
-  EXPECT_EQ(callback_count, 1U);
-  EXPECT_EQ(visited, (std::vector<DocId>{*first}));
+  EXPECT_EQ(later, std::optional<DocId>(kDocumentCount + 1));
+  std::vector<DocId> expected(kDocumentCount - 1);
+  std::iota(expected.begin(), expected.end(), DocId{1});
+  EXPECT_EQ(visited, expected);
 }
 
 /**

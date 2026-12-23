@@ -367,36 +367,28 @@ void DocumentStore::VisitNormalizedTextChunks(size_t max_doc_ids_per_chunk,
   const uint64_t last_doc_id = end_doc_id_exclusive - 1;
   const bool dense_range = last_doc_id <= max_dense_range;
 
-  const auto append_text_if_present_locked = [this](DocId doc_id, std::vector<NormalizedTextEntry>& chunk) {
-    const auto it = doc_texts_.find(doc_id);
-    if (it != doc_texts_.end()) {
-      chunk.push_back({it->first, it->second});
+  std::vector<NormalizedTextView> chunk;
+  chunk.reserve(static_cast<size_t>(std::min<uint64_t>(max_doc_ids_per_chunk, last_doc_id)));
+  // Visits the texts of the ids doc_id_at() gives for [begin, end); false once the visitor stops.
+  const auto visit_chunk = [&](uint64_t begin, uint64_t end, const auto& doc_id_at) {
+    chunk.clear();
+    std::shared_lock lock(mutex_);
+    for (uint64_t i = begin; i < end; ++i) {
+      const auto it = doc_texts_.find(doc_id_at(i));
+      if (it != doc_texts_.end()) {
+        chunk.push_back({it->first, it->second});
+      }
     }
-  };
-  const auto visit_nonempty_chunk = [&visitor](const std::vector<NormalizedTextEntry>& chunk) {
     return chunk.empty() || visitor(chunk);
   };
 
   if (dense_range) {
-    for (uint64_t begin_doc_id = 1; begin_doc_id < end_doc_id_exclusive;) {
-      const uint64_t range_size =
-          std::min<uint64_t>(static_cast<uint64_t>(max_doc_ids_per_chunk), end_doc_id_exclusive - begin_doc_id);
-      const uint64_t end_doc_id = begin_doc_id + range_size;
-      std::vector<NormalizedTextEntry> chunk;
-      chunk.reserve(static_cast<size_t>(end_doc_id - begin_doc_id));
-      {
-        std::shared_lock lock(mutex_);
-        for (uint64_t doc_id = begin_doc_id; doc_id < end_doc_id; ++doc_id) {
-          const auto it = doc_texts_.find(static_cast<DocId>(doc_id));
-          if (it != doc_texts_.end()) {
-            chunk.push_back({it->first, it->second});
-          }
-        }
-      }
-      if (!chunk.empty() && !visitor(chunk)) {
+    for (uint64_t begin = 1; begin < end_doc_id_exclusive;) {
+      const uint64_t end = begin + std::min<uint64_t>(max_doc_ids_per_chunk, end_doc_id_exclusive - begin);
+      if (!visit_chunk(begin, end, [](uint64_t doc_id) { return static_cast<DocId>(doc_id); })) {
         return;
       }
-      begin_doc_id = end_doc_id;
+      begin = end;
     }
     return;
   }
@@ -416,16 +408,7 @@ void DocumentStore::VisitNormalizedTextChunks(size_t max_doc_ids_per_chunk,
 
   for (size_t begin = 0; begin < text_doc_ids.size();) {
     const size_t end = begin + std::min(max_doc_ids_per_chunk, text_doc_ids.size() - begin);
-    std::vector<NormalizedTextEntry> chunk;
-    chunk.reserve(end - begin);
-    {
-      std::shared_lock lock(mutex_);
-      for (size_t i = begin; i < end; ++i) {
-        append_text_if_present_locked(text_doc_ids[i], chunk);
-      }
-    }
-
-    if (!visit_nonempty_chunk(chunk)) {
+    if (!visit_chunk(begin, end, [&](uint64_t i) { return text_doc_ids[static_cast<size_t>(i)]; })) {
       return;
     }
     begin = end;

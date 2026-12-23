@@ -42,6 +42,23 @@ gtest_discover_tests(query_ast_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Substring scan tests
+
+add_executable(substring_search_test
+  substring_search_test.cpp
+)
+
+target_link_libraries(substring_search_test
+  mygramdb_query
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+gtest_discover_tests(substring_search_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Result sorter tests
 
 add_executable(result_sorter_test

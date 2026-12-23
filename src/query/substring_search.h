@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstddef>
+#include <cstring>
 #include <string_view>
 #include <vector>
 
@@ -17,7 +18,37 @@ namespace mygramdb::query {
 inline constexpr size_t kNormalizedSubstringChunkSize = 1024;
 
 /**
- * @brief Find documents containing a normalized term without materializing all texts
+ * @brief Whether @p text contains @p term, compared by bytes
+ *
+ * Searches for the last byte of the term: kana share their lead byte, so a
+ * search for the first one stops at almost every character. Between valid UTF-8
+ * strings a byte match always falls on character boundaries.
+ */
+inline bool ContainsBytes(std::string_view text, std::string_view term) {
+  if (term.empty()) {
+    return true;
+  }
+  if (term.size() > text.size()) {
+    return false;
+  }
+  const size_t prefix_size = term.size() - 1;
+  const char* const end = text.data() + text.size();
+  const char* candidate = text.data() + prefix_size;
+  while (candidate != end) {
+    candidate = static_cast<const char*>(std::memchr(candidate, term.back(), static_cast<size_t>(end - candidate)));
+    if (candidate == nullptr) {
+      return false;
+    }
+    if (std::memcmp(candidate - prefix_size, term.data(), prefix_size) == 0) {
+      return true;
+    }
+    ++candidate;
+  }
+  return false;
+}
+
+/**
+ * @brief Find documents containing a normalized term, reading the stored texts in place
  *
  * Results are returned in ascending DocID order.
  */
@@ -30,9 +61,9 @@ inline std::vector<storage::DocId> SearchNormalizedSubstring(std::string_view no
 
   std::vector<storage::DocId> matches;
   doc_store.VisitNormalizedTextChunks(chunk_size,
-                                      [&](const std::vector<storage::DocumentStore::NormalizedTextEntry>& chunk) {
+                                      [&](const std::vector<storage::DocumentStore::NormalizedTextView>& chunk) {
                                         for (const auto& entry : chunk) {
-                                          if (entry.text.find(normalized_term) != std::string::npos) {
+                                          if (ContainsBytes(entry.text, normalized_term)) {
                                             matches.push_back(entry.doc_id);
                                           }
                                         }

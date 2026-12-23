@@ -140,12 +140,13 @@ struct DocumentFilterValues {
  */
 class DocumentStore {
  public:
-  struct NormalizedTextEntry {
+  /// A stored normalized text, valid only during the visitor call it is passed to.
+  struct NormalizedTextView {
     DocId doc_id;
-    std::string text;
+    std::string_view text;
   };
 
-  using NormalizedTextChunkVisitor = std::function<bool(const std::vector<NormalizedTextEntry>&)>;
+  using NormalizedTextChunkVisitor = std::function<bool(const std::vector<NormalizedTextView>&)>;
 
   /// Receives the position in the requested DocID list, the DocID, and its
   /// normalized text — nullptr when the document has no stored text. Return
@@ -463,12 +464,13 @@ class DocumentStore {
                                const SelectedNormalizedTextVisitor& visitor) const;
 
   /**
-   * @brief Visit stored normalized texts in bounded DocID chunks
+   * @brief Visit stored normalized texts in place, in bounded DocID chunks
    *
-   * The DocID high-water mark is captured when iteration starts, and each
-   * chunk copies at most @p max_doc_ids_per_chunk texts before invoking the
-   * visitor without the store mutex. Texts removed before their chunk is read
-   * are skipped. Returning false stops iteration.
+   * The visitor runs under the store's shared lock, which is released between
+   * chunks: it must not call back into the store and must not block.
+   *
+   * The DocID high-water mark is captured when iteration starts. Texts removed
+   * before their chunk is read are skipped. Returning false stops iteration.
    *
    * @param max_doc_ids_per_chunk Maximum DocID span or candidate count fetched per chunk (0 = no visit)
    * @param visitor Callback invoked for each non-empty chunk
