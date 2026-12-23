@@ -80,12 +80,10 @@ class ReactorIntegrationTest : public ::testing::Test {
     spdlog::set_level(spdlog::level::debug);  // Enable debug logs for reactor diagnostics
     auto index = std::make_unique<index::Index>(2, 1);
     auto doc_store = std::make_unique<storage::DocumentStore>();
-    table_ctx_ = std::make_unique<TableContext>(TableContext{
-        .name = "t",
-        .config = config::TableConfig{},
-        .index = std::move(index),
-        .doc_store = std::move(doc_store),
-    });
+    table_ctx_ = std::make_unique<TableContext>();
+    table_ctx_->name = "t";
+    table_ctx_->index = std::move(index);
+    table_ctx_->doc_store = std::move(doc_store);
     table_contexts_["t"] = table_ctx_.get();
   }
 
@@ -309,7 +307,7 @@ TEST_F(ReactorIntegrationTest, InfoCommandRoundtrip) {
   std::string resp = RecvLine(s);
   EXPECT_EQ(resp.substr(0, 7), "OK INFO") << "Unexpected response: " << resp;
   close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -337,7 +335,7 @@ TEST_F(ReactorIntegrationTest, MultipleSequentialCommands) {
   }
 
   close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -369,7 +367,7 @@ TEST_F(ReactorIntegrationTest, PersistentConnectionPipelining) {
   }
 
   close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -433,7 +431,7 @@ TEST_F(ReactorIntegrationTest, ConcurrentClients100) {
     t.join();
 
   EXPECT_EQ(failures.load(), 0) << failures.load() << " out of " << kClients << " clients encountered errors";
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -521,7 +519,7 @@ TEST_F(ReactorIntegrationTest, ConcurrentClientsMany) {
     t.join();
 
   EXPECT_EQ(failures.load(), 0) << failures.load() << " out of " << max_clients << " clients failed";
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -565,7 +563,7 @@ TEST_F(ReactorIntegrationTest, ClientDisconnectMidRequest) {
   EXPECT_EQ(resp.substr(0, 7), "OK INFO") << "Second client got: " << resp;
   close(s2);
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -614,7 +612,7 @@ TEST_F(ReactorIntegrationTest, ClientDisconnectDuringResponse) {
   EXPECT_EQ(resp.substr(0, 7), "OK INFO") << "Post-EPIPE client got: " << resp;
   close(s2);
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -651,7 +649,7 @@ TEST_F(ReactorIntegrationTest, GracefulShutdownWithActiveClients) {
   // Stop in a separate thread; measure elapsed time
   std::atomic<bool> stop_done{false};
   std::thread stopper([&]() {
-    server->Stop();
+    EXPECT_TRUE(server->Stop());
     stop_done.store(true, std::memory_order_release);
   });
 
@@ -697,7 +695,7 @@ TEST_F(ReactorIntegrationTest, BackendIsReactor) {
   EXPECT_EQ(RecvLine(s).substr(0, 7), "OK INFO");
   close(s);
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -746,7 +744,7 @@ TEST_F(ReactorIntegrationTest, ReactorModeDoesNotStarvePersistentFleet) {
   close(late);
   for (int s : pinned)
     close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -855,7 +853,7 @@ TEST_F(ReactorIntegrationTest, ClientSendsLargeFrame) {
   EXPECT_EQ(RecvLine(s3, 30000).substr(0, 7), "OK INFO");
   close(s3);
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -1007,7 +1005,7 @@ TEST_F(ReactorIntegrationTest, WriteBackpressureHandledGracefully) {
                            << "despite piling up responses against a 64 KiB write queue cap";
 
   close(slow);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -1105,7 +1103,7 @@ TEST_F(ReactorIntegrationTest, ManyIdleConnectionsDoNotBlockActiveClient) {
   close(active);
   for (int s : idle_socks)
     close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ============================================================================
@@ -1167,7 +1165,7 @@ TEST_F(ReactorIntegrationTest, RateLimitEnforcedInReactorMode) {
                              "expected connection 2 to be closed without a response, but got: "
                           << r2;
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 TEST_F(ReactorIntegrationTest, RateLimitConsumesTokensAcrossCommandsOnOneTcpConnection) {
@@ -1206,7 +1204,7 @@ TEST_F(ReactorIntegrationTest, RateLimitConsumesTokensAcrossCommandsOnOneTcpConn
   EXPECT_EQ(r2, "ERROR 6030 Rate limit exceeded") << "third command on the same TCP connection must be rate limited";
 
   close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ----------------------------------------------------------------------------
@@ -1266,7 +1264,7 @@ TEST_F(ReactorIntegrationTest, MaxQueryLengthEnforcedInReactorMode) {
   EXPECT_FALSE(is_ok_response) << "max_query_length=" << cfg.max_query_length
                                << " but reactor accepted a 4 KiB query and returned: " << resp;
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ----------------------------------------------------------------------------
@@ -1347,7 +1345,7 @@ TEST_F(ReactorIntegrationTest, UnixSocketServedUnderReactorDefault) {
   EXPECT_FALSE(out.empty()) << "UDS client received no response";
   EXPECT_EQ(out.substr(0, 7), "OK INFO") << "UDS INFO response was not OK INFO: " << out;
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
   // Best-effort socket file cleanup.
   std::filesystem::remove(sock_path, ec);
 }
@@ -1391,7 +1389,7 @@ TEST_F(ReactorIntegrationTest, HalfCloseStillReceivesResponse) {
     EXPECT_EQ(out.substr(0, 7), "OK INFO") << "Unexpected INFO response after half-close: " << out.substr(0, 64);
   }
 
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 }  // namespace mygramdb::server

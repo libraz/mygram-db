@@ -44,12 +44,10 @@ class ThreadPoolSaturationTest : public ::testing::Test {
   void SetUp() override {
     auto index = std::make_unique<index::Index>(2, 1);
     auto doc_store = std::make_unique<storage::DocumentStore>();
-    table_ctx_ = std::make_unique<TableContext>(TableContext{
-        .name = "t",
-        .config = config::TableConfig{},
-        .index = std::move(index),
-        .doc_store = std::move(doc_store),
-    });
+    table_ctx_ = std::make_unique<TableContext>();
+    table_ctx_->name = "t";
+    table_ctx_->index = std::move(index);
+    table_ctx_->doc_store = std::move(doc_store);
     table_contexts_["t"] = table_ctx_.get();
   }
 
@@ -227,7 +225,7 @@ TEST_F(ThreadPoolSaturationTest, LateClientServedDespitePinnedIdleClientsInDefau
   for (int s : pinned) {
     close(s);
   }
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 /**
@@ -283,7 +281,7 @@ TEST_F(ThreadPoolSaturationTest, DefaultAutoSizeServesManyPersistentClients) {
   for (int s : pinned) {
     close(s);
   }
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 }  // namespace mygramdb::server

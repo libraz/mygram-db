@@ -55,12 +55,10 @@ class ReactorStarvationRegressionTest : public ::testing::Test {
 
     auto index = std::make_unique<index::Index>(2, 1);
     auto doc_store = std::make_unique<storage::DocumentStore>();
-    table_ctx_ = std::make_unique<TableContext>(TableContext{
-        .name = "t",
-        .config = config::TableConfig{},
-        .index = std::move(index),
-        .doc_store = std::move(doc_store),
-    });
+    table_ctx_ = std::make_unique<TableContext>();
+    table_ctx_->name = "t";
+    table_ctx_->index = std::move(index);
+    table_ctx_->doc_store = std::move(doc_store);
     table_contexts_["t"] = table_ctx_.get();
   }
 
@@ -261,7 +259,7 @@ TEST_F(ReactorStarvationRegressionTest, ReactorServesPersistentFleetWithoutStarv
   if (pin_failures > 0) {
     for (int s : pinned)
       close(s);
-    server->Stop();
+    EXPECT_TRUE(server->Stop());
     GTEST_SKIP() << "Could only open " << pinned.size() << " of " << kPinnedClients
                  << " pinned client sockets (fd budget?). Skipping.";
   }
@@ -321,7 +319,7 @@ TEST_F(ReactorStarvationRegressionTest, ReactorServesPersistentFleetWithoutStarv
   close(late);
   for (int s : pinned)
     close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 // ---------------------------------------------------------------------------
@@ -365,7 +363,7 @@ TEST_F(ReactorStarvationRegressionTest, ReactorHighConcurrencyShowsNoQueueFull) 
   if (static_cast<int>(clients.size()) < kClients) {
     for (int s : clients)
       close(s);
-    server->Stop();
+    EXPECT_TRUE(server->Stop());
     GTEST_SKIP() << "Could only open " << clients.size() << " of " << kClients << " client sockets (fd budget?).";
   }
 
@@ -429,7 +427,7 @@ TEST_F(ReactorStarvationRegressionTest, ReactorHighConcurrencyShowsNoQueueFull) 
   // Cleanup
   for (int s : clients)
     close(s);
-  server->Stop();
+  EXPECT_TRUE(server->Stop());
 }
 
 }  // namespace mygramdb::server
