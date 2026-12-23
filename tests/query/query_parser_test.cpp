@@ -1903,7 +1903,7 @@ TEST(QueryParserTest, ParsePerformanceWithOptimization) {
 
   // Warm up
   for (int i = 0; i < 100; ++i) {
-    parser.Parse("SEARCH posts hello");
+    ASSERT_TRUE(parser.Parse("SEARCH posts hello"));
   }
 
   // Measure parsing performance

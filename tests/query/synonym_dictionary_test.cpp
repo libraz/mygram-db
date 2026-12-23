@@ -120,7 +120,7 @@ TEST_F(SynonymDictionaryTest, LoadFromWindowsCrlfKeepsFinalSynonymQueryable) {
 TEST_F(SynonymDictionaryTest, ExpandReturnsGroup) {
   auto path = CreateTempTSV("nyc\tnew york city\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
 
   auto expanded = dict.Expand("nyc");
   EXPECT_EQ(expanded.size(), 2);
@@ -132,7 +132,7 @@ TEST_F(SynonymDictionaryTest, ExpandReturnsGroup) {
 TEST_F(SynonymDictionaryTest, ExpandBidirectional) {
   auto path = CreateTempTSV("nyc\tnew york city\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
 
   auto from_nyc = dict.Expand("nyc");
   auto from_nycity = dict.Expand("new york city");
@@ -142,7 +142,7 @@ TEST_F(SynonymDictionaryTest, ExpandBidirectional) {
 TEST_F(SynonymDictionaryTest, ExpandUnknownTerm) {
   auto path = CreateTempTSV("nyc\tnew york city\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
 
   auto expanded = dict.Expand("unknown");
   ASSERT_EQ(expanded.size(), 1);
@@ -152,7 +152,7 @@ TEST_F(SynonymDictionaryTest, ExpandUnknownTerm) {
 TEST_F(SynonymDictionaryTest, NormalizationApplied) {
   auto path = CreateTempTSV("NYC\tNew York City\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, LowerNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, LowerNormalizer));
 
   auto expanded = dict.Expand("nyc");
   EXPECT_EQ(expanded.size(), 2);
@@ -163,7 +163,7 @@ TEST_F(SynonymDictionaryTest, NormalizationApplied) {
 TEST_F(SynonymDictionaryTest, MultipleGroups) {
   auto path = CreateTempTSV("nyc\tnew york city\ntokyo\t\xe6\x9d\xb1\xe4\xba\xac\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
 
   EXPECT_EQ(dict.GroupCount(), 2);
   EXPECT_EQ(dict.TermCount(), 4);
@@ -186,14 +186,14 @@ TEST_F(SynonymDictionaryTest, EmptyFile) {
 TEST_F(SynonymDictionaryTest, CommentsAndEmptyLines) {
   auto path = CreateTempTSV("# Comment\n\nnyc\tnew york city\n# Another comment\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
   EXPECT_EQ(dict.GroupCount(), 1);
 }
 
 TEST_F(SynonymDictionaryTest, SingleTermLineSkipped) {
   auto path = CreateTempTSV("alone\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
   EXPECT_TRUE(dict.IsEmpty());
 }
 
@@ -221,7 +221,7 @@ TEST_F(SynonymDictionaryTest, UnreadablePathReportsConfigurationRange) {
 TEST_F(SynonymDictionaryTest, Clear) {
   auto path = CreateTempTSV("nyc\tnew york city\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
   EXPECT_FALSE(dict.IsEmpty());
 
   dict.Clear();
@@ -233,7 +233,7 @@ TEST_F(SynonymDictionaryTest, Clear) {
 TEST_F(SynonymDictionaryTest, DuplicateTermsInGroupDeduped) {
   auto path = CreateTempTSV("nyc\tnyc\tnew york city\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
 
   EXPECT_EQ(dict.GroupCount(), 1);
   EXPECT_EQ(dict.TermCount(), 2);
@@ -256,7 +256,7 @@ TEST_F(SynonymDictionaryTest, GroupCapAppliesAfterDeduplication) {
 TEST_F(SynonymDictionaryTest, MoveConstructor) {
   auto path = CreateTempTSV("nyc\tnew york city\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
 
   SynonymDictionary dict2(std::move(dict));
   EXPECT_EQ(dict2.GroupCount(), 1);
@@ -269,7 +269,7 @@ TEST_F(SynonymDictionaryTest, MoveConstructor) {
 TEST_F(SynonymDictionaryTest, MoveAssignment) {
   auto path = CreateTempTSV("nyc\tnew york city\n");
   SynonymDictionary dict;
-  dict.LoadFromFile(path, IdentityNormalizer);
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer));
 
   SynonymDictionary dict2;
   dict2 = std::move(dict);
