@@ -77,10 +77,7 @@ class OperationCoordinator {
    * pause replication, serialize/replace live stores, or rebuild index state;
    * allowing any pair to overlap would expose a partial snapshot or race two
    * writers. Read-only status/verify commands do not enter this coordinator.
-   */
-  [[nodiscard]] std::optional<Token> TryAcquire(LongOperation type, std::string detail = {});
-
-  /**
+   *
    * Admit @p type, or explain the refusal of @p action ("start replication").
    *
    * Once blocked for shutdown the code is kServerShuttingDown. Otherwise it is
@@ -92,7 +89,6 @@ class OperationCoordinator {
                                                                              std::string detail = {});
 
   [[nodiscard]] std::optional<ActiveOperation> GetActive() const;
-  [[nodiscard]] std::string DescribeActive() const;
 
   /** Prevent all new long-running work while allowing an existing token to drain. */
   void BlockNewOperationsForShutdown(std::atomic<bool>* shutdown_flag = nullptr);
@@ -120,8 +116,6 @@ class OperationCoordinator {
 
  private:
   void Release(uint64_t generation);
-  std::optional<Token> TryAcquireLocked(LongOperation type, std::string detail);
-  std::string DescribeActiveLocked() const;
 
   mutable std::mutex mutex_;
   std::condition_variable idle_cv_;

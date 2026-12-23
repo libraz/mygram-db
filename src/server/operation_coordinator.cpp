@@ -13,11 +13,6 @@ void OperationCoordinator::Token::Release() {
   generation_ = 0;
 }
 
-std::optional<OperationCoordinator::Token> OperationCoordinator::TryAcquire(LongOperation type, std::string detail) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return TryAcquireLocked(type, std::move(detail));
-}
-
 mygram::utils::Expected<OperationCoordinator::Token, mygram::utils::Error> OperationCoordinator::Acquire(
     LongOperation type, std::string_view action, std::string detail) {
   using mygram::utils::ErrorCode;
@@ -29,9 +24,10 @@ mygram::utils::Expected<OperationCoordinator::Token, mygram::utils::Error> Opera
     const std::string target = detail.empty() ? "" : " for '" + detail + "'";
     return MakeUnexpected(MakeError(ErrorCode::kServerShuttingDown, refusal + target + ": server is shutting down"));
   }
-  auto token = TryAcquireLocked(type, std::move(detail));
-  if (token.has_value()) {
-    return std::move(*token);
+  if (!active_.has_value()) {
+    active_ = ActiveOperation{type, std::move(detail)};
+    active_generation_ = next_generation_++;
+    return Token(this, active_generation_);
   }
   const bool held_by_sync = active_->type == LongOperation::kSync;
   const auto code =
@@ -40,42 +36,13 @@ mygram::utils::Expected<OperationCoordinator::Token, mygram::utils::Error> Opera
   if (held_by_sync && type != LongOperation::kSync && type != LongOperation::kReplicationStop) {
     return MakeUnexpected(MakeError(code, refusal + " while SYNC is in progress for tables: " + active_->detail));
   }
-  return MakeUnexpected(MakeError(code, refusal + " while " + DescribeActiveLocked() + " is in progress"));
-}
-
-std::optional<OperationCoordinator::Token> OperationCoordinator::TryAcquireLocked(LongOperation type,
-                                                                                  std::string detail) {
-  if (shutdown_blocked_ || active_.has_value()) {
-    return std::nullopt;
-  }
-  const uint64_t generation = next_generation_++;
-  active_ = ActiveOperation{type, std::move(detail)};
-  active_generation_ = generation;
-  return Token(this, generation);
+  const std::string holder = active_->detail.empty() ? "" : " (" + active_->detail + ")";
+  return MakeUnexpected(MakeError(code, refusal + " while " + Name(active_->type) + holder + " is in progress"));
 }
 
 std::optional<OperationCoordinator::ActiveOperation> OperationCoordinator::GetActive() const {
   std::lock_guard<std::mutex> lock(mutex_);
   return active_;
-}
-
-std::string OperationCoordinator::DescribeActive() const {
-  std::lock_guard<std::mutex> lock(mutex_);
-  return DescribeActiveLocked();
-}
-
-std::string OperationCoordinator::DescribeActiveLocked() const {
-  if (shutdown_blocked_) {
-    return "server shutdown";
-  }
-  if (!active_.has_value()) {
-    return "another long-running operation";
-  }
-  std::string description = Name(active_->type);
-  if (!active_->detail.empty()) {
-    description += " (" + active_->detail + ")";
-  }
-  return description;
 }
 
 void OperationCoordinator::BlockNewOperationsForShutdown(std::atomic<bool>* shutdown_flag) {

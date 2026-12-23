@@ -112,8 +112,8 @@ TEST(ServerOrchestratorShutdownTest, DestructionAfterStopTimeoutKeepsTcpCallback
   auto* tcp_server = orchestrator->GetTcpServerForTesting();
   ASSERT_NE(tcp_server, nullptr);
   const uint16_t port = tcp_server->GetPort();
-  auto held_operation =
-      tcp_server->GetOperationCoordinator()->TryAcquire(mygramdb::server::LongOperation::kOptimize, "held by test");
+  auto held_operation = tcp_server->GetOperationCoordinator()->Acquire(mygramdb::server::LongOperation::kOptimize,
+                                                                       "hold", "held by test");
   ASSERT_TRUE(held_operation.has_value());
 
   EXPECT_FALSE(orchestrator->Stop()) << "Stop() must time out while a long operation is held";
@@ -126,7 +126,7 @@ TEST(ServerOrchestratorShutdownTest, DestructionAfterStopTimeoutKeepsTcpCallback
   const std::string set_reply = SendTcpCommand(port, "SET api.default_limit = 50");
   EXPECT_NE(set_reply.find("OK"), std::string::npos) << set_reply;
 
-  held_operation.reset();
+  held_operation->Release();
   destroyer.join();
   std::filesystem::remove_all(dump_dir);
 }

@@ -30,7 +30,7 @@ void ExpectExactlyOneAccepted(LongOperation first, LongOperation second) {
     while (!start.load(std::memory_order_acquire)) {
       std::this_thread::yield();
     }
-    auto token = coordinator.TryAcquire(operation);
+    auto token = coordinator.Acquire(operation, "run");
     if (token.has_value()) {
       accepted.fetch_add(1, std::memory_order_relaxed);
       mutations.fetch_add(1, std::memory_order_relaxed);
@@ -154,37 +154,38 @@ TEST(OperationCoordinatorTest, StatefulOperationMatrixAcceptsExactlyOneConcurren
 
 TEST(OperationCoordinatorTest, TokenReleaseMakesNextOperationEligible) {
   OperationCoordinator coordinator;
-  auto sync = coordinator.TryAcquire(LongOperation::kSync, "articles");
+  auto sync = coordinator.Acquire(LongOperation::kSync, "run", "articles");
   ASSERT_TRUE(sync.has_value());
-  EXPECT_FALSE(coordinator.TryAcquire(LongOperation::kDumpLoad).has_value());
+  EXPECT_FALSE(coordinator.Acquire(LongOperation::kDumpLoad, "run").has_value());
   sync->Release();
-  EXPECT_TRUE(coordinator.TryAcquire(LongOperation::kDumpLoad).has_value());
+  EXPECT_TRUE(coordinator.Acquire(LongOperation::kDumpLoad, "run").has_value());
 }
 
 TEST(OperationCoordinatorTest, ShutdownAdmissionBlockIsPersistent) {
   OperationCoordinator coordinator;
   coordinator.BlockNewOperationsForShutdown();
-  EXPECT_FALSE(coordinator.TryAcquire(LongOperation::kSync).has_value());
-  EXPECT_FALSE(coordinator.TryAcquire(LongOperation::kDumpSave).has_value());
-  EXPECT_EQ(coordinator.DescribeActive(), "server shutdown");
+  EXPECT_FALSE(coordinator.Acquire(LongOperation::kSync, "run").has_value());
+  const auto refused = coordinator.Acquire(LongOperation::kDumpSave, "run");
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code(), mygram::utils::ErrorCode::kServerShuttingDown);
 }
 
 TEST(OperationCoordinatorTest, StartupReopensAdmissionOnlyAfterTheActiveTokenDrains) {
   OperationCoordinator coordinator;
   std::atomic<bool> shutdown_requested{false};
-  auto old_token = coordinator.TryAcquire(LongOperation::kDumpSave, "before restart");
+  auto old_token = coordinator.Acquire(LongOperation::kDumpSave, "run", "before restart");
   ASSERT_TRUE(old_token.has_value());
 
   coordinator.BlockNewOperationsForShutdown(&shutdown_requested);
   EXPECT_FALSE(coordinator.ReopenForStartup(&shutdown_requested));
   EXPECT_TRUE(shutdown_requested.load(std::memory_order_acquire));
-  EXPECT_FALSE(coordinator.TryAcquire(LongOperation::kSync).has_value());
+  EXPECT_FALSE(coordinator.Acquire(LongOperation::kSync, "run").has_value());
 
   old_token->Release();
   ASSERT_TRUE(coordinator.ReopenForStartup(&shutdown_requested));
   EXPECT_FALSE(shutdown_requested.load(std::memory_order_acquire));
 
-  auto new_token = coordinator.TryAcquire(LongOperation::kSync, "after restart");
+  auto new_token = coordinator.Acquire(LongOperation::kSync, "run", "after restart");
   ASSERT_TRUE(new_token.has_value());
   old_token->Release();
   const auto active = coordinator.GetActive();
@@ -200,13 +201,14 @@ TEST(OperationCoordinatorTest, ShutdownPublicationClosesAdmissionAndPublishesFla
   coordinator.BlockNewOperationsForShutdown(&shutting_down);
 
   EXPECT_TRUE(shutting_down.load(std::memory_order_acquire));
-  EXPECT_FALSE(coordinator.TryAcquire(LongOperation::kDumpSave).has_value());
-  EXPECT_EQ(coordinator.DescribeActive(), "server shutdown");
+  const auto refused = coordinator.Acquire(LongOperation::kDumpSave, "run");
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code(), mygram::utils::ErrorCode::kServerShuttingDown);
 }
 
 TEST(OperationCoordinatorTest, WaitForIdleCompletesWhenTheActiveTokenIsReleased) {
   OperationCoordinator coordinator;
-  auto token = coordinator.TryAcquire(LongOperation::kDumpSave);
+  auto token = coordinator.Acquire(LongOperation::kDumpSave, "run");
   ASSERT_TRUE(token.has_value());
   coordinator.BlockNewOperationsForShutdown();
 
@@ -220,7 +222,7 @@ TEST(OperationCoordinatorTest, WaitForIdleCompletesWhenTheActiveTokenIsReleased)
 
 TEST(OperationCoordinatorTest, WaitForIdleTimesOutWhileATokenRemainsActive) {
   OperationCoordinator coordinator;
-  auto token = coordinator.TryAcquire(LongOperation::kSync, "users");
+  auto token = coordinator.Acquire(LongOperation::kSync, "run", "users");
   ASSERT_TRUE(token.has_value());
   coordinator.BlockNewOperationsForShutdown();
 

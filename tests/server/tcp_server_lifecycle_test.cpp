@@ -345,7 +345,7 @@ TEST_F(TcpServerLifecycleTest, RestartAfterSuccessfulStopReopensAdmissionForReal
   auto* coordinator = server_->GetOperationCoordinator();
   ASSERT_NE(coordinator, nullptr);
   ASSERT_TRUE(server_->Stop());
-  EXPECT_FALSE(coordinator->TryAcquire(LongOperation::kDumpSave).has_value());
+  EXPECT_FALSE(coordinator->Acquire(LongOperation::kDumpSave, "save").has_value());
 
   auto restarted = server_->Start();
   ASSERT_TRUE(restarted) << restarted.error().to_string();
@@ -379,8 +379,9 @@ TEST_F(TcpServerLifecycleTest, SyncDrainTimeoutReturnsErrorWithoutTearingDownNet
   auto restart_while_stop_incomplete = server_->Start();
   ASSERT_FALSE(restart_while_stop_incomplete);
   EXPECT_EQ(restart_while_stop_incomplete.error().code(), mygram::utils::ErrorCode::kNetworkAlreadyRunning);
-  EXPECT_EQ(server_->GetOperationCoordinator()->DescribeActive(), "server shutdown");
-  EXPECT_FALSE(server_->GetOperationCoordinator()->TryAcquire(LongOperation::kDumpSave).has_value());
+  const auto refused = server_->GetOperationCoordinator()->Acquire(LongOperation::kDumpSave, "save");
+  ASSERT_FALSE(refused.has_value());
+  EXPECT_EQ(refused.error().code(), mygram::utils::ErrorCode::kServerShuttingDown);
 
   server_->SetSyncShutdownWaitHookForTest([](int) { return true; });
   auto retry_stop = server_->Stop();
@@ -486,17 +487,19 @@ TEST_F(TcpServerLifecycleTest, StopWaitsForDumpAdmittedBeforeWorkerPublication) 
     stop_finished.store(true, std::memory_order_release);
   });
 
+  // The held DUMP SAVE refuses this SYNC too, so only the code tells that admission is closed.
+  const auto refused_for_shutdown = [coordinator] {
+    const auto refused = coordinator->Acquire(LongOperation::kSync, "sync");
+    return !refused.has_value() && refused.error().code() == mygram::utils::ErrorCode::kServerShuttingDown;
+  };
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (coordinator->DescribeActive() != "server shutdown" && std::chrono::steady_clock::now() < deadline &&
+  while (!refused_for_shutdown() && std::chrono::steady_clock::now() < deadline &&
          !stop_finished.load(std::memory_order_acquire)) {
     std::this_thread::yield();
   }
-  const bool shutdown_announced = coordinator->DescribeActive() == "server shutdown";
-  EXPECT_TRUE(shutdown_announced) << "Stop must close coordinator admission before draining workers";
+  EXPECT_TRUE(refused_for_shutdown()) << "Stop must close coordinator admission before draining workers";
   EXPECT_FALSE(stop_finished.load(std::memory_order_acquire))
       << "Stop returned while an already-admitted DUMP SAVE had not published its worker";
-  EXPECT_FALSE(coordinator->TryAcquire(LongOperation::kSync).has_value())
-      << "shutdown must reject new coordinator operations";
   EXPECT_FALSE(request_finished.load(std::memory_order_acquire))
       << "the admitted request is still held at the worker-publication boundary";
 
