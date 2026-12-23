@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Verify that the real server reaches the post-fork daemon process.
+# Verify that the real server reaches the post-fork daemon process and that its
+# log holds one JSON object per line from the first line to the last.
 
 set -euo pipefail
 
@@ -56,23 +57,41 @@ dump:
   dir: "$TEST_DUMP_DIR"
 logging:
   level: "info"
-  format: "json"
+  format: "jsonl"
   file: "$TEST_LOG"
 EOF
 
 "$MYGRAMDB_BIN" --daemon --config "$TEST_CONFIG"
 
-for _ in {1..100}; do
-  DAEMON_PIDS=$(pgrep -f "$MYGRAMDB_BIN.*$TEST_CONFIG" 2>/dev/null || true)
-  if [[ -n "$DAEMON_PIDS" ]]; then
-    echo "daemon grandchild is running: $DAEMON_PIDS"
-    exit 0
+fail() {
+  echo "$1" >&2
+  if [[ -f "$TEST_LOG" ]]; then
+    sed -n '1,120p' "$TEST_LOG" >&2
   fi
-  sleep 0.05
-done
+  exit 1
+}
 
-echo "daemon grandchild was not observed after the launcher exited" >&2
-if [[ -f "$TEST_LOG" ]]; then
-  sed -n '1,120p' "$TEST_LOG" >&2
+wait_for() {
+  for _ in {1..100}; do
+    if "$@"; then
+      return 0
+    fi
+    sleep 0.05
+  done
+  return 1
+}
+
+daemon_pids() { pgrep -f "$MYGRAMDB_BIN.*$TEST_CONFIG"; }
+logged() { grep -qs "\"event\":\"$1\"" "$TEST_LOG"; }
+stopped() { ! daemon_pids >/dev/null; }
+
+wait_for daemon_pids || fail "daemon grandchild was not observed after the launcher exited"
+wait_for logged "server_listening" || fail "the daemon did not log that it is listening"
+# shellcheck disable=SC2046 # pgrep intentionally returns a whitespace-separated PID list.
+kill $(daemon_pids)
+wait_for stopped || fail "the daemon did not stop on SIGTERM"
+
+logged "config_loaded" || fail "lines logged before the configuration was applied are missing"
+if grep -vE '^\{"time":"[^"]+","level":"[a-z]+",.+\}$' "$TEST_LOG" >&2; then
+  fail "the lines above are not JSON objects with a time and a level"
 fi
-exit 1
