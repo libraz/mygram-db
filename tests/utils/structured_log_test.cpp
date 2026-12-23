@@ -6,43 +6,22 @@
 #include "utils/structured_log.h"
 
 #include <gtest/gtest.h>
-#include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
-#include <sstream>
+#include "support/log_capture.h"
 
 using namespace mygramdb::utils;
 
 /**
  * @brief Test fixture for structured logging tests
  *
- * Captures log output to a stringstream for verification.
+ * Captures log output for verification.
  */
 class StructuredLogTest : public ::testing::Test {
  protected:
-  std::ostringstream log_stream_;
-  std::shared_ptr<spdlog::logger> original_logger_;
+  mygramdb::testing::LogCapture log_capture_{spdlog::level::info};
 
-  void SetUp() override {
-    // Save original logger
-    original_logger_ = spdlog::default_logger();
-
-    // Create logger that writes to stringstream
-    auto sink = std::make_shared<spdlog::sinks::ostream_sink_mt>(log_stream_);
-    auto logger = std::make_shared<spdlog::logger>("test", sink);
-    logger->set_pattern("%v");  // Only log the message, no timestamp/level
-    spdlog::set_default_logger(logger);
-  }
-
-  void TearDown() override {
-    // Restore original logger
-    spdlog::set_default_logger(original_logger_);
-  }
-
-  std::string GetLogOutput() {
-    spdlog::default_logger()->flush();
-    return log_stream_.str();
-  }
+  std::string GetLogOutput() { return log_capture_.Text(); }
 };
 
 /**

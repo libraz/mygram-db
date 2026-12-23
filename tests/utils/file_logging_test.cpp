@@ -15,6 +15,8 @@
 #include <stdexcept>
 #include <string>
 
+#include "support/log_capture.h"
+
 namespace {
 
 /**
@@ -201,14 +203,20 @@ TEST(FileLoggingTest, SwitchToFileLogger) {
   std::filesystem::remove(log_file);
 
   try {
+    const auto original_logger = spdlog::default_logger();
+
     // Start with default logger (stdout)
     spdlog::info("This goes to stdout");
 
     // Switch to file logger
-    auto file_logger = spdlog::basic_logger_mt("mygramdb", log_file);
-    spdlog::set_default_logger(file_logger);
-    spdlog::info("This goes to file");
-    file_logger->flush();
+    {
+      auto file_logger = spdlog::basic_logger_mt("mygramdb", log_file);
+      mygramdb::testing::ScopedDefaultLogger scope(file_logger);
+      spdlog::info("This goes to file");
+      file_logger->flush();
+    }
+    EXPECT_EQ(spdlog::default_logger(), original_logger);
+    EXPECT_EQ(spdlog::get("mygramdb"), nullptr);
 
     // Verify file content
     std::string content = ReadFileContent(log_file);
@@ -216,8 +224,6 @@ TEST(FileLoggingTest, SwitchToFileLogger) {
     EXPECT_EQ(content.find("This goes to stdout"), std::string::npos);  // Should not be in file
 
     // Cleanup
-    spdlog::set_default_logger(spdlog::default_logger());
-    spdlog::drop("mygramdb");
     std::filesystem::remove(log_file);
   } catch (const spdlog::spdlog_ex& ex) {
     FAIL() << "spdlog exception: " << ex.what();

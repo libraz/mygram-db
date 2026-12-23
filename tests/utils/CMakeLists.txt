@@ -147,6 +147,20 @@ gtest_discover_tests(structured_log_test
   DISCOVERY_TIMEOUT 30
 )
 
+add_executable(log_capture_test
+  log_capture_test.cpp
+)
+
+target_link_libraries(log_capture_test PRIVATE
+  spdlog::spdlog
+  GTest::gtest_main
+)
+
+gtest_discover_tests(log_capture_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 add_executable(datetime_converter_test
   datetime_converter_test.cpp
 )
