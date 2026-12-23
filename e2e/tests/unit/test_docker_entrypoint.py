@@ -1,8 +1,8 @@
-"""Unit tests for the container entrypoint's configuration generation.
+"""Unit tests for the container entrypoint.
 
 The script is executed directly with /bin/sh, so these need no image and no
-running service. Every run is pointed at a temporary directory and ends in
-/usr/bin/true instead of the server binary.
+running service. Every run is pointed at a temporary directory and ends in a
+stand-in for the server binary.
 """
 
 from __future__ import annotations
@@ -107,3 +107,49 @@ def test_rejected_numeric_and_boolean_values_stop_before_writing(tmp_path: Path)
     assert "MYSQL_SSL_ENABLE must be true or false" in flag.stderr
 
     assert not (tmp_path / "config.yaml").exists()
+
+
+def recorded_server_calls(tmp_path: Path, *args: str) -> list[list[str]]:
+    """Run the entrypoint over a recording server and return each invocation's argv."""
+    calls = tmp_path / "calls"
+    server = tmp_path / "server"
+    server.write_text(
+        f'#!/bin/sh\nfor a in "$@"; do printf "%s\\t" "$a"; done >> {calls}\necho >> {calls}\n'
+    )
+    server.chmod(0o755)
+    config = tmp_path / "config.yaml"
+    config.write_text("# operator-owned\n")
+    env = {
+        "PATH": os.environ["PATH"],
+        "MYGRAMDB_BINARY": str(server),
+        "CONFIG_FILE": str(config),
+        "DUMP_DIR": str(tmp_path / "dumps"),
+        "REPLICATION_STATE_FILE": str(tmp_path / "replication.state"),
+    }
+    subprocess.run(
+        ["sh", str(ENTRYPOINT), *args], env=env, check=True, capture_output=True, timeout=20
+    )
+    return [line.split("\t")[:-1] for line in calls.read_text().splitlines()]
+
+
+@pytest.mark.parametrize(
+    "extra", ([], ["--schema", "/etc/my schema.json"]), ids=("bare", "options")
+)
+def test_server_command_forwards_its_arguments(tmp_path: Path, extra: list[str]) -> None:
+    config = str(tmp_path / "config.yaml")
+    assert recorded_server_calls(tmp_path, "mygramdb", *extra) == [
+        ["-t", "-c", config, *extra],
+        ["-c", config, *extra],
+    ]
+
+
+def test_no_command_starts_the_server(tmp_path: Path) -> None:
+    config = str(tmp_path / "config.yaml")
+    assert recorded_server_calls(tmp_path) == [["-t", "-c", config], ["-c", config]]
+
+
+def test_config_test_forwards_its_arguments(tmp_path: Path) -> None:
+    config = str(tmp_path / "config.yaml")
+    assert recorded_server_calls(tmp_path, "test-config", "--check-source") == [
+        ["-t", "-c", config, "--check-source"]
+    ]

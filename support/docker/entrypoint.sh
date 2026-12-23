@@ -346,18 +346,19 @@ case "$1" in
     test-config)
         # Test configuration
         echo "Testing configuration..."
-        "$MYGRAMDB_BINARY" -t "$CONFIG_FILE"
-        exit $?
+        shift
+        exec "$MYGRAMDB_BINARY" -t -c "$CONFIG_FILE" "$@"
         ;;
     mygramdb|/usr/local/bin/mygramdb|"")
         # Start mygramdb with generated config
+        [ $# -eq 0 ] || shift
         echo "Validating configuration..."
-        "$MYGRAMDB_BINARY" -t "$CONFIG_FILE" || {
+        "$MYGRAMDB_BINARY" -t -c "$CONFIG_FILE" "$@" || {
             config_test_status=$?
             echo "ERROR: Configuration validation failed!"
             exit "$config_test_status"
         }
-        exec "$MYGRAMDB_BINARY" -c "$CONFIG_FILE"
+        exec "$MYGRAMDB_BINARY" -c "$CONFIG_FILE" "$@"
         ;;
     *)
         # Execute any other command
