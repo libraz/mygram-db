@@ -8,33 +8,9 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  # Detect which files have changed to skip unnecessary jobs
-  changes:
-    name: Detect Changes
-    runs-on: ubuntu-latest
-    permissions:
-      pull-requests: read
-    outputs:
-      src: ${{ steps.filter.outputs.src }}
-      tests: ${{ steps.filter.outputs.tests }}
-    steps:
-      - uses: actions/checkout@v7
-      - uses: dorny/paths-filter@v4
-        id: filter
-        with:
-          filters: |
-            src:
-              - 'src/**'
-              - 'CMakeLists.txt'
-              - 'third_party/**'
-            tests:
-              - 'tests/**'
-
   # AddressSanitizer - Detects memory errors (use-after-free, buffer overflows, etc.)
   asan:
     name: AddressSanitizer
-    needs: changes
-    if: needs.changes.outputs.src == 'true' || needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
 
     steps:
@@ -97,8 +73,6 @@ jobs:
   # ThreadSanitizer - Detects data races and thread safety issues
   tsan:
     name: ThreadSanitizer
-    needs: changes
-    if: needs.changes.outputs.src == 'true' || needs.changes.outputs.tests == 'true'
     runs-on: ubuntu-latest
 
     steps:
