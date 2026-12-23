@@ -144,6 +144,23 @@ gtest_discover_tests(structured_log_test
   DISCOVERY_TIMEOUT 30
 )
 
+add_executable(log_format_test
+  log_format_test.cpp
+)
+
+target_compile_definitions(log_format_test PRIVATE MYGRAM_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+
+target_link_libraries(log_format_test PRIVATE
+  mygramdb_utils
+  nlohmann_json::nlohmann_json
+  GTest::gtest_main
+)
+
+gtest_discover_tests(log_format_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 add_executable(log_capture_test
   log_capture_test.cpp
 )

@@ -12,12 +12,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cassert>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #include "utils/error.h"
@@ -43,8 +45,9 @@ inline bool IsDebugLogEnabled() {
  * @brief Log output format
  */
 enum class LogFormat : std::uint8_t {
-  JSON,  // {"event":"name","field":"value"}
-  TEXT   // event=name field=value
+  JSON,  // {"event":"name","field":"value"} after the timestamp and level prefix
+  TEXT,  // event=name field=value after the timestamp and level prefix
+  JSONL  // The whole line is one object: {"time":...,"level":...,"event":"name","field":"value"}
 };
 
 /**
@@ -70,7 +73,7 @@ class StructuredLog {
   StructuredLog() = default;
 
   /**
-   * @brief Set global log format (JSON or TEXT)
+   * @brief Set global log format
    * Thread-safe: Uses atomic store with relaxed memory order
    */
   static void SetFormat(LogFormat format) { format_.store(format, std::memory_order_relaxed); }
@@ -83,12 +86,15 @@ class StructuredLog {
 
   /**
    * @brief Parse format string to LogFormat enum
-   * @param format_str Format string ("json" or "text")
+   * @param format_str Format string ("json", "text" or "jsonl")
    * @return LogFormat enum value (defaults to JSON for unknown values)
    */
   static LogFormat ParseFormat(const std::string& format_str) {
     if (format_str == "text") {
       return LogFormat::TEXT;
+    }
+    if (format_str == "jsonl") {
+      return LogFormat::JSONL;
     }
     return LogFormat::JSON;  // Default to JSON
   }
@@ -106,10 +112,10 @@ class StructuredLog {
    */
   StructuredLog& Field(std::string_view key, const char* value) {
     const char* safe_value = value != nullptr ? value : "";
-    if (format_snapshot_ == LogFormat::JSON) {
-      fields_.push_back(MakeJSONField(key, Escape(std::string(safe_value))));
+    if (IsJsonBody()) {
+      AddField(key, MakeJSONField(key, Escape(std::string(safe_value))));
     } else {
-      fields_.push_back(MakeTextField(key, std::string(safe_value)));
+      AddField(key, MakeTextField(key, std::string(safe_value)));
     }
     return *this;
   }
@@ -118,10 +124,10 @@ class StructuredLog {
    * @brief Add string field (std::string)
    */
   StructuredLog& Field(std::string_view key, const std::string& value) {
-    if (format_snapshot_ == LogFormat::JSON) {
-      fields_.push_back(MakeJSONField(key, Escape(value)));
+    if (IsJsonBody()) {
+      AddField(key, MakeJSONField(key, Escape(value)));
     } else {
-      fields_.push_back(MakeTextField(key, value));
+      AddField(key, MakeTextField(key, value));
     }
     return *this;
   }
@@ -130,10 +136,10 @@ class StructuredLog {
    * @brief Add string field (std::string_view)
    */
   StructuredLog& Field(std::string_view key, std::string_view value) {
-    if (format_snapshot_ == LogFormat::JSON) {
-      fields_.push_back(MakeJSONField(key, Escape(std::string(value))));
+    if (IsJsonBody()) {
+      AddField(key, MakeJSONField(key, Escape(std::string(value))));
     } else {
-      fields_.push_back(MakeTextField(key, std::string(value)));
+      AddField(key, MakeTextField(key, std::string(value)));
     }
     return *this;
   }
@@ -146,10 +152,10 @@ class StructuredLog {
                 std::is_integral_v<T> && std::is_signed_v<T> && !std::is_same_v<std::remove_cv_t<T>, bool>, int> = 0>
   StructuredLog& Field(std::string_view key, T value) {
     std::string val_str = std::to_string(value);
-    if (format_snapshot_ == LogFormat::JSON) {
-      fields_.push_back(MakeJSONField(key, val_str, false));
+    if (IsJsonBody()) {
+      AddField(key, MakeJSONField(key, val_str, false));
     } else {
-      fields_.push_back(MakeRawTextField(key, val_str));
+      AddField(key, MakeRawTextField(key, val_str));
     }
     return *this;
   }
@@ -162,10 +168,10 @@ class StructuredLog {
                 std::is_integral_v<T> && std::is_unsigned_v<T> && !std::is_same_v<std::remove_cv_t<T>, bool>, int> = 0>
   StructuredLog& Field(std::string_view key, T value) {
     std::string val_str = std::to_string(value);
-    if (format_snapshot_ == LogFormat::JSON) {
-      fields_.push_back(MakeJSONField(key, val_str, false));
+    if (IsJsonBody()) {
+      AddField(key, MakeJSONField(key, val_str, false));
     } else {
-      fields_.push_back(MakeRawTextField(key, val_str));
+      AddField(key, MakeRawTextField(key, val_str));
     }
     return *this;
   }
@@ -175,12 +181,12 @@ class StructuredLog {
    */
   StructuredLog& Field(std::string_view key, double value) {
     // JSON has no literal for NaN or infinity; null is what the HTTP responses emit too.
-    const bool json_null = format_snapshot_ == LogFormat::JSON && !std::isfinite(value);
+    const bool json_null = IsJsonBody() && !std::isfinite(value);
     std::string val_str = json_null ? "null" : std::to_string(value);
-    if (format_snapshot_ == LogFormat::JSON) {
-      fields_.push_back(MakeJSONField(key, val_str, false));
+    if (IsJsonBody()) {
+      AddField(key, MakeJSONField(key, val_str, false));
     } else {
-      fields_.push_back(MakeRawTextField(key, val_str));
+      AddField(key, MakeRawTextField(key, val_str));
     }
     return *this;
   }
@@ -190,10 +196,10 @@ class StructuredLog {
    */
   StructuredLog& Field(std::string_view key, bool value) {
     std::string val_str = value ? "true" : "false";
-    if (format_snapshot_ == LogFormat::JSON) {
-      fields_.push_back(MakeJSONField(key, val_str, false));
+    if (IsJsonBody()) {
+      AddField(key, MakeJSONField(key, val_str, false));
     } else {
-      fields_.push_back(MakeRawTextField(key, val_str));
+      AddField(key, MakeRawTextField(key, val_str));
     }
     return *this;
   }
@@ -216,72 +222,97 @@ class StructuredLog {
 
   /**
    * @brief Add message field (optional, for human-readable context)
+   *
+   * Shares its key with Field("message", ...); a line takes one of the two.
    */
   StructuredLog& Message(const std::string& message) {
-    message_ = message;
+    if (ClaimKey(kMessageKey)) {
+      message_ = message;
+    }
     return *this;
   }
 
   /**
    * @brief Log as error level
    */
-  void Error() {
-    if (spdlog::should_log(spdlog::level::err)) {
-      spdlog::error("{}", Build());
-    }
-  }
+  void Error() { Emit(spdlog::level::err); }
 
   /**
    * @brief Log as warning level
    */
-  void Warn() {
-    if (spdlog::should_log(spdlog::level::warn)) {
-      spdlog::warn("{}", Build());
-    }
-  }
+  void Warn() { Emit(spdlog::level::warn); }
 
   /**
    * @brief Log as info level
    */
-  void Info() {
-    if (spdlog::should_log(spdlog::level::info)) {
-      spdlog::info("{}", Build());
-    }
-  }
+  void Info() { Emit(spdlog::level::info); }
 
   /**
    * @brief Log as debug level
    */
-  void Debug() {
-    if (spdlog::should_log(spdlog::level::debug)) {
-      spdlog::debug("{}", Build());
-    }
-  }
+  void Debug() { Emit(spdlog::level::debug); }
 
   /**
    * @brief Log as trace level
    */
-  void Trace() {
-    if (spdlog::should_log(spdlog::level::trace)) {
-      spdlog::trace("{}", Build());
-    }
-  }
+  void Trace() { Emit(spdlog::level::trace); }
 
   /**
    * @brief Log as critical level
    */
-  void Critical() {
-    if (spdlog::should_log(spdlog::level::critical)) {
-      spdlog::critical("{}", Build());
-    }
-  }
+  void Critical() { Emit(spdlog::level::critical); }
+
+  /**
+   * @brief Whether a log message is a JSON object rather than plain text
+   *
+   * The line formatter merges such an object into a JSONL line and wraps any
+   * other message as a string.
+   */
+  static bool IsJsonObject(const spdlog::source_loc& source) { return source.filename == kJsonObjectSource; }
 
  private:
+  // Never printed: with line 0 the location counts as absent.
+  static inline const char kJsonObjectSource[] = "json";  // NOLINT(modernize-avoid-c-arrays)
+
   std::string event_;
   std::string message_;
+  bool has_message_ = false;
   LogFormat format_snapshot_{GetFormat()};
   std::vector<std::string> fields_;
   static inline std::atomic<LogFormat> format_{LogFormat::JSON};  // Default to JSON (thread-safe)
+
+  static constexpr std::string_view kMessageKey = "message";
+
+  void AddField(std::string_view key, std::string rendered) {
+    if (ClaimKey(key)) {
+      fields_.push_back(std::move(rendered));
+    }
+  }
+
+  /**
+   * @brief Keep the keys that the line itself uses unique
+   *
+   * A repeated key is a caller's mistake: it asserts in a debug build, and in
+   * a release build the later value is dropped so that the object stays valid.
+   */
+  bool ClaimKey(std::string_view key) {
+    if (key == "time" || key == "level" || key == "event" || (key == kMessageKey && has_message_)) {
+      assert(false && "log field repeats a key of the line");
+      return false;
+    }
+    has_message_ = has_message_ || key == kMessageKey;
+    return true;
+  }
+
+  bool IsJsonBody() const { return format_snapshot_ != LogFormat::TEXT; }
+
+  void Emit(spdlog::level::level_enum level) const {
+    if (!spdlog::should_log(level)) {
+      return;
+    }
+    const char* source = IsJsonBody() ? kJsonObjectSource : nullptr;
+    spdlog::log(spdlog::source_loc{source, 0, nullptr}, level, "{}", Build());
+  }
 
   /**
    * @brief Build log string in selected format
@@ -453,6 +484,7 @@ class StructuredLog {
     return byte < kFirstPrintable || byte == kDelete;
   }
 
+ public:
   /**
    * @brief Escape a string for a double-quoted value, in either format
    *

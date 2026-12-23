@@ -5,8 +5,16 @@
 
 #include "utils/log_manager.h"
 
+#include <spdlog/details/log_msg_buffer.h>
+#include <spdlog/details/os.h>
+#include <spdlog/fmt/fmt.h>
+#include <spdlog/pattern_formatter.h>
+#include <spdlog/sinks/base_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 
+#include <chrono>
+#include <cstdlib>
+#include <iterator>
 #include <utility>
 #include <vector>
 
@@ -18,7 +26,88 @@ constexpr size_t kMaxLogFileBytes = 100U * 1024U * 1024U;
 constexpr size_t kMaxRotatedLogFiles = 5;
 constexpr const char* kLoggerName = "mygramdb";
 
+// spdlog's default line, or one JSON object per line while the format is JSONL.
+class LineFormatter final : public spdlog::formatter {
+ public:
+  void format(const spdlog::details::log_msg& msg, spdlog::memory_buf_t& dest) override {
+    if (StructuredLog::GetFormat() == LogFormat::JSONL) {
+      FormatJsonl(msg, dest);
+    } else {
+      default_formatter_.format(msg, dest);
+    }
+  }
+
+  std::unique_ptr<spdlog::formatter> clone() const override { return std::make_unique<LineFormatter>(); }
+
+ private:
+  static void FormatJsonl(const spdlog::details::log_msg& msg, spdlog::memory_buf_t& dest) {
+    constexpr int kMillisPerSecond = 1000;
+    constexpr int kMinutesPerHour = 60;
+    const auto since_epoch = std::chrono::duration_cast<std::chrono::milliseconds>(msg.time.time_since_epoch()).count();
+    const std::tm local = spdlog::details::os::localtime(spdlog::log_clock::to_time_t(msg.time));
+    const int offset = spdlog::details::os::utc_minutes_offset(local);
+
+    auto out = std::back_inserter(dest);
+    fmt::format_to(out, R"({{"time":"{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:03}{}{:02}:{:02}","level":"{}")",
+                   local.tm_year + 1900, local.tm_mon + 1, local.tm_mday, local.tm_hour, local.tm_min, local.tm_sec,
+                   since_epoch % kMillisPerSecond, offset < 0 ? '-' : '+', std::abs(offset) / kMinutesPerHour,
+                   std::abs(offset) % kMinutesPerHour, spdlog::level::to_string_view(msg.level));
+    const std::string_view payload(msg.payload.data(), msg.payload.size());
+    if (!StructuredLog::IsJsonObject(msg.source)) {
+      fmt::format_to(out, R"(,"message":"{}"}})", StructuredLog::Escape(std::string(payload)));
+    } else if (payload == "{}") {
+      dest.push_back('}');
+    } else {
+      dest.push_back(',');
+      dest.append(payload.data() + 1, payload.data() + payload.size());
+    }
+    fmt::format_to(out, "{}", spdlog::details::os::default_eol);
+
+    msg.color_range_start = 0;
+    msg.color_range_end = 0;
+  }
+
+  spdlog::pattern_formatter default_formatter_;
+};
+
 }  // namespace
+
+class LogManager::HoldingSink final : public spdlog::sinks::base_sink<std::mutex> {
+ public:
+  explicit HoldingSink(std::vector<spdlog::sink_ptr> targets) : targets_(std::move(targets)) {}
+
+  const std::vector<spdlog::sink_ptr>& Targets() const { return targets_; }
+
+  void WriteTo(const std::vector<spdlog::sink_ptr>& sinks) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    WriteLocked(sinks);
+  }
+
+ protected:
+  void sink_it_(const spdlog::details::log_msg& msg) override {
+    lines_.emplace_back(msg);
+    if (passing_through_ || lines_.size() >= ScopedLogHold::kMaxLines) {
+      passing_through_ = true;
+      WriteLocked(targets_);
+    }
+  }
+  void flush_() override {}
+
+ private:
+  void WriteLocked(const std::vector<spdlog::sink_ptr>& sinks) {
+    for (const auto& sink : sinks) {
+      for (const auto& line : lines_) {
+        sink->log(line);
+      }
+      sink->flush();
+    }
+    lines_.clear();
+  }
+
+  std::vector<spdlog::sink_ptr> targets_;
+  std::vector<spdlog::details::log_msg_buffer> lines_;
+  bool passing_through_ = false;
+};
 
 LogManager& LogManager::Instance() {
   static LogManager instance;
@@ -37,6 +126,8 @@ Expected<void, Error> LogManager::OpenFile(const std::string& path) {
   } catch (const spdlog::spdlog_ex& ex) {
     return MakeUnexpected(MakeError(ErrorCode::kIOError, ex.what()));
   }
+  // A distribution sink does not pass its formatter on to a sink added later.
+  file_sink->set_formatter(std::make_unique<LineFormatter>());
 
   if (logger_ != nullptr && spdlog::default_logger_raw() == logger_.get()) {
     // The old file closes when the dist sink drops it under the sink mutex.
@@ -57,6 +148,44 @@ Expected<void, Error> LogManager::OpenFile(const std::string& path) {
 void LogManager::SetLevel(spdlog::level::level_enum level) {
   std::lock_guard<std::mutex> lock(mutex_);
   spdlog::set_level(level);
+}
+
+void LogManager::SetFormat(LogFormat format) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  StructuredLog::SetFormat(format);
+  // Held lines go through the sinks behind the hold, so those need the formatter first.
+  const bool holds_default = holding_sink_ != nullptr && held_logger_ == spdlog::default_logger();
+  for (const auto& sink : holds_default ? holding_sink_->Targets() : spdlog::default_logger()->sinks()) {
+    sink->set_formatter(std::make_unique<LineFormatter>());
+  }
+  if (holding_sink_ != nullptr) {
+    ReleaseHeldLocked();
+  }
+}
+
+bool LogManager::Hold() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (holding_sink_ != nullptr) {
+    return false;
+  }
+  held_logger_ = spdlog::default_logger();
+  holding_sink_ = std::make_shared<HoldingSink>(held_logger_->sinks());
+  held_logger_->sinks() = {holding_sink_};
+  return true;
+}
+
+void LogManager::ReleaseHeld() {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (holding_sink_ != nullptr) {
+    ReleaseHeldLocked();
+  }
+}
+
+void LogManager::ReleaseHeldLocked() {
+  held_logger_->sinks() = holding_sink_->Targets();
+  holding_sink_->WriteTo(spdlog::default_logger()->sinks());
+  holding_sink_.reset();
+  held_logger_.reset();
 }
 
 std::optional<spdlog::level::level_enum> LogManager::ParseLevel(const std::string& name) {
