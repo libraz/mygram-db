@@ -257,8 +257,9 @@ TEST_F(FilterIndexOrderedTest, NarrowIntegerColumnsCompareIn64Bits) {
   EXPECT_EQ(Range("int", RangeOp::kGreater, "2147483648"), (std::vector<DocId>{}));
   EXPECT_EQ(Range("int", RangeOp::kLess, "-2147483649"), (std::vector<DocId>{}));
   EXPECT_EQ(Range("uint", RangeOp::kLess, "4294967296"), (std::vector<DocId>{1, 2, 3}));
-  // A negative literal has no unsigned interpretation.
-  EXPECT_EQ(Range("uint", RangeOp::kGreater, "-1"), (std::vector<DocId>{}));
+  // Every unsigned value is above a negative literal.
+  EXPECT_EQ(Range("uint", RangeOp::kGreater, "-1"), (std::vector<DocId>{1, 2, 3}));
+  EXPECT_EQ(Range("uint", RangeOp::kLess, "-1"), (std::vector<DocId>{}));
 }
 
 TEST_F(FilterIndexOrderedTest, SixtyFourBitEdges) {
@@ -270,8 +271,8 @@ TEST_F(FilterIndexOrderedTest, SixtyFourBitEdges) {
   EXPECT_EQ(Range("s", RangeOp::kGreater, "-9223372036854775808"), (std::vector<DocId>{2, 3}));
   EXPECT_EQ(Range("s", RangeOp::kGreaterOrEqual, "9223372036854775807"), (std::vector<DocId>{3}));
   EXPECT_EQ(Range("s", RangeOp::kLess, "9223372036854775807"), (std::vector<DocId>{1, 2}));
-  // One past either end has no int64 interpretation.
-  EXPECT_EQ(Range("s", RangeOp::kLess, "9223372036854775808"), (std::vector<DocId>{}));
+  // One past INT64_MAX is still an integer above every signed value; one below INT64_MIN is none.
+  EXPECT_EQ(Range("s", RangeOp::kLess, "9223372036854775808"), (std::vector<DocId>{1, 2, 3}));
   EXPECT_EQ(Range("s", RangeOp::kGreater, "-9223372036854775809"), (std::vector<DocId>{}));
 
   EXPECT_EQ(Range("u", RangeOp::kGreaterOrEqual, "18446744073709551615"), (std::vector<DocId>{3}));
@@ -320,8 +321,8 @@ TEST_F(FilterIndexOrderedTest, EachTypeTagOfAColumnIsSolvedOnItsOwn) {
   // "4": int64 5 > 4, string "5x" > "4", double 7 > 4, uint64 3 < 4, int8 -2 < 4.
   EXPECT_EQ(Range("c", RangeOp::kGreater, "4"), (std::vector<DocId>{1, 2, 3}));
   EXPECT_EQ(Range("c", RangeOp::kLess, "4"), (std::vector<DocId>{4, 5}));
-  // "-1": no unsigned interpretation; string "5x" > "-1".
-  EXPECT_EQ(Range("c", RangeOp::kGreater, "-1"), (std::vector<DocId>{1, 2, 3}));
+  // "-1": every tag but int8 -2 holds something above it.
+  EXPECT_EQ(Range("c", RangeOp::kGreater, "-1"), (std::vector<DocId>{1, 2, 3, 4}));
   // "4.5": only the double and string tags can read it.
   EXPECT_EQ(Range("c", RangeOp::kGreater, "4.5"), (std::vector<DocId>{2, 3}));
 }
@@ -612,11 +613,11 @@ TEST_F(FilterIndexOrderedTest, EmptyAndPrefixStringsOnEachSideOfTheOperand) {
 TEST_F(FilterIndexOrderedTest, UnsignedOperandAboveTheSignedRange) {
   AddColumn({uint64_t{0}, kTwoTo63 - 1, kTwoTo63, kTwoTo63 + 1, std::numeric_limits<uint64_t>::max(),
              std::numeric_limits<int64_t>::max()});
-  // The int64 key (doc 6) has no signed reading of the operand, so it never matches.
+  // The int64 key (doc 6) compares by numeric value like the others.
   EXPECT_EQ(Range("c", RangeOp::kGreater, "9223372036854775808"), (std::vector<DocId>{4, 5}));
   EXPECT_EQ(Range("c", RangeOp::kGreaterOrEqual, "9223372036854775808"), (std::vector<DocId>{3, 4, 5}));
-  EXPECT_EQ(Range("c", RangeOp::kLess, "9223372036854775808"), (std::vector<DocId>{1, 2}));
-  EXPECT_EQ(Range("c", RangeOp::kLessOrEqual, "9223372036854775808"), (std::vector<DocId>{1, 2, 3}));
+  EXPECT_EQ(Range("c", RangeOp::kLess, "9223372036854775808"), (std::vector<DocId>{1, 2, 6}));
+  EXPECT_EQ(Range("c", RangeOp::kLessOrEqual, "9223372036854775808"), (std::vector<DocId>{1, 2, 3, 6}));
 }
 
 TEST_F(FilterIndexOrderedTest, BoolOrdersFalseBeforeTrue) {

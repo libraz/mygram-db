@@ -8,13 +8,17 @@
 #include <algorithm>
 #include <cassert>
 #include <exception>
+#include <iterator>
 #include <mutex>
 #include <new>
 #include <optional>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "absl/container/flat_hash_map.h"
 #include "storage/filter_index_internal.h"
 #include "utils/fd_guard.h"
 #include "utils/roaring_staged_edit.h"
@@ -498,31 +502,58 @@ size_t FilterIndex::MemoryUsage() const {
   return total;
 }
 
-std::vector<std::pair<std::string, uint64_t>> FilterIndex::GetColumnValueCounts(const std::string& column) const {
+namespace {
+
+/**
+ * One entry per distinct value with a non-zero count, by count descending.
+ *
+ * Integers equal in value share one entry whatever type each is stored as; the
+ * entry carries the key that comes first in the value map.
+ */
+template <typename ValueMap, typename CountFn>
+std::vector<std::pair<std::string, uint64_t>> CollectValueCounts(const ValueMap& values, const CountFn& count_of) {
   std::vector<std::pair<std::string, uint64_t>> result;
-  {
-    std::shared_lock lock(mutex_);
-    auto col_it = column_bitmaps_.find(column);
-    if (col_it == column_bitmaps_.end()) {
-      return {};
+  result.reserve(values.size());
+
+  // Keys order by type first, so a single-type column has the same tag at both ends.
+  const bool may_repeat_values = !values.empty() && values.begin()->first[0] != std::prev(values.end())->first[0];
+  absl::flat_hash_map<internal::IntegerValue, size_t> entry_of_integer;
+  for (const auto& [serialized_value, bitmap] : values) {
+    const uint64_t count = count_of(bitmap.get());
+    if (count == 0) {
+      continue;
     }
-
-    result.reserve(col_it->second.values.size());
-
-    for (const auto& [serialized_value, bitmap] : col_it->second.values) {
-      uint64_t count = roaring_bitmap_get_cardinality(bitmap.get());
-      if (count > 0) {
-        result.emplace_back(serialized_value, count);
+    if (may_repeat_values) {
+      const std::string_view key = serialized_value;
+      const auto value = internal::DecodeFixedWidthValue(static_cast<uint8_t>(key[0]), key.substr(1));
+      const auto integer = value ? internal::IntegerOf(*value) : std::nullopt;
+      if (integer) {
+        const auto [entry, inserted] = entry_of_integer.try_emplace(*integer, result.size());
+        if (!inserted) {
+          result[entry->second].second += count;
+          continue;
+        }
       }
     }
-  }  // Lock released
+    result.emplace_back(serialized_value, count);
+  }
 
   // Count descending, then serialized bytes ascending: ties do not follow the typed order of the value map
   std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
     return a.second != b.second ? a.second > b.second : a.first < b.first;
   });
-
   return result;
+}
+
+}  // namespace
+
+std::vector<std::pair<std::string, uint64_t>> FilterIndex::GetColumnValueCounts(const std::string& column) const {
+  std::shared_lock lock(mutex_);
+  const auto col_it = column_bitmaps_.find(column);
+  if (col_it == column_bitmaps_.end()) {
+    return {};
+  }
+  return CollectValueCounts(col_it->second.values, roaring_bitmap_get_cardinality);
 }
 
 std::vector<std::pair<std::string, uint64_t>> FilterIndex::GetColumnValueCountsFiltered(
@@ -531,30 +562,14 @@ std::vector<std::pair<std::string, uint64_t>> FilterIndex::GetColumnValueCountsF
     return GetColumnValueCounts(column);
   }
 
-  // Hold shared lock for the entire function to prevent use-after-free:
-  // a concurrent RemoveDocument could free a bitmap between collection and use.
   std::shared_lock lock(mutex_);
-
-  auto col_it = column_bitmaps_.find(column);
+  const auto col_it = column_bitmaps_.find(column);
   if (col_it == column_bitmaps_.end()) {
     return {};
   }
-
-  std::vector<std::pair<std::string, uint64_t>> result;
-  result.reserve(col_it->second.values.size());
-  for (const auto& [serialized_value, bitmap] : col_it->second.values) {
-    uint64_t count = roaring_bitmap_and_cardinality(bitmap.get(), filter_bitmap);
-    if (count > 0) {
-      result.emplace_back(serialized_value, count);
-    }
-  }
-
-  // Count descending, then serialized bytes ascending: ties do not follow the typed order of the value map
-  std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
-    return a.second != b.second ? a.second > b.second : a.first < b.first;
+  return CollectValueCounts(col_it->second.values, [filter_bitmap](const roaring_bitmap_t* bitmap) {
+    return roaring_bitmap_and_cardinality(bitmap, filter_bitmap);
   });
-
-  return result;
 }
 
 }  // namespace mygramdb::storage

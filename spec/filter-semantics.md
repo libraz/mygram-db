@@ -80,8 +80,12 @@ interpretation.
 
 **A value no interpretation of the stored type admits matches nothing under `=` and keeps
 every candidate under `!=`, on both paths.** The ordering operators match nothing. This is the
-rule for `FILTER flag = yes`, `FILTER flag != maybe`, `FILTER n != abc` and a negative value
-against an unsigned column, on either path.
+rule for `FILTER flag = yes`, `FILTER flag != maybe` and `FILTER n != abc`, on either path.
+
+An integer column is compared by numeric value, so the ordering operators accept a value that has
+either integer interpretation: `FILTER n > -1` keeps every non-NULL row of an unsigned column and
+`FILTER n < 9223372036854775808` every non-NULL row of a signed one. Under `=` such a value still
+matches nothing, because no stored value of the column can equal it.
 
 ### 2.3 Comparison rule per stored type
 
@@ -97,9 +101,9 @@ paths, and the presence operators are described in 2.5. Every citation in this t
 | `std::string` | `string`, `varchar`, `text` | all six | Byte-exact compare of the stored bytes against the raw filter value, ordered by unsigned byte; no collation, no case folding (`src/utils/comparison_utils.h`, `src/storage/filter_index_range.cpp`) | Key is `\x0B` + the raw bytes; equality is byte-exact (`src/storage/filter_index_value_key.cpp`, `src/server/search_pipeline.cpp`) | Yes |
 | `bool` | `boolean` | all six (`<`/`>` order `false` before `true`) | Compares the stored bool against the bool interpretation; with none, the rule in 2.2 | A bool key is emitted only for a value with a bool interpretation (`1`, `true`, `0`, `false`, any case) | Yes |
 | `double` | `double` | all six | `=`/`!=` compare the 64-bit object representation; `<` `>` `<=` `>=` compare numerically, and a NaN on either side never matches; requires the `double` interpretation | Key is `\x0C` + the little-endian object representation; equality is bit-exact (`src/storage/filter_index_value_key.cpp`) | Yes — by construction, see 2.4 |
-| `TimeValue` | `time` | all six | Compares `seconds` against the `int64_t` interpretation; requires it, so `01:00:00` never matches | A `TimeValue` key is emitted only when the value parses as `int64_t` | Yes |
-| `int8_t`, `int16_t`, `int32_t`, `int64_t` | `tinyint`, `smallint`, `int`/`mediumint`, `bigint`, and also `datetime`, `date`, `timestamp` (stored as an epoch-second `int64_t`) | all six | Widens the stored value to `int64_t` and compares against the `int64_t` interpretation; requires it | Keys for `int64_t` and every narrower signed width the value fits are all ORed in | Yes |
-| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `tinyint_unsigned`, `smallint_unsigned`, `int_unsigned`/`mediumint_unsigned`, `bigint_unsigned` | all six | Widens the stored value to `uint64_t` and compares against the `uint64_t` interpretation; requires it, so a negative filter value never matches under `=` or an ordering operator | Keys for `uint64_t` and every narrower unsigned width the value fits are all ORed in | Yes |
+| `TimeValue` | `time` | all six | `=`/`!=` compare `seconds` against the `int64_t` interpretation; `<` `>` `<=` `>=` compare numerically against either integer interpretation. With neither, as for `01:00:00`, the rule in 2.2 | A `TimeValue` key is emitted only when the value parses as `int64_t` | Yes |
+| `int8_t`, `int16_t`, `int32_t`, `int64_t` | `tinyint`, `smallint`, `int`/`mediumint`, `bigint`, and also `datetime`, `date`, `timestamp` (stored as an epoch-second `int64_t`) | all six | `=`/`!=` widen the stored value to `int64_t` and compare against the `int64_t` interpretation; `<` `>` `<=` `>=` compare numerically against either integer interpretation | Keys for `int64_t` and every narrower signed width the value fits are all ORed in | Yes |
+| `uint8_t`, `uint16_t`, `uint32_t`, `uint64_t` | `tinyint_unsigned`, `smallint_unsigned`, `int_unsigned`/`mediumint_unsigned`, `bigint_unsigned` | all six | `=`/`!=` widen the stored value to `uint64_t` and compare against the `uint64_t` interpretation, so a negative filter value never matches `=`; `<` `>` `<=` `>=` compare numerically against either integer interpretation, so every stored value is greater than a negative one | Keys for `uint64_t` and every narrower unsigned width the value fits are all ORed in | Yes |
 | `std::monostate` (SQL NULL) | any | all eight | Matches `!=` and `IS NULL`, nothing else | NULLs are never inserted into the index (`src/storage/filter_index.cpp`), so `=` cannot select them and `!=` cannot subtract them | Yes |
 
 Consequences worth stating explicitly, because they follow from the table rather than from

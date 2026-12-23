@@ -20,10 +20,12 @@
 namespace mygramdb::storage {
 
 using internal::CompareBytes;
+using internal::DecodeFixedWidthValue;
 using internal::FixedPayloadWidth;
+using internal::IntegerOf;
+using internal::IntegerValue;
 using internal::InternalFailure;
 using internal::LoadDouble;
-using internal::LoadLittleEndian;
 using internal::ThreeWay;
 
 namespace {
@@ -47,40 +49,6 @@ bool SelectsUpperPart(RangeOp op) {
   return op == RangeOp::kGreater || op == RangeOp::kGreaterOrEqual;
 }
 
-/// The value a well-formed fixed-width payload holds; nullopt for strings, unknown tags and bad widths.
-std::optional<FilterValue> DecodeFixedWidthValue(uint8_t tag, std::string_view payload) {
-  const auto width = FixedPayloadWidth(tag);
-  if (!width || payload.size() != *width) {
-    return std::nullopt;
-  }
-  switch (tag) {
-    case internal::kTypeIndexBool:
-      return FilterValue{payload[0] != '\0'};
-    case internal::kTypeIndexInt8:
-      return FilterValue{static_cast<int8_t>(payload[0])};
-    case internal::kTypeIndexUInt8:
-      return FilterValue{static_cast<uint8_t>(payload[0])};
-    case internal::kTypeIndexInt16:
-      return FilterValue{LoadLittleEndian<int16_t>(payload)};
-    case internal::kTypeIndexUInt16:
-      return FilterValue{LoadLittleEndian<uint16_t>(payload)};
-    case internal::kTypeIndexInt32:
-      return FilterValue{LoadLittleEndian<int32_t>(payload)};
-    case internal::kTypeIndexUInt32:
-      return FilterValue{LoadLittleEndian<uint32_t>(payload)};
-    case internal::kTypeIndexInt64:
-      return FilterValue{LoadLittleEndian<int64_t>(payload)};
-    case internal::kTypeIndexUInt64:
-      return FilterValue{LoadLittleEndian<uint64_t>(payload)};
-    case internal::kTypeIndexTimeValue:
-      return FilterValue{TimeValue{LoadLittleEndian<int64_t>(payload)}};
-    case internal::kTypeIndexDouble:
-      return FilterValue{LoadDouble(payload)};
-    default:
-      return std::nullopt;
-  }
-}
-
 /// Whether the operands have the comparison class stored values of @p tag compare in.
 bool HasComparisonClass(uint8_t tag, const FilterOperands& operands) {
   switch (tag) {
@@ -91,12 +59,11 @@ bool HasComparisonClass(uint8_t tag, const FilterOperands& operands) {
     case internal::kTypeIndexInt32:
     case internal::kTypeIndexInt64:
     case internal::kTypeIndexTimeValue:
-      return operands.signed_integer.has_value();
     case internal::kTypeIndexUInt8:
     case internal::kTypeIndexUInt16:
     case internal::kTypeIndexUInt32:
     case internal::kTypeIndexUInt64:
-      return operands.unsigned_integer.has_value();
+      return IntegerOf(operands).has_value();
     case internal::kTypeIndexDouble:
       return operands.real.has_value() && !std::isnan(*operands.real);
     case internal::kTypeIndexString:
@@ -189,14 +156,18 @@ bool FilterValueMatchesRange(const FilterValue& stored, RangeOp op, const Filter
         } else if constexpr (std::is_same_v<T, double>) {
           return operands.real && !std::isnan(value) && !std::isnan(*operands.real) &&
                  OrderingHolds(ThreeWay(value, *operands.real), op);
-        } else if constexpr (std::is_same_v<T, TimeValue>) {
-          return operands.signed_integer &&
-                 OrderingHolds(ThreeWay<int64_t>(value.seconds, *operands.signed_integer), op);
-        } else if constexpr (std::is_unsigned_v<T>) {
-          return operands.unsigned_integer && OrderingHolds(ThreeWay<uint64_t>(value, *operands.unsigned_integer), op);
         } else {
-          static_assert(std::is_signed_v<T> && std::is_integral_v<T>);
-          return operands.signed_integer && OrderingHolds(ThreeWay<int64_t>(value, *operands.signed_integer), op);
+          IntegerValue integer;
+          if constexpr (std::is_same_v<T, TimeValue>) {
+            integer = IntegerValue::From(value.seconds);
+          } else if constexpr (std::is_unsigned_v<T>) {
+            integer = IntegerValue::From(static_cast<uint64_t>(value));
+          } else {
+            static_assert(std::is_signed_v<T> && std::is_integral_v<T>);
+            integer = IntegerValue::From(static_cast<int64_t>(value));
+          }
+          const auto operand = IntegerOf(operands);
+          return operand && OrderingHolds(ThreeWay(integer, *operand), op);
         }
       },
       stored);

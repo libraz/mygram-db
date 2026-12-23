@@ -10,8 +10,10 @@
 #include <cstring>
 #include <optional>
 #include <string_view>
+#include <utility>
 
 #include "storage/document_store_internal.h"
+#include "storage/filter_index.h"
 #include "utils/endian_utils.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -60,6 +62,40 @@ inline std::optional<size_t> FixedPayloadWidth(uint8_t tag) {
       return std::nullopt;
   }
 }
+
+/**
+ * An integer of either 64-bit domain, compared by numeric value.
+ *
+ * Two dumps can store one column's values under different integer types, so the
+ * type a value is stored as never decides how it compares or groups.
+ */
+struct IntegerValue {
+  bool negative = false;
+  uint64_t bits = 0;  ///< Two's complement when negative, so it orders within each sign
+
+  static IntegerValue From(int64_t value) { return {value < 0, static_cast<uint64_t>(value)}; }
+  static IntegerValue From(uint64_t value) { return {false, value}; }
+
+  friend bool operator==(const IntegerValue& lhs, const IntegerValue& rhs) {
+    return lhs.negative == rhs.negative && lhs.bits == rhs.bits;
+  }
+  friend bool operator<(const IntegerValue& lhs, const IntegerValue& rhs) {
+    return lhs.negative != rhs.negative ? lhs.negative : lhs.bits < rhs.bits;
+  }
+  template <typename H>
+  friend H AbslHashValue(H state, const IntegerValue& value) {
+    return H::combine(std::move(state), value.negative, value.bits);
+  }
+};
+
+/// The integer a stored value holds; nullopt for every other type, TIME included.
+std::optional<IntegerValue> IntegerOf(const FilterValue& value);
+
+/// The integer the literal spells in either domain.
+std::optional<IntegerValue> IntegerOf(const FilterOperands& operands);
+
+/// The value a well-formed fixed-width payload holds; nullopt for strings, unknown tags and bad widths.
+std::optional<FilterValue> DecodeFixedWidthValue(uint8_t tag, std::string_view payload);
 
 template <typename T>
 T LoadLittleEndian(std::string_view payload) {

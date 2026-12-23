@@ -8,12 +8,21 @@
 #include <roaring/roaring.h>
 
 #include <algorithm>
+#include <cstdint>
+#include <sstream>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <variant>
 #include <vector>
 
+#include "query/query_parser.h"
+#include "server/search_pipeline.h"
+#include "storage/document_store.h"
+#include "storage/document_store_internal.h"
 #include "storage/filter_index.h"
+#include "utils/endian_utils.h"
+#include "utils/roaring_bitmap_ptr.h"
 
 using namespace mygramdb::storage;
 
@@ -356,4 +365,99 @@ TEST(FilterIndexFacetTieOrderTest, OffsetPagesOverTiedCountsAreDisjointAndCoverE
   std::sort(paged.begin(), paged.end());
   EXPECT_EQ(std::adjacent_find(paged.begin(), paged.end()), paged.end()) << "a value appeared on two pages";
   EXPECT_EQ(paged.size(), 64U);
+}
+
+// --- One integer column stored under two types ---
+
+template <typename T>
+void AppendLittleEndian(std::string& out, T value) {
+  const T encoded = mygram::utils::ToLittleEndian(value);
+  out.append(reinterpret_cast<const char*>(&encoded), sizeof(encoded));
+}
+
+void AppendSized(std::string& out, std::string_view text) {
+  AppendLittleEndian(out, static_cast<uint32_t>(text.size()));
+  out.append(text);
+}
+
+/**
+ * @brief A store restored from a version 2 payload and then written to.
+ *
+ * Releases up to v1.8.1 stored a TIMESTAMP as uint64_t; ingest stores int64_t.
+ */
+class MixedIntegerTypesTest : public ::testing::Test {
+ protected:
+  static constexpr uint64_t kEpoch = 1700000000;
+
+  void SetUp() override {
+    std::string payload = "MGDS";
+    AppendLittleEndian<uint32_t>(payload, 2);  // version
+    AppendLittleEndian<uint32_t>(payload, 2);  // next_doc_id
+    AppendSized(payload, "");                  // GTID
+    AppendLittleEndian<uint64_t>(payload, 1);  // document count
+    AppendLittleEndian<uint32_t>(payload, 1);  // DocID
+    AppendSized(payload, "restored");
+    AppendLittleEndian<uint32_t>(payload, 1);  // filter count
+    AppendSized(payload, "created_at");
+    payload.push_back(static_cast<char>(internal::kTypeIndexUInt64));
+    AppendLittleEndian<uint64_t>(payload, kEpoch);
+    AppendSized(payload, "text");
+    std::istringstream stream(payload);
+    ASSERT_TRUE(store_.LoadFromStream(stream, nullptr));
+
+    const auto ingested = ConvertFilterValue("2023-11-14 22:13:20", false, "timestamp");
+    ASSERT_TRUE(ingested.has_value());
+    ASSERT_TRUE(store_.AddDocument("ingested", {{"created_at", *ingested}}));
+    ASSERT_NE(store_.GetFilterValue(1, "created_at")->index(), store_.GetFilterValue(2, "created_at")->index());
+  }
+
+  std::vector<DocId> Range(RangeOp op, std::string_view operand) const {
+    auto bitmap = mygram::utils::MakeEmptyRoaring();
+    EXPECT_TRUE(store_.GetFilterIndex()->OrRangeBitmapInto("created_at", op, operand, bitmap.get()));
+    return mygram::utils::RoaringToVector(*bitmap);
+  }
+
+  DocumentStore store_;
+};
+
+TEST_F(MixedIntegerTypesTest, FacetCountsOneValueOnce) {
+  const auto index = store_.GetFilterIndex();
+  const auto counts = index->GetColumnValueCounts("created_at");
+  ASSERT_EQ(counts.size(), 1U);
+  EXPECT_EQ(FilterIndex::DeserializeToDisplayString(counts[0].first), "1700000000");
+  EXPECT_EQ(counts[0].second, 2U);
+
+  auto both = mygram::utils::MakeEmptyRoaring();
+  roaring_bitmap_add_range(both.get(), 1, 3);
+  EXPECT_EQ(index->GetColumnValueCountsFiltered("created_at", both.get()), counts);
+
+  auto restored_only = mygram::utils::MakeEmptyRoaring();
+  roaring_bitmap_add(restored_only.get(), 1);
+  const auto filtered = index->GetColumnValueCountsFiltered("created_at", restored_only.get());
+  ASSERT_EQ(filtered.size(), 1U);
+  EXPECT_EQ(filtered[0].second, 1U);
+}
+
+TEST_F(MixedIntegerTypesTest, RangeComparesByNumericValue) {
+  EXPECT_EQ(Range(RangeOp::kGreater, "-86400"), (std::vector<DocId>{1, 2}));
+  EXPECT_EQ(Range(RangeOp::kLess, "-86400"), (std::vector<DocId>{}));
+  EXPECT_EQ(Range(RangeOp::kGreaterOrEqual, "1700000000"), (std::vector<DocId>{1, 2}));
+  EXPECT_EQ(Range(RangeOp::kLess, "18446744073709551615"), (std::vector<DocId>{1, 2}));
+}
+
+TEST_F(MixedIntegerTypesTest, EqualityAndNullConditionsCoverBothTypes) {
+  const auto apply = [&](mygramdb::query::FilterOp op, const std::string& value) {
+    return mygramdb::server::search_pipeline::ApplyFilters({1, 2}, {{"created_at", op, value}}, &store_);
+  };
+  using mygramdb::query::FilterOp;
+  EXPECT_EQ(apply(FilterOp::EQ, "1700000000"), (std::vector<DocId>{1, 2}));
+  EXPECT_EQ(apply(FilterOp::NE, "1700000000"), (std::vector<DocId>{}));
+  EXPECT_EQ(apply(FilterOp::NE, "1700000001"), (std::vector<DocId>{1, 2}));
+  EXPECT_EQ(apply(FilterOp::IS_NULL, ""), (std::vector<DocId>{}));
+}
+
+TEST_F(MixedIntegerTypesTest, PresenceCoversBothTypes) {
+  auto present = mygram::utils::MakeEmptyRoaring();
+  ASSERT_TRUE(store_.GetFilterIndex()->OrPresentBitmapInto("created_at", present.get()));
+  EXPECT_EQ(mygram::utils::RoaringToVector(*present), (std::vector<DocId>{1, 2}));
 }

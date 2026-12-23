@@ -257,6 +257,7 @@ add_executable(filter_index_facet_test
 
 target_link_libraries(filter_index_facet_test
   mygramdb_storage
+  mygramdb_server
   GTest::gtest_main
 )
 

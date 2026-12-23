@@ -6,6 +6,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstring>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -105,6 +106,68 @@ int CompareKeyParts(const KeyParts& lhs, const KeyParts& rhs) {
 }
 
 }  // namespace
+
+namespace internal {
+
+std::optional<FilterValue> DecodeFixedWidthValue(uint8_t tag, std::string_view payload) {
+  const auto width = FixedPayloadWidth(tag);
+  if (!width || payload.size() != *width) {
+    return std::nullopt;
+  }
+  switch (tag) {
+    case internal::kTypeIndexBool:
+      return FilterValue{payload[0] != '\0'};
+    case internal::kTypeIndexInt8:
+      return FilterValue{static_cast<int8_t>(payload[0])};
+    case internal::kTypeIndexUInt8:
+      return FilterValue{static_cast<uint8_t>(payload[0])};
+    case internal::kTypeIndexInt16:
+      return FilterValue{LoadLittleEndian<int16_t>(payload)};
+    case internal::kTypeIndexUInt16:
+      return FilterValue{LoadLittleEndian<uint16_t>(payload)};
+    case internal::kTypeIndexInt32:
+      return FilterValue{LoadLittleEndian<int32_t>(payload)};
+    case internal::kTypeIndexUInt32:
+      return FilterValue{LoadLittleEndian<uint32_t>(payload)};
+    case internal::kTypeIndexInt64:
+      return FilterValue{LoadLittleEndian<int64_t>(payload)};
+    case internal::kTypeIndexUInt64:
+      return FilterValue{LoadLittleEndian<uint64_t>(payload)};
+    case internal::kTypeIndexTimeValue:
+      return FilterValue{TimeValue{LoadLittleEndian<int64_t>(payload)}};
+    case internal::kTypeIndexDouble:
+      return FilterValue{LoadDouble(payload)};
+    default:
+      return std::nullopt;
+  }
+}
+
+std::optional<IntegerValue> IntegerOf(const FilterValue& value) {
+  return std::visit(
+      [](const auto& val) -> std::optional<IntegerValue> {
+        using T = std::decay_t<decltype(val)>;
+        if constexpr (!std::is_integral_v<T> || std::is_same_v<T, bool>) {
+          return std::nullopt;
+        } else if constexpr (std::is_unsigned_v<T>) {
+          return IntegerValue::From(static_cast<uint64_t>(val));
+        } else {
+          return IntegerValue::From(static_cast<int64_t>(val));
+        }
+      },
+      value);
+}
+
+std::optional<IntegerValue> IntegerOf(const FilterOperands& operands) {
+  if (operands.signed_integer) {
+    return IntegerValue::From(*operands.signed_integer);
+  }
+  if (operands.unsigned_integer) {
+    return IntegerValue::From(*operands.unsigned_integer);
+  }
+  return std::nullopt;
+}
+
+}  // namespace internal
 
 int FilterIndex::SerializedValueLess::Compare(std::string_view lhs, std::string_view rhs) {
   return CompareKeyParts(SplitKey(lhs), SplitKey(rhs));
