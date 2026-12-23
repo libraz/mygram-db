@@ -47,6 +47,9 @@ Expected<void, Error> LogManager::OpenFile(const std::string& path) {
   file_sink_ = std::make_shared<spdlog::sinks::dist_sink_mt>(std::vector<spdlog::sink_ptr>{std::move(file_sink)});
   logger_ = std::make_shared<spdlog::logger>(kLoggerName, file_sink_);
   logger_->set_level(spdlog::get_level());
+  // Match the stdout sink, which flushes every message: a crash must not take
+  // the lines that explain it, and a quiet server's log must stay readable.
+  logger_->flush_on(spdlog::level::trace);
   spdlog::set_default_logger(logger_);
   return {};
 }

@@ -16,6 +16,7 @@
 #include <string>
 
 #include "support/log_capture.h"
+#include "utils/log_manager.h"
 
 namespace {
 
@@ -252,4 +253,19 @@ TEST(FileLoggingTest, InvalidPath) {
   } catch (...) {
     // Ignore
   }
+}
+
+// Read back without flushing or closing the logger, as an operator tailing the
+// file does, and as the file would be left by a crash.
+TEST(FileLoggingTest, ManagedFileLoggerWritesEachMessageThrough) {
+  const std::string log_file = GenerateTempFilePath() + ".log";
+  mygramdb::testing::LogCapture restore_default_logger(spdlog::level::info);
+  ASSERT_TRUE(mygramdb::utils::LogManager::Instance().OpenFile(log_file));
+
+  spdlog::info("written through");
+  EXPECT_NE(ReadFileContent(log_file).find("written through"), std::string::npos);
+
+  spdlog::set_default_logger(spdlog::get(mygramdb::testing::LogCapture::kLoggerName));
+  spdlog::drop("mygramdb");
+  std::filesystem::remove(log_file);
 }
