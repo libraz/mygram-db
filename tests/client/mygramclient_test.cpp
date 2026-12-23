@@ -24,6 +24,7 @@
 #include <future>
 #include <locale>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <sstream>
 #include <string>
@@ -4300,6 +4301,25 @@ TEST(ResponseFrameTest, HighlightClauseAfterOtherClauses) {
   ExpectExactFrame("SEARCH t foo OR bar HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
 }
 
+TEST(ResponseFrameTest, EveryFilterFormLeavesTheNextClauseInPosition) {
+  const std::vector<std::string> filters = {
+      "cid IS NULL", "cid is null",  "cid IS NOT NULL", "cid is not null", "cid = 1",        "cid != 1",  "cid >= 1",
+      "cid <= 1",    "cid > 1",      "cid < 1",         "cid=1",           "cid= 1",         "cid >=1 2", "cid = null",
+      "cid = is",    "cid = \"IS\"", "is IS NOT NULL",  "null IS NULL",    "cid = highlight"};
+  const std::vector<std::string> clauses_before_highlight = {
+      "",          " SORT cid DESC",          " SORT ASC",       " LIMIT 5", " LIMIT 1,5",
+      " OFFSET 2", " FILTER tag IS NOT NULL", " FILTER tag = x", " NOT y"};
+  constexpr std::string_view kRows = "OK RESULTS 2\r\npk1\ta <em>x</em>\r\npk2\tb\r\n\r\n";
+  for (const auto& filter : filters) {
+    for (const auto& clause : clauses_before_highlight) {
+      const std::string request = "SEARCH t x FILTER " + filter + clause;
+      ExpectExactFrame(request + " HIGHLIGHT", kRows);
+      ExpectExactFrame(request, "OK RESULTS 2 pk1 pk2\r\n");
+      ExpectExactFrame(request, "OK RESULTS 0\r\n");
+    }
+  }
+}
+
 TEST(ResponseFrameTest, DebugBlockEndsAtItsClosingBlankLine) {
   ExpectExactFrame("SEARCH t hello", "OK RESULTS 2 2 1\r\n\r\n# DEBUG\r\nquery_time: 1.0ms\r\ncache: miss\r\n\r\n",
                    /*debug_mode=*/true);
@@ -4997,4 +5017,98 @@ TEST_F(MygramClientCApiTest, CountWithOptionsSendsMatchAllAndIsNullWithoutTokens
       recorder.Commands(),
       (std::vector<std::string>{"COUNT t FILTER cid IS NULL FILTER score >= 5", "COUNT t", "COUNT t AND a AND b",
                                 "COUNT t hello FILTER status = active", "SEARCH t FILTER cid IS NOT NULL LIMIT 5"}));
+}
+
+TEST_F(MygramClientTest, PresenceFilterWithHighlightReadsEveryRowAtSmallReads) {
+  WireRecorder recorder(
+      {"OK RESULTS 2\r\npk1\ta <em>hello</em>\r\npk2\t<em>hello</em> b\r\n\r\n", std::string(kCountSeven)});
+  ASSERT_NE(recorder.port(), 0);
+  ClientConfig config = RecorderConfig(recorder);
+  config.recv_buffer_size = 1;
+  MygramClient client(config);
+  ASSERT_TRUE(client.Connect());
+
+  SearchOptions options;
+  options.filters.push_back({"cid", FilterOp::kIsNotNull, ""});
+  options.highlight.emplace();
+  auto found = client.Search("t", "hello", options);
+  ASSERT_TRUE(found) << found.error().message();
+  ASSERT_EQ(found->results.size(), 2U);
+  EXPECT_EQ(found->results[1].primary_key, "pk2");
+  EXPECT_EQ(found->results[1].snippet, "<em>hello</em> b");
+
+  auto counted = client.Count("t", "hello");
+  ASSERT_TRUE(counted) << counted.error().message();
+  EXPECT_EQ(counted->count, 7U);
+}
+
+TEST_F(MygramClientTest, SaveKeepsWaitingWhenAStatusPollIsRateLimited) {
+  WireRecorder recorder({"OK DUMP_STARTED /d/snap\r\n", "ERROR 6030 Rate limit exceeded\r\n",
+                         "OK DUMP_STATUS\r\nstatus: COMPLETED\r\nfilepath: /d/snap\r\n"
+                         "result_filepath: /d/snap\r\nEND\r\n"});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  auto saved = client.Save("snap");
+  ASSERT_TRUE(saved) << saved.error().message();
+  EXPECT_EQ(*saved, "/d/snap");
+  EXPECT_EQ(recorder.Commands(), (std::vector<std::string>{"DUMP SAVE snap", "DUMP STATUS", "DUMP STATUS"}));
+}
+
+TEST_F(MygramClientTest, SaveRecognizesItsOwnPathWithTrailingWhitespace) {
+  WireRecorder recorder({"OK DUMP_STARTED /d/snap \r\n",
+                         "OK DUMP_STATUS\r\nstatus: COMPLETED\r\nfilepath: /d/snap \r\n"
+                         "result_filepath: /d/snap \r\nEND\r\n"});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  auto saved = client.Save("snap ");
+  ASSERT_TRUE(saved) << saved.error().message();
+  EXPECT_EQ(*saved, "/d/snap ");
+}
+
+TEST_F(MygramClientTest, InputsThatWouldChangeTheCommandAreRejectedBeforeSending) {
+  WireRecorder recorder({std::string(kEmptyResults), std::string(kEmptyResults), "OK SYNC STARTED\r\n"});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  constexpr auto kInvalid = mygram::utils::ErrorCode::kClientInvalidArgument;
+  for (const std::string blank : {"", "   ", "\xE3\x80\x80"}) {
+    auto raw = client.SearchRaw("t", blank);
+    ASSERT_FALSE(raw) << "'" << blank << "'";
+    EXPECT_EQ(raw.error().code(), kInvalid);
+    auto highlighted = client.SearchRawWithHighlights("t", blank);
+    ASSERT_FALSE(highlighted) << "'" << blank << "'";
+    EXPECT_EQ(highlighted.error().code(), kInvalid);
+  }
+  for (const std::string reserved : {"stop", "STOP", "status", "Status"}) {
+    auto synced = client.Sync(reserved);
+    ASSERT_FALSE(synced) << reserved;
+    EXPECT_EQ(synced.error().code(), kInvalid);
+  }
+  auto smuggled = client.SendCommand("INFO\n");
+  ASSERT_FALSE(smuggled);
+  EXPECT_EQ(smuggled.error().code(), kInvalid);
+
+  client.Disconnect();
+  EXPECT_TRUE(recorder.Commands().empty());
+}
+
+TEST_F(MygramClientTest, ReplyThatCannotBeStoredDoesNotLeakIntoTheNextCommand) {
+  WireRecorder recorder({"OK INFO\r\nversion: x\r\nEND\r\n"});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  client::testing::SetFailReplyGrowth(true);
+  EXPECT_THROW((void)client.SendCommand("INFO"), std::bad_alloc);
+  client::testing::SetFailReplyGrowth(false);
+
+  EXPECT_FALSE(client.IsConnected());
+  auto next = client.Count("t", "hello");
+  ASSERT_FALSE(next);
+  EXPECT_EQ(next.error().code(), mygram::utils::ErrorCode::kClientNotConnected);
 }

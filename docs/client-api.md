@@ -22,7 +22,7 @@ The C and C++ clients use the same wire protocol. The table below is the public 
 
 Use `Search` for literal user text. It quotes standalone reserved words such as `AND`, `FILTER`, and `LIMIT`. Set `SearchOptions::query_mode` to `QueryMode::kBoolean` when an intentional expression such as `alpha AND (xqz OR jkv)` must be combined with typed filters, sorting, fuzzy search, or highlights. `SearchRaw` remains the compact expression-only API.
 
-`QueryMode::kMatchAll` (C: `MYGRAM_QUERY_MATCH_ALL`) sends no search expression. The query covers every indexed row narrowed by the filters, with rows matching a `NOT` term removed, and `and_terms` act as the search terms. It requires an empty `query` (C: `NULL` or `""`). Highlight, fuzzy and a `_score` sort need search text, so match-all searches carrying them fail with `kClientInvalidArgument` before anything is sent. In literal and boolean modes an empty or whitespace-only `query` fails the same way, as it does through `Search`, `Count` and `SearchWithHighlights`; list rows with match-all mode instead.
+`QueryMode::kMatchAll` (C: `MYGRAM_QUERY_MATCH_ALL`) sends no search expression. The query covers every indexed row narrowed by the filters, with rows matching a `NOT` term removed, and `and_terms` act as the search terms. It requires an empty `query` (C: `NULL` or `""`). Highlight, fuzzy and a `_score` sort need search text, so match-all searches carrying them fail with `kClientInvalidArgument` before anything is sent. In literal and boolean modes an empty or whitespace-only `query` fails the same way, as it does through `Search`, `Count`, `SearchWithHighlights`, `SearchRaw` and `SearchRawWithHighlights`; list rows with match-all mode instead.
 
 `FilterOp::kIsNull` / `kIsNotNull` (C: `MYGRAM_FILTER_IS_NULL` / `MYGRAM_FILTER_IS_NOT_NULL`) send `FILTER <col> IS NULL` / `IS NOT NULL` and take an empty `value` (C: `NULL` or `""`). `IS NULL` matches rows storing no value for the column, including values that could not be converted at ingest.
 
@@ -116,6 +116,15 @@ header omits the distinct-value total; the next read skips it as a leading
 blank line. A `DEBUG ON` or `DEBUG OFF` sent through them is tracked the same
 way as `EnableDebug` / `DisableDebug`. Keywords that select the DUMP LOAD,
 DUMP VERIFY and OPTIMIZE deadlines are matched case-insensitively.
+
+C result strings are NUL-terminated and carry no length. A primary key, field
+value or snippet that itself contains a NUL byte appears cut at the first one,
+and the call still succeeds, so two different keys can look equal. The C++ API
+returns such values whole. From C, `mygramclient_send_command` returns `SEARCH`
+keys and `GET` values in their escaped wire form, where the byte reads as `\x00`.
+
+`Sync` rejects a table named `status` or `stop` in any letter case, because the
+server reads those words as `SYNC` subcommands.
 
 Future V2 fields may be appended. A caller must initialize the structure to zero and set `struct_size` to the size it knows. The library ignores fields beyond that size and rejects unknown version values or a structure shorter than the original V2 prefix.
 

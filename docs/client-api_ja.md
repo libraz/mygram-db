@@ -22,7 +22,7 @@ CクライアントとC++クライアントは同じwire protocolを使用しま
 
 利用者が入力した通常の文字列には `Search` を使用してください。`AND`、`FILTER`、`LIMIT` などの単独予約語は自動的に引用されます。`alpha AND (xqz OR jkv)` のような意図的な式を型付きfilter、sort、fuzzy、highlightと組み合わせる場合は、`SearchOptions::query_mode` に `QueryMode::kBoolean` を設定します。`SearchRaw` は式だけを渡す簡潔なAPIとして残ります。
 
-`QueryMode::kMatchAll`（Cでは `MYGRAM_QUERY_MATCH_ALL`）は検索式を送りません。対象は索引されたすべての行で、filterで絞り込み、`NOT` 語に一致する行を除きます。`and_terms` は検索語として働きます。`query` は空にしてください（Cでは `NULL` または `""`）。highlight、fuzzy、`_score` によるsortは検索語を必要とするため、これらを指定したmatch-all検索は送信前に `kClientInvalidArgument` で失敗します。literal modeとboolean modeでは、空または空白だけの `query` も同じく送信前に失敗します。`Search`、`Count`、`SearchWithHighlights` でも同じです。行を一覧するにはmatch-all modeを使用してください。
+`QueryMode::kMatchAll`（Cでは `MYGRAM_QUERY_MATCH_ALL`）は検索式を送りません。対象は索引されたすべての行で、filterで絞り込み、`NOT` 語に一致する行を除きます。`and_terms` は検索語として働きます。`query` は空にしてください（Cでは `NULL` または `""`）。highlight、fuzzy、`_score` によるsortは検索語を必要とするため、これらを指定したmatch-all検索は送信前に `kClientInvalidArgument` で失敗します。literal modeとboolean modeでは、空または空白だけの `query` も同じく送信前に失敗します。`Search`、`Count`、`SearchWithHighlights`、`SearchRaw`、`SearchRawWithHighlights` でも同じです。行を一覧するにはmatch-all modeを使用してください。
 
 `FilterOp::kIsNull` / `kIsNotNull`（Cでは `MYGRAM_FILTER_IS_NULL` / `MYGRAM_FILTER_IS_NOT_NULL`）は `FILTER <col> IS NULL` / `IS NOT NULL` を送り、`value` は空にします（Cでは `NULL` または `""`）。`IS NULL` はその列に値を格納していない行に一致します。取り込み時に型変換できなかった値の行も含みます。
 
@@ -106,6 +106,15 @@ threadごとにhandleを持たせてください。`mygramclient_get_last_error(
 末尾のCRLFで、次の読み取りが先頭の空行として読み飛ばします。これらで送った `DEBUG ON` / `DEBUG OFF` も
 `EnableDebug` / `DisableDebug` と同じく追跡されます。DUMP LOAD、DUMP VERIFY、
 OPTIMIZEの期限を選ぶkeywordは大文字小文字を区別せずに照合します。
+
+C APIが返す文字列はNUL終端で、長さを持ちません。値そのものにNUL byteを含む
+primary key、field値、snippetは最初のNULで切れて見えます。callは成功を返すため、
+異なるkeyが同じに見えることがあります。C++ APIは値全体を返します。Cからは
+`mygramclient_send_command` を使うと、`SEARCH` のkeyと `GET` の値をescape済みの
+wire形式で受け取れます。NUL byteは `\x00` と表記されます。
+
+`Sync` は、大文字小文字を問わず `status` または `stop` という名前のtableを拒否します。
+serverがこの2語を `SYNC` のsubcommandとして読むためです。
 
 V2には将来fieldを末尾追加できます。呼び出し側は構造体をゼロ初期化し、自身が認識するsizeを `struct_size` に設定してください。libraryはそのsizeを越えるfieldを無視し、未知のversionまたは元のV2 prefixより短い構造体を拒否します。
 

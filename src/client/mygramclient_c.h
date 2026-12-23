@@ -19,6 +19,10 @@
  * out-parameters are set to zero. No C++ exception crosses this C ABI:
  * unexpected failures are translated to the documented failure return, safe
  * output values, and last_error when a client handle is available.
+ * Result strings are NUL-terminated and carry no length, so a primary key,
+ * field value or snippet that itself contains a NUL byte appears cut at the
+ * first one, with no error. mygramclient_send_command() returns SEARCH keys and
+ * GET values in their escaped wire form, where such a byte reads as \x00.
  *
  * Note: This is a C API header, so typedef is used instead of using declarations
  * for C compatibility. The modernize-use-using check is disabled for this file.

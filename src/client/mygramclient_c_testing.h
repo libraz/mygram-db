@@ -6,6 +6,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <new>
 #include <stdexcept>
 
 namespace mygramdb::client::testing {
@@ -38,6 +39,18 @@ inline void SetThrowOnCApiEntry(bool enabled) {
 inline void ThrowOnCApiEntryIfRequested() {
   if (throw_on_c_api_entry.load()) {
     throw std::runtime_error("injected C API exception");
+  }
+}
+
+inline std::atomic<bool> fail_reply_growth{false};
+
+inline void SetFailReplyGrowth(bool enabled) {
+  fail_reply_growth.store(enabled);
+}
+
+inline void FailReplyGrowthIfRequested() {
+  if (fail_reply_growth.load()) {
+    throw std::bad_alloc();
   }
 }
 

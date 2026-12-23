@@ -33,6 +33,9 @@
 #include <thread>
 #include <utility>
 
+#ifdef MYGRAMCLIENT_C_TEST_HOOKS
+#include "client/mygramclient_c_testing.h"
+#endif
 #include "client/protocol_detection.h"
 #include "client/wire_quoting.h"
 #include "server/protocol_constants.h"
@@ -891,7 +894,7 @@ class MygramClient::Impl {
     // other ASCII control byte before appending the terminator so callers
     // cannot smuggle a second command onto the wire.
     if (auto err = ValidateNoControlCharacters(command, "command"); err.has_value()) {
-      return MakeUnexpected(MakeError(ErrorCode::kClientCommandFailed, *err));
+      return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
 
     // Serialize concurrent SendCommand() calls so multiple threads do not
@@ -947,12 +950,28 @@ class MygramClient::Impl {
       }
     };
 
+    // Once bytes may be on the wire, any exit without a whole reply (an
+    // exception included) would leave the rest of it for the next command.
+    struct DisconnectUnlessComplete {
+      const Impl* impl;
+      bool complete = false;
+      explicit DisconnectUnlessComplete(const Impl* owner) : impl(owner) {}
+      ~DisconnectUnlessComplete() {
+        if (!complete) {
+          impl->DisconnectSocket();
+        }
+      }
+      DisconnectUnlessComplete(const DisconnectUnlessComplete&) = delete;
+      DisconnectUnlessComplete& operator=(const DisconnectUnlessComplete&) = delete;
+      DisconnectUnlessComplete(DisconnectUnlessComplete&&) = delete;
+      DisconnectUnlessComplete& operator=(DisconnectUnlessComplete&&) = delete;
+    } exchange(this);
+
     // Send command with \r\n terminator
     std::string msg = command + "\r\n";
     size_t total_sent = 0;
     while (total_sent < msg.size()) {
       if (auto ready = wait_until_ready(POLLOUT, ErrorCode::kClientSendFailed, "send command"); !ready) {
-        DisconnectSocket();
         return MakeUnexpected(ready.error());
       }
       ssize_t sent = send(sock_, msg.c_str() + total_sent, msg.size() - total_sent, kSendFlags);
@@ -960,7 +979,6 @@ class MygramClient::Impl {
         if (errno == EINTR) {
           continue;
         }
-        DisconnectSocket();
         return MakeUnexpected(
             MakeError(ErrorCode::kClientSendFailed, std::string("Failed to send command: ") + strerror(errno)));
       }
@@ -973,7 +991,6 @@ class MygramClient::Impl {
 
     while (true) {
       if (auto ready = wait_until_ready(POLLIN, ErrorCode::kClientReceiveFailed, "receive response"); !ready) {
-        DisconnectSocket();
         return MakeUnexpected(ready.error());
       }
       // response is appended with an explicit length below, so this buffer
@@ -982,28 +999,29 @@ class MygramClient::Impl {
       ssize_t received = recv(sock_, recv_buffer_.data(), recv_buffer_.size(), 0);
       if (received <= 0) {
         if (received == 0) {
-          DisconnectSocket();
           return MakeUnexpected(MakeError(ErrorCode::kClientConnectionClosed, "Connection closed by server"));
         }
         if (errno == EINTR) {
           continue;
         }
-        DisconnectSocket();
         return MakeUnexpected(
             MakeError(ErrorCode::kClientReceiveFailed, std::string("Failed to receive response: ") + strerror(errno)));
       }
 
       const size_t received_size = static_cast<size_t>(received);
       if (received_size > config_.max_response_bytes || response.size() > config_.max_response_bytes - received_size) {
-        DisconnectSocket();
         return MakeUnexpected(MakeError(
             ErrorCode::kClientInvalidResponse,
             "Response exceeds configured max_response_bytes (" + std::to_string(config_.max_response_bytes) + ")"));
       }
+#ifdef MYGRAMCLIENT_C_TEST_HOOKS
+      testing::FailReplyGrowthIfRequested();
+#endif
       response.append(recv_buffer_.data(), received_size);
 
       // Check if the accumulated response is complete
       if (detail::IsResponseComplete(response, frame)) {
+        exchange.complete = true;
         break;
       }
     }
@@ -1226,7 +1244,8 @@ class MygramClient::Impl {
     if (auto err = ValidateIdentifier(table, "table name")) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
-    if (raw_query.empty()) {
+    // The server reads a blank query as a request for every row.
+    if (IsBlank(raw_query)) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, "Input for raw query is empty"));
     }
     if (auto err = ValidateNoControlCharacters(raw_query, "raw query")) {
@@ -1577,6 +1596,15 @@ class MygramClient::Impl {
     if (auto err = ValidateIdentifier(table, "table name")) {
       return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
     }
+    // The server matches these as subcommands before table names (spec/tcp-commands.md §10.5),
+    // so SYNC STOP would cancel every running sync and still answer "OK SYNC ".
+    for (const std::string_view subcommand : {"STATUS", "STOP"}) {
+      if (detail::EqualsIgnoreAsciiCase(table, subcommand)) {
+        return MakeUnexpected(
+            MakeError(ErrorCode::kClientInvalidArgument,
+                      "Table name '" + table + "' is a SYNC subcommand and cannot be synced by name"));
+      }
+    }
     return SendAndExpectPrefix("SYNC " + table, proto::kOkSyncPrefix);
   }
 
@@ -1650,8 +1678,15 @@ class MygramClient::Impl {
     const uint32_t completion_timeout_ms =
         config_.dump_save_timeout_ms == 0 ? config_.timeout_ms : config_.dump_save_timeout_ms;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(completion_timeout_ms);
+    // Status values arrive trimmed, so the path to match them against is trimmed too.
+    const std::string started_status_filepath = TrimAsciiWhitespace(started_filepath);
     while (std::chrono::steady_clock::now() < deadline) {
       auto status_result = SendAndExpectPrefix("DUMP STATUS", proto::kOkDumpStatusPrefix);
+      if (!status_result && status_result.error().code() == ErrorCode::kServerBusy) {
+        // A rate-limited poll says nothing about the save, which keeps running.
+        std::this_thread::sleep_for(kDumpStatusPollInterval);
+        continue;
+      }
       if (!status_result) {
         return MakeUnexpected(status_result.error());
       }
@@ -1673,9 +1708,10 @@ class MygramClient::Impl {
       }
 
       // DUMP STATUS is server-wide: only a terminal record for the file this save started is its own result.
-      if (status_filepath == started_filepath) {
+      if (status_filepath == started_status_filepath) {
         if (status == "COMPLETED") {
-          return result_filepath.empty() ? started_filepath : result_filepath;
+          const bool saved_as_started = result_filepath.empty() || result_filepath == started_status_filepath;
+          return saved_as_started ? started_filepath : result_filepath;
         }
         if (status == "FAILED") {
           return MakeUnexpected(

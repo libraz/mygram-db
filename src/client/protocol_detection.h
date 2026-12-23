@@ -255,14 +255,26 @@ inline size_t SkipSearchText(const std::vector<RequestToken>& tokens, size_t sta
  * @brief Skip the operands of a FILTER clause the way ParseFilterArguments consumes them
  *
  * A token holding the operator (`col=value`, or `col=` followed by the value)
- * is one or two tokens; otherwise the clause takes `col op value`.
+ * is one or two tokens; otherwise the clause is a column, the operator's
+ * words, and a value unless the operator tests presence.
  *
  * @param pos Index just after FILTER
  * @return Index just after the clause's operands
  */
 inline size_t SkipFilterOperands(const std::vector<RequestToken>& tokens, size_t pos) {
   constexpr std::array<std::string_view, 7> kOperators = {">=", "<=", "!=", "<>", "=", ">", "<"};
-  constexpr size_t kSeparateOperands = 3;
+  constexpr size_t kComparisonOperandWords = 2;  // operator and value
+  constexpr std::array<std::string_view, 2> kIsNull = {"IS", "NULL"};
+  constexpr std::array<std::string_view, 3> kIsNotNull = {"IS", "NOT", "NULL"};
+  const auto words_at = [&tokens](size_t index, const auto& words) {
+    for (const auto word : words) {
+      if (index >= tokens.size() || tokens[index].quoted || !EqualsIgnoreAsciiCase(tokens[index].text, word)) {
+        return false;
+      }
+      ++index;
+    }
+    return true;
+  };
   const auto starts_with_operator = [](std::string_view value) {
     return !value.empty() && (value[0] == '=' || value[0] == '<' || value[0] == '>' || value[0] == '!');
   };
@@ -285,7 +297,14 @@ inline size_t SkipFilterOperands(const std::vector<RequestToken>& tokens, size_t
     }
     break;
   }
-  return pos + kSeparateOperands;
+  ++pos;  // column
+  if (words_at(pos, kIsNull)) {
+    return pos + kIsNull.size();
+  }
+  if (words_at(pos, kIsNotNull)) {
+    return pos + kIsNotNull.size();
+  }
+  return pos + kComparisonOperandWords;
 }
 
 /**
