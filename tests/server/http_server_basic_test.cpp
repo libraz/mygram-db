@@ -373,11 +373,7 @@ TEST_F(HttpServerTest, InfoEndpointExposesAccountedCacheMemoryAndRejectionReason
   cache_config.max_memory_bytes = 10 * 1024 * 1024;
   cache_config.min_query_cost_ms = 0.0;
   cache::NgramConfigMap ngram_configs;
-  ngram_configs["test"] = cache::NgramConfig{
-      .ngram_size = 1,
-      .kanji_ngram_size = 1,
-      .cross_boundary_ngrams = true,
-  };
+  ngram_configs["test"] = cache::NgramConfig{/*ngram_size=*/1, /*kanji_ngram_size=*/1, /*cross_boundary_ngrams=*/true};
   cache::CacheManager cache_manager(cache_config, std::move(ngram_configs));
 
   HttpServerConfig http_config;

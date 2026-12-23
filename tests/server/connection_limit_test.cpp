@@ -29,12 +29,10 @@ class ConnectionLimitTest : public ::testing::Test {
     auto index = std::make_unique<index::Index>(2, 1);  // ngram_size=2, kanji_ngram_size=1
     auto doc_store = std::make_unique<storage::DocumentStore>();
 
-    table_context_ = std::make_unique<TableContext>(TableContext{
-        .name = "test_table",
-        .config = config::TableConfig{},
-        .index = std::move(index),
-        .doc_store = std::move(doc_store),
-    });
+    table_context_ = std::make_unique<TableContext>();
+    table_context_->name = "test_table";
+    table_context_->index = std::move(index);
+    table_context_->doc_store = std::move(doc_store);
 
     table_contexts_["test_table"] = table_context_.get();
   }
@@ -188,9 +186,8 @@ TEST_F(ConnectionLimitTest, HandlesConcurrentConnections) {
         fd_set read_fds;
         FD_ZERO(&read_fds);
         FD_SET(sock, &read_fds);
-        struct timeval tv {
-          .tv_sec = 0, .tv_usec = 10000
-        };  // 10ms timeout
+        struct timeval tv {};
+        tv.tv_usec = 10000;  // 10ms timeout
         int select_result = select(sock + 1, &read_fds, nullptr, nullptr, &tv);
 
         if (select_result > 0) {

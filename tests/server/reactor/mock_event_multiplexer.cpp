@@ -51,7 +51,7 @@ Expected<void, Error> MockEventMultiplexer::Add(int fd, uint8_t interest, Regist
   if (registration_token == kInvalidRegistrationToken) {
     registration_token = static_cast<RegistrationToken>(static_cast<uint32_t>(fd)) + 1;
   }
-  interest_[fd] = Registration{.interest = interest, .token = registration_token};
+  interest_[fd] = Registration{interest, registration_token};
   return {};
 }
 

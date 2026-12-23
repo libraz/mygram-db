@@ -90,13 +90,13 @@ class HealthEndpointTest : public ::testing::Test {
     config::CacheConfig cache_config;
     cache_config.enabled = false;
     cache_manager_ = std::make_unique<cache::CacheManager>(cache_config, cache::NgramConfigMap{});
+    InitialDataHooks initial_data;
+    initial_data.is_ready = [this]() { return initial_data_ready_.load(); };
+    initial_data.load_phase = [this]() { return load_phase_.load(); };
     server_ = std::make_unique<HttpServer>(http_config, table_contexts_, nullptr, &binlog_reader_, cache_manager_.get(),
                                            &loading_, nullptr, nullptr, &replication_paused_for_dump_, nullptr,
                                            std::function<bool(const std::string&)>{}, std::function<bool()>{},
-                                           InitialDataHooks{
-                                               .is_ready = [this]() { return initial_data_ready_.load(); },
-                                               .load_phase = [this]() { return load_phase_.load(); },
-                                           });
+                                           std::move(initial_data));
 
     // Start server
     ASSERT_TRUE(server_->Start());
@@ -495,8 +495,8 @@ TEST_F(HealthEndpointTest, ConcurrentHealthChecks) {
 /**
  * @brief Health endpoints must NOT be counted in total_requests.
  *
- * Orchestrators (Kubernetes liveness/readiness, load balancers) hit /health/*
- * at high frequency. Counting probes in total_requests distorts the QPS view
+ * Orchestrators (Kubernetes liveness/readiness, load balancers) hit the /health
+ * routes at high frequency. Counting probes in total_requests distorts the QPS view
  * of actual application traffic, so HandleHealth/HandleHealthLive/
  * HandleHealthReady/HandleHealthDetail intentionally skip RecordRequest().
  *
