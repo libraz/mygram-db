@@ -109,11 +109,9 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
 
   std::shared_ptr<OperationCoordinator::Token> operation_token;
   if (ctx_.operation_coordinator != nullptr) {
-    auto acquired = ctx_.operation_coordinator->TryAcquire(LongOperation::kDumpSave, filepath);
-    if (!acquired.has_value()) {
-      return ResponseFormatter::FormatError(
-          "Cannot save dump while " + ctx_.operation_coordinator->DescribeActive() + " is in progress",
-          mygram::utils::ErrorCode::kServerBusy);
+    auto acquired = ctx_.operation_coordinator->Acquire(LongOperation::kDumpSave, ops::kSaveDump, filepath);
+    if (!acquired) {
+      return ResponseFormatter::FormatError(acquired.error());
     }
     operation_token = std::make_shared<OperationCoordinator::Token>(std::move(*acquired));
   }
@@ -392,11 +390,9 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
 
   OperationCoordinator::Token operation_token;
   if (ctx_.operation_coordinator != nullptr) {
-    auto acquired = ctx_.operation_coordinator->TryAcquire(LongOperation::kDumpLoad, filepath);
-    if (!acquired.has_value()) {
-      return ResponseFormatter::FormatError(
-          "Cannot load dump while " + ctx_.operation_coordinator->DescribeActive() + " is in progress",
-          mygram::utils::ErrorCode::kServerBusy);
+    auto acquired = ctx_.operation_coordinator->Acquire(LongOperation::kDumpLoad, ops::kLoadDump, filepath);
+    if (!acquired) {
+      return ResponseFormatter::FormatError(acquired.error());
     }
     operation_token = std::move(*acquired);
   }

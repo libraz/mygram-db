@@ -2984,6 +2984,26 @@ TEST_F(DumpHandlerAsyncTest, SaveSlotsAreFreeBeforeTheOutcomeIsPublished) {
   EXPECT_EQ(loaded.rfind("OK LOADED ", 0), 0U) << loaded;
 }
 
+TEST_F(DumpHandlerAsyncTest, RefusalNamesTheOperationHoldingTheCoordinator) {
+  OperationCoordinator coordinator;
+  handler_ctx_->operation_coordinator = &coordinator;
+  for (const auto command : {query::QueryType::DUMP_SAVE, query::QueryType::DUMP_LOAD}) {
+    query::Query query;
+    query.type = command;
+    query.filepath = test_filepath_;
+    {
+      const auto sync = coordinator.Acquire(LongOperation::kSync, "start SYNC", "articles");
+      ASSERT_TRUE(sync.has_value());
+      const std::string response = handler_->Handle(query, conn_ctx_);
+      EXPECT_EQ(response.rfind("ERROR 4011 ", 0), 0U) << response;
+    }
+    const auto optimize = coordinator.Acquire(LongOperation::kOptimize, "optimize");
+    ASSERT_TRUE(optimize.has_value());
+    const std::string response = handler_->Handle(query, conn_ctx_);
+    EXPECT_EQ(response.rfind("ERROR 6030 ", 0), 0U) << response;
+  }
+}
+
 TEST_F(DumpHandlerAsyncTest, SaveWorkerReportsAnExceptionAsAFailedDump) {
   MockBinlogReader reader;
   reader.SetGtidForTest("uuid:1-10");

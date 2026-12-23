@@ -202,11 +202,11 @@ bool SnapshotScheduler::TakeSnapshot() {
 
     OperationCoordinator::Token operation_token;
     if (operation_coordinator_ != nullptr) {
-      auto acquired = operation_coordinator_->TryAcquire(LongOperation::kAutoSnapshot, "scheduled");
-      if (!acquired.has_value()) {
+      auto acquired = operation_coordinator_->Acquire(LongOperation::kAutoSnapshot, "take a snapshot", "scheduled");
+      if (!acquired) {
         mygram::utils::StructuredLog()
             .Event("auto_snapshot_skipped")
-            .Field("reason", operation_coordinator_->DescribeActive() + " is in progress")
+            .Field("reason", acquired.error().message())
             .Info();
         return false;
       }
