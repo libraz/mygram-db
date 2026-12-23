@@ -700,6 +700,36 @@ TEST_F(HttpServerTest, SearchSupportsJsonHighlight) {
   EXPECT_NE(body["results"][0]["highlight"].get<std::string>().find("ＬＥＡＲＮＩＮＧ"), std::string::npos);
 }
 
+// FUZZY does not expand synonyms, so a snippet must not mark one as a match.
+TEST_F(HttpServerTest, FuzzyHighlightDoesNotMarkUnsearchedSynonym) {
+  auto doc_id = doc_store_->AddDocument("article_synonym", {}, "car automobile");
+  ASSERT_TRUE(doc_id.has_value());
+  index_->AddDocument(*doc_id, "car automobile");
+  table_context_.synonym_dict = MakeHttpTestSynonymDictionary({{"car", "automobile"}});
+  ASSERT_NE(table_context_.synonym_dict, nullptr);
+  ASSERT_TRUE(http_server_->Start());
+
+  httplib::Client client("http://127.0.0.1:" + std::to_string(port_));
+  const auto snippet = [&client](const json& request) {
+    const auto res = client.Post("/tables/test/search", request.dump(), "application/json");
+    if (!res || res->status != 200) {
+      return res ? res->body : std::string("no response");
+    }
+    const json body = json::parse(res->body);
+    for (const auto& result : body.at("results")) {
+      if (result.value("primary_key", "") == "article_synonym") {
+        return result.value("highlight", "");
+      }
+    }
+    return std::string("document not returned");
+  };
+
+  json request = {{"q", "car"}, {"highlight", json::object()}};
+  EXPECT_EQ(snippet(request), "<em>car</em> <em>automobile</em>");
+  request["fuzzy"] = 1;
+  EXPECT_EQ(snippet(request), "<em>car</em> automobile");
+}
+
 TEST_F(HttpServerTest, SearchHighlightUsesBooleanAstTerms) {
   auto doc_id1 = doc_store_->GetDocId("article_1");
   auto doc_id2 = doc_store_->GetDocId("article_2");

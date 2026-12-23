@@ -1561,9 +1561,9 @@ void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& re
                                  "controls substring post-filtering only; it does not enable text retention."));
         return;
       }
-      highlight_snippets = search_pipeline::GenerateHighlightSnippets(*query->highlight, output.all_search_terms,
-                                                                      sorted_results, table_ctx->index.get(),
-                                                                      current_doc_store, table_ctx->synonym_dict.get());
+      highlight_snippets = search_pipeline::GenerateHighlightSnippets(*query, output.all_search_terms, sorted_results,
+                                                                      table_ctx->index.get(), current_doc_store,
+                                                                      table_ctx->synonym_dict.get());
     }
     for (size_t i = 0; i < docs.size(); ++i) {
       if (docs[i]) {
