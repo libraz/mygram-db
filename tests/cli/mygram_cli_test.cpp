@@ -378,11 +378,14 @@ TEST_F(CliConstantsTest, InteractiveLinesAreCleanedLikeArguments) {
   DroppingServer server;
   Config config;
   config.port = server.port();
-  MygramClient client(config);
-  ASSERT_TRUE(client.Connect());
-  StdinRedirect input("SEARCH\tt\x7F x\x01\n");
-  StderrCapture capture;
-  (void)client.RunInteractive();
+  {
+    // Closed before Stop(), which would otherwise wait for a request that a refused line never sends.
+    MygramClient client(config);
+    ASSERT_TRUE(client.Connect());
+    StdinRedirect input("SEARCH\tt\x7F x\x01\n");
+    StderrCapture capture;
+    (void)client.RunInteractive();
+  }
   EXPECT_EQ(server.Stop(), (std::vector<std::string>{"SEARCH t x\r\n"}));
 }
 
