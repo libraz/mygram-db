@@ -96,7 +96,7 @@ build_for_arch() {
     mkdir -p "$ROOT_DIR/dist/rpm"
 
     # Get version from git tag or use default
-    VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
+    VERSION="${MYGRAMDB_VERSION:-$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")}"
     NAME="mygramdb"
     TARBALL="${NAME}-${VERSION}.tar.gz"
 

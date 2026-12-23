@@ -116,7 +116,7 @@ build_for_arch() {
     # Create dist directory and source tarball
     mkdir -p "$ROOT_DIR/dist/deb"
 
-    VERSION=$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")
+    VERSION="${MYGRAMDB_VERSION:-$(git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.0.0")}"
     NAME="mygramdb"
     TARBALL="${NAME}-${VERSION}.tar.gz"
 
