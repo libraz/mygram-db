@@ -8,6 +8,8 @@
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
+
 #include "config/runtime_variable_manager.h"
 #include "query/query_parser.h"
 #include "server/sync_operation_manager.h"
@@ -305,6 +307,21 @@ TEST_F(VariableHandlerTest, ShowVariablesLikeEmptyPatternMatchesNothing) {
   query.variable_like_pattern = "";
 
   EXPECT_EQ(handler_->Handle(query, conn_ctx_), "+OK 0 rows\r\n");
+}
+
+TEST_F(VariableHandlerTest, ShowVariablesKeepsEachValueOnOneRow) {
+  config_->logging.file = "a\r\n| b \"c\"\x01";
+  auto manager = config::RuntimeVariableManager::Create(*config_);
+  ASSERT_TRUE(manager) << manager.error().message();
+  handler_ctx_->variable_manager = manager->get();
+
+  query::Query query;
+  query.type = query::QueryType::SHOW_VARIABLES;
+  query.variable_like_pattern = "logging.file";
+
+  const std::string response = handler_->Handle(query, conn_ctx_);
+  EXPECT_NE(response.find(R"(| a\r\n| b \"c\"\u0001)"), std::string::npos) << response;
+  EXPECT_EQ(std::count(response.begin(), response.end(), '\n'), 6) << response;
 }
 
 }  // namespace mygramdb::server

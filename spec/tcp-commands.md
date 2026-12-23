@@ -1275,6 +1275,8 @@ Name and value columns have minimum widths of 20 and 15 characters respectively
 
 Every key that `CONFIG SHOW` lists has a row, with an empty value when it is unset or an empty
 list. A secret is shown as `***` when it is set and as an empty value otherwise (`src/config/config_help.cpp`).
+Values are escaped as in `CONFIG SHOW`, so a value never breaks its row
+(`src/server/handlers/variable_handler.cpp`).
 
 ---
 

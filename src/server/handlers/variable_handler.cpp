@@ -8,7 +8,9 @@
 #include <algorithm>
 #include <iomanip>
 #include <sstream>
+#include <vector>
 
+#include "config/display_string.h"
 #include "config/runtime_variable_manager.h"
 #include "server/response_formatter.h"
 #include "utils/string_utils.h"
@@ -107,9 +109,12 @@ std::string VariableHandler::FormatVariablesTable(const std::map<std::string, co
   size_t max_name_width = std::string("Variable_name").size();
   size_t max_value_width = std::string("Value").size();
 
+  std::vector<std::string> values;
+  values.reserve(variables.size());
   for (const auto& [name, info] : variables) {
+    values.push_back(config::EscapeDisplayString(info.value));
     max_name_width = std::max(max_name_width, name.size());
-    max_value_width = std::max(max_value_width, info.value.size());
+    max_value_width = std::max(max_value_width, values.back().size());
   }
 
   // Ensure minimum width for readability
@@ -136,9 +141,10 @@ std::string VariableHandler::FormatVariablesTable(const std::map<std::string, co
   oss << std::string(kBorderWidth, '-') << "+\r\n";
 
   // Rows
+  auto value = values.cbegin();
   for (const auto& [name, info] : variables) {
     oss << "| " << std::left << std::setw(static_cast<int>(max_name_width)) << name << " | ";
-    oss << std::left << std::setw(static_cast<int>(max_value_width)) << info.value << " | ";
+    oss << std::left << std::setw(static_cast<int>(max_value_width)) << *value++ << " | ";
     oss << std::left << std::setw(static_cast<int>(kMutableColumnWidth)) << (info.mutable_ ? "YES" : "NO") << " |\r\n";
   }
 
