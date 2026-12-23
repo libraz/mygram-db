@@ -6,6 +6,7 @@
 #pragma once
 
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -549,6 +550,10 @@ struct Config {
   // when only the built-in schema applies. Loader metadata like source_path;
   // runtime SET validates against it as well.
   std::string custom_schema;
+  // JSON text of the document custom_schema was applied to, kept current by
+  // runtime SET; null without a --schema. Holds secrets as written, so it is never
+  // printed or dumped, and copies of Config share it.
+  std::shared_ptr<const std::string> source_document;
   MysqlConfig mysql;
   std::vector<TableConfig> tables;
   BuildConfig build;

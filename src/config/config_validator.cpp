@@ -3,6 +3,7 @@
  * @brief Configuration validation (JSON Schema, path traversal, bind address)
  */
 
+#include <algorithm>
 #include <cctype>
 #ifndef _WIN32
 #include <arpa/inet.h>
@@ -12,6 +13,7 @@
 #include <cstdint>
 #include <nlohmann/json-schema.hpp>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
@@ -58,6 +60,26 @@ const json* FindScalarSchema(const json& root, std::string_view dotted_key) {
   }
   return nullptr;
 }
+
+/// Keeps the first violation instead of throwing, so the caller learns where it is.
+class FirstErrorCollector : public nlohmann::json_schema::error_handler {
+ public:
+  struct Violation {
+    json::json_pointer pointer;
+    std::string message;
+  };
+
+  void error(const json::json_pointer& pointer, const json& /*instance*/, const std::string& message) override {
+    if (!first_.has_value()) {
+      first_ = Violation{pointer, message};
+    }
+  }
+
+  [[nodiscard]] const std::optional<Violation>& first() const { return first_; }
+
+ private:
+  std::optional<Violation> first_;
+};
 
 bool IsValidIpLiteral(const std::string& address) {
 #ifndef _WIN32
@@ -122,8 +144,7 @@ bool IsValidHostname(const std::string& address) {
 }  // namespace
 
 mygram::utils::Expected<json, mygram::utils::Error> ValidateConfigValue(std::string_view dotted_key,
-                                                                        std::string_view raw_value,
-                                                                        const std::string& custom_schema) {
+                                                                        std::string_view raw_value) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -192,29 +213,37 @@ mygram::utils::Expected<json, mygram::utils::Error> ValidateConfigValue(std::str
     return invalid_value(error.what());
   }
 
-  if (custom_schema.empty()) {
-    return parsed_value;
-  }
-  // The operator schema leaf for this key narrows the built-in one, as --schema does at load.
-  json custom_root;
-  try {
-    custom_root = json::parse(custom_schema);
-  } catch (const std::exception& error) {
-    return MakeUnexpected(MakeError(ErrorCode::kConfigSchemaError,
-                                    "Failed to parse custom configuration schema: " + std::string(error.what())));
-  }
-  const json* custom_leaf = FindScalarSchema(custom_root, dotted_key);
-  if (custom_leaf == nullptr) {
-    return parsed_value;
-  }
+  return parsed_value;
+}
+
+mygram::utils::Expected<void, mygram::utils::Error> ValidateAgainstCustomSchema(const json& document,
+                                                                                const std::string& custom_schema,
+                                                                                std::string* offending_key) {
+  using mygram::utils::ErrorCode;
+  using mygram::utils::MakeError;
+  using mygram::utils::MakeUnexpected;
+
+  FirstErrorCollector errors;
   try {
     nlohmann::json_schema::json_validator validator;
-    validator.set_root_schema(*custom_leaf);
-    validator.validate(parsed_value);
+    validator.set_root_schema(json::parse(custom_schema));
+    validator.validate(document, errors);
   } catch (const std::exception& error) {
-    return invalid_value(std::string("custom schema: ") + error.what());
+    return MakeUnexpected(MakeError(ErrorCode::kConfigSchemaError,
+                                    "Failed to apply custom configuration schema: " + std::string(error.what())));
   }
-  return parsed_value;
+  if (!errors.first().has_value()) {
+    return {};
+  }
+  std::string key = errors.first()->pointer.to_string();
+  key.erase(0, 1);
+  std::replace(key.begin(), key.end(), '/', '.');
+  if (offending_key != nullptr) {
+    *offending_key = key;
+  }
+  return MakeUnexpected(
+      MakeError(ErrorCode::kConfigInvalidValue,
+                "custom schema: " + (key.empty() ? "" : "at '" + key + "': ") + errors.first()->message));
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> ValidateFinalConfigState(

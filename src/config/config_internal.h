@@ -21,11 +21,19 @@ namespace mygramdb::config::internal {
 
 /**
  * @brief Parse and validate one scalar runtime value against its built-in schema leaf.
- * @param custom_schema Operator schema document; when non-empty, its leaf for @p dotted_key also applies
  */
 mygram::utils::Expected<nlohmann::json, mygram::utils::Error> ValidateConfigValue(std::string_view dotted_key,
-                                                                                  std::string_view raw_value,
-                                                                                  const std::string& custom_schema);
+                                                                                  std::string_view raw_value);
+
+/**
+ * @brief Validate a whole configuration document against the operator --schema.
+ * @param document Configuration in the shape the loader validates
+ * @param custom_schema Text of the --schema document
+ * @param offending_key Dotted path of the first violation; empty when it is the document itself
+ */
+mygram::utils::Expected<void, mygram::utils::Error> ValidateAgainstCustomSchema(const nlohmann::json& document,
+                                                                                const std::string& custom_schema,
+                                                                                std::string* offending_key = nullptr);
 
 /**
  * @brief Validate constraints that apply to the completed configuration state.

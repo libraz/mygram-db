@@ -17,7 +17,7 @@ The root object requires `tables`; `mysql` is optional because connection values
 | Mutability | `startup-only` or `runtime-mutable`. `unread` marks a key that is parsed and stored but never consumed by any component (see [Unread keys](#unread-keys)). |
 | Validated where | Where the value is constrained. `src/config/config-schema.json` alone means schema-only, enforced by `src/config/config_validator.cpp`. |
 
-Runtime mutation is available through the variable surface. The mutable set is an explicit allowlist at `src/config/runtime_variable_manager.cpp`; every other key is readable but rejects mutation with error 1009 `kConfigVariableNotMutable`, "immutable (requires restart)". A name that is not a configuration key at all is rejected with 1008 `kConfigUnknownVariable` (`src/config/runtime_variable_manager.cpp`), and a rejected value for a mutable key with 1004 `kConfigInvalidValue`.
+Runtime mutation is available through the variable surface. The mutable set is an explicit allowlist at `src/config/runtime_variable_manager.cpp`; every other key is readable but rejects mutation with error 1009 `kConfigVariableNotMutable`, "immutable (requires restart)". A name that is not a configuration key at all is rejected with 1008 `kConfigUnknownVariable` (`src/config/runtime_variable_manager.cpp`), and a rejected value for a mutable key with 1004 `kConfigInvalidValue`. When the server was started with `--schema`, a `SET` is accepted only if the whole configuration it would leave behind, with every assignment of that `SET` applied, passes that schema.
 
 ## `mysql`
 

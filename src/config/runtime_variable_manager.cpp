@@ -5,7 +5,9 @@
 
 #include "config/runtime_variable_manager.h"
 
+#include <algorithm>
 #include <map>
+#include <memory>
 #include <set>
 #include <shared_mutex>
 #include <type_traits>
@@ -97,6 +99,7 @@ Expected<void, VariableSetError> RuntimeVariableManager::SetVariables(
   Config staged_config = base_config_;
   auto staged_runtime_values = runtime_values_;
   std::map<std::string, std::string> final_values;
+  std::map<std::string, nlohmann::json> final_json_values;
   bool api_config_changed = false;
   bool rate_limiter_changed = false;
   bool cache_enabled_assigned = false;
@@ -116,7 +119,7 @@ Expected<void, VariableSetError> RuntimeVariableManager::SetVariables(
       return fail(variable_name, MakeError(ErrorCode::kConfigUnknownVariable, "Unknown variable: " + variable_name));
     }
 
-    auto parsed_value = internal::ValidateConfigValue(variable_name, raw_value, base_config_.custom_schema);
+    auto parsed_value = internal::ValidateConfigValue(variable_name, raw_value);
     if (!parsed_value) {
       return fail(variable_name, parsed_value.error());
     }
@@ -155,6 +158,27 @@ Expected<void, VariableSetError> RuntimeVariableManager::SetVariables(
 
     staged_runtime_values[variable_name] = canonical_value;
     final_values[variable_name] = std::move(canonical_value);
+    final_json_values[variable_name] = parsed;
+  }
+
+  // The operator schema judges the configuration this SET would leave behind, as it would at load.
+  if (!staged_config.custom_schema.empty()) {
+    auto document = staged_config.source_document == nullptr ? nlohmann::json::object()
+                                                             : nlohmann::json::parse(*staged_config.source_document);
+    for (const auto& [name, value] : final_json_values) {
+      std::string pointer = "/" + name;
+      std::replace(pointer.begin(), pointer.end(), '.', '/');
+      document[nlohmann::json::json_pointer(pointer)] = value;
+    }
+    std::string offending_key;
+    auto schema_result = internal::ValidateAgainstCustomSchema(document, staged_config.custom_schema, &offending_key);
+    if (!schema_result) {
+      const bool assigned = final_values.find(offending_key) != final_values.end();
+      const std::string& blamed = assigned ? offending_key : assignments.front().first;
+      return fail(blamed, MakeError(schema_result.error().code(),
+                                    "Invalid value for '" + blamed + "': " + schema_result.error().message()));
+    }
+    staged_config.source_document = std::make_shared<const std::string>(document.dump());
   }
 
   std::optional<std::uint64_t> physical_memory_bytes;

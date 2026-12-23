@@ -133,6 +133,21 @@ gtest_discover_tests(runtime_variable_manager_test
     RESOURCE_LOCK runtime_variable_manager_lock
 )
 
+# Runtime SET under an operator schema built from references
+add_executable(runtime_custom_schema_test
+  runtime_custom_schema_test.cpp
+)
+
+target_link_libraries(runtime_custom_schema_test PRIVATE
+  mygramdb_runtime_config
+  GTest::gtest_main
+)
+
+gtest_discover_tests(runtime_custom_schema_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Bind address validation test
 add_executable(bind_address_validation_test
   bind_address_validation_test.cpp

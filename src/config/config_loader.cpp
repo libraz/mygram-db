@@ -8,6 +8,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <sstream>
 #include <string>
@@ -154,6 +155,9 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::
     auto& config = *config_result;
     config.source_path = std::filesystem::canonical(path).string();
     config.custom_schema = custom_schema;
+    if (!custom_schema.empty()) {
+      config.source_document = std::make_shared<const std::string>(config_str);
+    }
 
     if (!validation_only) {
       mygram::utils::StructuredLog()
@@ -204,6 +208,9 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::
     auto& config = *config_result;
     config.source_path = std::filesystem::canonical(path).string();
     config.custom_schema = custom_schema;
+    if (!custom_schema.empty()) {
+      config.source_document = std::make_shared<const std::string>(config_json_str);
+    }
 
     if (!validation_only) {
       mygram::utils::StructuredLog()
