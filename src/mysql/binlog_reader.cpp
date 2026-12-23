@@ -378,18 +378,11 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
       }
     }
 
-    // The stream is open, so whatever error ended the previous run has been
-    // overcome. Leaving it set would make the next operator-initiated stop
-    // report "failed" instead of "stopped" and keep publishing a stale
-    // diagnostic on the status and health surfaces. A schema incompatibility
-    // is refused before this point, so it cannot be erased here.
-    SetLastError(mygram::utils::Error{});
-
     mygram::utils::StructuredLog()
         .Event("binlog_reader_started")
         .Field("host", connection_.GetConfig().host)
         .Field("port", static_cast<uint64_t>(connection_.GetConfig().port))
-        .Field("gtid", current_gtid_)
+        .Field("gtid", GetCurrentGTID())
         .Field("server_id", static_cast<int64_t>(config_.server_id))
         .Info();
     starting_.store(false, std::memory_order_release);
@@ -397,7 +390,7 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     return {};
   } catch (const std::exception& e) {
     SetLastError(MakeError(ErrorCode::kMySQLBinlogError, std::string("Failed to start threads: ") + e.what()));
-    mygram::utils::LogBinlogError("thread_start_failed", current_gtid_, GetLastError());
+    mygram::utils::LogBinlogError("thread_start_failed", GetCurrentGTID(), GetLastError());
     // StartupGuard destructor will clean up all resources automatically
     return MakeUnexpected(GetLastErrorObject());
   }

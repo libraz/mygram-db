@@ -16,6 +16,7 @@
 #include <cassert>
 #include <chrono>
 #include <cstring>
+#include <optional>
 #include <utility>
 
 #include "mybinlog/checksum.h"
@@ -551,6 +552,69 @@ std::string BinlogReader::TakeResumePosition() {
   return current_gtid_;
 }
 
+bool BinlogReader::ReconnectUntilValidated(const std::string& reason, bool silent, int& attempt) {
+  while (true) {
+    attempt = std::min(attempt + 1, 10);
+    mygram::utils::StructuredLog()
+        .Event("binlog_debug")
+        .Field("action", "retry_connection")
+        .Field("reason", reason)
+        .Field("delay_ms", ReconnectBackoffDelayMs(attempt))
+        .Field("attempt", static_cast<int64_t>(attempt))
+        .Debug();
+    if (!WaitForReconnectBackoff(attempt)) {
+      mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "stop_requested_during_retry").Debug();
+      return false;
+    }
+
+    auto result = binlog_connection_->Reconnect(silent);
+    if (!result) {
+      SetLastError(result.error());
+      mygram::utils::LogBinlogError("reconnect_failed", GetCurrentGTID(), result.error().message(), attempt);
+      continue;
+    }
+
+    // Metadata queries participate in the same recovery attempt. Reconnect
+    // this dedicated handle here, under its serialization lock, instead of
+    // letting individual metadata helpers retry without backoff.
+    {
+      std::lock_guard<std::mutex> metadata_lock(metadata_connection_mutex_);
+      if (metadata_connection_ == nullptr) {
+        SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLDisconnected,
+                                              "Metadata connection is unavailable during recovery"));
+        return false;
+      }
+      auto metadata_result = metadata_connection_->Reconnect(true);
+      if (!metadata_result) {
+        SetLastError(metadata_result.error());
+        mygram::utils::LogBinlogError("metadata_reconnect_failed", GetCurrentGTID(), metadata_result.error().message(),
+                                      attempt);
+        continue;
+      }
+    }
+
+    // Validate connection after reconnection (detect failover, invalid servers)
+    if (!ValidateConnection()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_error")
+          .Field("type", "connection_validation_failed")
+          .Field("context", "after_reconnect")
+          .Field("error", GetLastError())
+          .Error();
+      if (IsTransientSourceError(GetLastErrorObject().code())) {
+        continue;
+      }
+      return false;  // Semantic validation failure: stop replication.
+    }
+
+    mygram::utils::StructuredLog()
+        .Event("binlog_debug")
+        .Field("action", "connection_validated_after_reconnect")
+        .Debug();
+    return true;
+  }
+}
+
 void BinlogReader::MarkThreadExited() {
   uint8_t active = active_threads_.load(std::memory_order_acquire);
   while (active != 0 && !active_threads_.compare_exchange_weak(active, static_cast<uint8_t>(active - 1),
@@ -605,68 +669,10 @@ void BinlogReader::ReaderThreadFunc() {
       stream_startup_cv_.notify_all();
     };
 
-    // Helper lambda: wait with cancellable backoff, reconnect, validate.
-    // Returns: 1 = success, 0 = reconnect failed (retry), -1 = should stop
-    auto reconnect_with_backoff = [this](const std::string& reason, bool silent, int& attempt) -> int {
-      attempt = std::min(attempt + 1, 10);
-      const int64_t delay_ms = ReconnectBackoffDelayMs(attempt);
-      mygram::utils::StructuredLog()
-          .Event("binlog_debug")
-          .Field("action", "retry_connection")
-          .Field("reason", reason)
-          .Field("delay_ms", static_cast<int64_t>(delay_ms))
-          .Field("attempt", static_cast<int64_t>(attempt))
-          .Debug();
-      if (!WaitForReconnectBackoff(attempt)) {
-        mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "stop_requested_during_retry").Debug();
-        return -1;
-      }
-
-      auto result = binlog_connection_->Reconnect(silent);
-      if (!result) {
-        mygram::utils::LogBinlogError("reconnect_failed", GetCurrentGTID(), result.error().message(), attempt);
-        return 0;  // Retry in next iteration
-      }
-
-      // Metadata queries participate in the same recovery attempt. Reconnect
-      // this dedicated handle here, under its serialization lock, instead of
-      // letting individual metadata helpers retry without backoff.
-      {
-        std::lock_guard<std::mutex> metadata_lock(metadata_connection_mutex_);
-        if (metadata_connection_ == nullptr) {
-          SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLDisconnected,
-                                                "Metadata connection is unavailable during recovery"));
-          return -1;
-        }
-        auto metadata_result = metadata_connection_->Reconnect(true);
-        if (!metadata_result) {
-          SetLastError(metadata_result.error());
-          mygram::utils::LogBinlogError("metadata_reconnect_failed", GetCurrentGTID(),
-                                        metadata_result.error().message(), attempt);
-          return 0;
-        }
-      }
-
-      // Validate connection after reconnection (detect failover, invalid servers)
-      if (!ValidateConnection()) {
-        mygram::utils::StructuredLog()
-            .Event("binlog_error")
-            .Field("type", "connection_validation_failed")
-            .Field("context", "after_reconnect")
-            .Field("error", GetLastError())
-            .Error();
-        if (IsTransientSourceError(GetLastErrorObject().code())) {
-          return 0;  // Retry transient validation failure with backoff.
-        }
-        return -1;  // Semantic validation failure: stop replication.
-      }
-
-      mygram::utils::StructuredLog()
-          .Event("binlog_debug")
-          .Field("action", "connection_validated_after_reconnect")
-          .Debug();
-      return 1;  // Success
-    };
+    // A reopened stream proves a transport error overcome with its first event,
+    // and a processing error once the applied position moves past it.
+    std::optional<mygram::utils::Error> recovering_error;
+    std::string recovering_gtid;
 
     while (!should_stop_) {
       // Setup session (CRC32 checksum, heartbeat, etc.) via protocol-specific stream
@@ -692,8 +698,8 @@ void BinlogReader::ReaderThreadFunc() {
         }
 
         bool silent = (reconnect_attempt == 0);
-        int rc = reconnect_with_backoff("session_setup_failed", silent, reconnect_attempt);
-        if (rc == -1) {
+        const bool reconnected = ReconnectUntilValidated("session_setup_failed", silent, reconnect_attempt);
+        if (!reconnected) {
           should_stop_.store(true, std::memory_order_release);
           break;
         }
@@ -729,8 +735,8 @@ void BinlogReader::ReaderThreadFunc() {
         }
 
         mygram::utils::LogBinlogError("stream_open_failed", GetCurrentGTID(), GetLastError(), reconnect_attempt + 1);
-        int rc = reconnect_with_backoff("stream_open_failed", false, reconnect_attempt);
-        if (rc == -1) {
+        const bool reconnected = ReconnectUntilValidated("stream_open_failed", false, reconnect_attempt);
+        if (!reconnected) {
           should_stop_.store(true, std::memory_order_release);
           break;
         }
@@ -739,7 +745,13 @@ void BinlogReader::ReaderThreadFunc() {
 
       if (initial_stream_open_pending) {
         initial_stream_open_pending = false;
+        // The open stream overcomes whatever ended the previous run. Clearing before
+        // publishing keeps an error raised by this run's first events.
+        SetLastError(mygram::utils::Error{});
         publish_initial_stream_state(StreamStartupState::kOpened);
+      } else if (auto error = GetLastErrorObject(); error.is_error()) {
+        recovering_error = std::move(error);
+        recovering_gtid = current_gtid;
       }
 
       // A reopened stream starts from the worker-owned applied position. Never
@@ -834,10 +846,10 @@ void BinlogReader::ReaderThreadFunc() {
           case BinlogFetchResult::Status::kConnectionLost: {
             SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLDisconnected, fetch.error_message));
             mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "connection_lost_reconnect").Debug();
-            const int rc = reconnect_with_backoff("connection_lost", true, reconnect_attempt);
-            if (rc == -1) {
+            const bool reconnected = ReconnectUntilValidated("connection_lost", true, reconnect_attempt);
+            if (!reconnected) {
               should_stop_.store(true, std::memory_order_release);
-            } else if (rc == 1) {
+            } else {
               connection_was_reestablished = true;
             }
             idle_timeout_reconnect = true;
@@ -856,10 +868,10 @@ void BinlogReader::ReaderThreadFunc() {
             // NOLINTNEXTLINE(clang-analyzer-deadcode.DeadStores) - Documents intent; break exits to outer loop
             connection_lost = true;
             binlog_stream_->Close(*binlog_connection_);
-            int rc = reconnect_with_backoff("server_gone_away", false, reconnect_attempt);
-            if (rc == -1) {
+            const bool reconnected = ReconnectUntilValidated("server_gone_away", false, reconnect_attempt);
+            if (!reconnected) {
               should_stop_.store(true, std::memory_order_release);
-            } else if (rc == 1) {
+            } else {
               connection_was_reestablished = true;
               mygram::utils::StructuredLog().Event("binlog_connection_restored").Info();
             }
@@ -901,6 +913,11 @@ void BinlogReader::ReaderThreadFunc() {
             // stable. Opening a stream that is immediately lost must continue
             // escalating the reconnect backoff.
             reconnect_attempt = 0;
+            if (recovering_error.has_value() &&
+                (IsTransientSourceError(recovering_error->code()) || GetCurrentGTID() != recovering_gtid)) {
+              ClearLastErrorIfUnchanged(*recovering_error);
+              recovering_error.reset();
+            }
             break;  // Process event below
         }
 
@@ -1071,7 +1088,8 @@ void BinlogReader::ReaderThreadFunc() {
             break;
           }
 
-          for (auto& event : events) {
+          for (size_t i = 0; i < events.size(); ++i) {
+            auto& event = events[i];
             if (spdlog::should_log(spdlog::level::debug)) {
               if (event.type == BinlogEventType::INSERT || event.type == BinlogEventType::UPDATE ||
                   event.type == BinlogEventType::DELETE) {
@@ -1093,6 +1111,10 @@ void BinlogReader::ReaderThreadFunc() {
               }
             }
 
+            // The position moves only once the whole transaction is applied: after the last table a
+            // statement names, or at the commit that ends CREATE TABLE ... SELECT.
+            event.gtid_continues = event.type == BinlogEventType::DDL &&
+                                   (position_state_.reader_transaction_open() || i + 1 < events.size());
             PushEvent(std::make_unique<BinlogEvent>(std::move(event)));
           }
           if (event_type == mybinlog::EventType::kQueryEvent &&
@@ -1201,10 +1223,11 @@ void BinlogReader::ReaderThreadFunc() {
 
         // A processing failure can leave the transport healthy, but replaying
         // from the worker-owned applied position still requires a full reconnect
-        // and its cancellable backoff. reconnect_with_backoff() validates the
+        // and its cancellable backoff. ReconnectUntilValidated() validates the
         // newly established connection before the stream can reopen.
-        const int rc = reconnect_with_backoff("event_processing_failed", false, processing_reconnect_attempt);
-        if (rc == -1) {
+        const bool reconnected =
+            ReconnectUntilValidated("event_processing_failed", false, processing_reconnect_attempt);
+        if (!reconnected) {
           should_stop_.store(true, std::memory_order_release);
           break;
         }
@@ -1356,17 +1379,7 @@ bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailur
   }
   if (*suppress_replay) {
     processed_events_++;
-    if (event.type == BinlogEventType::DDL) {
-      auto advanced = UpdateCurrentGTID(event.gtid);
-      if (!advanced) {
-        SetLastError(advanced.error());
-        return false;
-      }
-    } else if (!event.gtid.empty()) {
-      std::scoped_lock lock(gtid_mutex_);
-      position_state_.RecordAppliedMutation(event.gtid);
-    }
-    return true;
+    return AcknowledgeAppliedEvent(event);
   }
 
   if (event.type == BinlogEventType::DDL) {
@@ -1388,22 +1401,23 @@ bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailur
   }
 
   processed_events_++;
+  return AcknowledgeAppliedEvent(event);
+}
 
-  if (event.type == BinlogEventType::DDL) {
-    if (!event.gtid.empty()) {
-      auto advanced = UpdateCurrentGTID(event.gtid);
-      if (!advanced) {
-        SetLastError(advanced.error());
-        return false;
-      }
+bool BinlogReader::AcknowledgeAppliedEvent(const BinlogEvent& event) {
+  if (event.gtid.empty()) {
+    return true;
+  }
+  if (event.type == BinlogEventType::DDL && !event.gtid_continues) {
+    auto advanced = UpdateCurrentGTID(event.gtid);
+    if (!advanced) {
+      SetLastError(advanced.error());
+      return false;
     }
     return true;
   }
-
-  if (!event.gtid.empty()) {
-    std::scoped_lock lock(gtid_mutex_);
-    position_state_.RecordAppliedMutation(event.gtid);
-  }
+  std::scoped_lock lock(gtid_mutex_);
+  position_state_.RecordAppliedMutation(event.gtid);
   return true;
 }
 

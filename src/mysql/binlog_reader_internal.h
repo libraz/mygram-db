@@ -26,20 +26,10 @@ namespace internal {
 /// @param src Source connection config
 /// @param read_timeout_override If non-zero, overrides the read timeout
 inline Connection::Config MakeSubConfig(const Connection::Config& src, uint32_t read_timeout_override = 0) {
-  Connection::Config dst;
-  dst.host = src.host;
-  dst.port = src.port;
-  dst.user = src.user;
-  dst.password = src.password;
-  dst.database = src.database;
-  dst.connect_timeout = src.connect_timeout;
-  dst.read_timeout = (read_timeout_override > 0) ? read_timeout_override : src.read_timeout;
-  dst.write_timeout = src.write_timeout;
-  dst.ssl_enable = src.ssl_enable;
-  dst.ssl_ca = src.ssl_ca;
-  dst.ssl_cert = src.ssl_cert;
-  dst.ssl_key = src.ssl_key;
-  dst.ssl_verify_server_cert = src.ssl_verify_server_cert;
+  Connection::Config dst = src;
+  if (read_timeout_override > 0) {
+    dst.read_timeout = read_timeout_override;
+  }
   return dst;
 }
 

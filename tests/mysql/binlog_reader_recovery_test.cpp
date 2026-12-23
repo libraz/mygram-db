@@ -1,0 +1,319 @@
+/**
+ * @file binlog_reader_recovery_test.cpp
+ * @brief Reader thread recovery driven by a scripted stream over a loopback source
+ */
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <functional>
+#include <memory>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "binlog_event_builder.h"
+#include "binlog_test_fixtures.h"
+#include "fake_mysql_server.h"
+
+#ifdef USE_MYSQL
+
+#include "mysql/binlog_reader_internal.h"
+#include "mysql/binlog_stream.h"
+#include "mysql/mariadb_binlog_stream.h"
+#include "mysql/mysql_binlog_stream.h"
+
+using namespace binlog_test;
+using mygram::utils::ErrorCode;
+using mygramdb::mysql::test::BinlogEventBuilder;
+using mygramdb::mysql::testing::FakeMysqlServer;
+
+namespace {
+
+using Session = FakeMysqlServer::Session;
+using Frame = std::vector<uint8_t>;
+
+constexpr const char* kSourceUuid = "ffffffff-0000-0000-0000-000000000001";
+constexpr std::array<uint8_t, 16> kSourceUuidBytes = {0xFF, 0xFF, 0xFF, 0xFF, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+
+std::string Gtid(const std::string& range) {
+  return std::string(kSourceUuid) + ":" + range;
+}
+
+/// Delivers its frames once, then reports @p exhausted on every fetch.
+class ScriptedStream final : public IBinlogStream {
+ public:
+  explicit ScriptedStream(BinlogFetchResult::Status exhausted, std::vector<Frame> frames = {})
+      : exhausted_(exhausted), frames_(std::move(frames)) {}
+
+  mygram::utils::Expected<void, mygram::utils::Error> SetupSession(Connection& /*conn*/) override { return {}; }
+
+  mygram::utils::Expected<void, mygram::utils::Error> Open(Connection& /*conn*/, const std::string& /*gtid*/,
+                                                           uint32_t /*server_id*/) override {
+    opens_.fetch_add(1);
+    return {};
+  }
+
+  BinlogFetchResult Fetch(Connection& /*conn*/) override {
+    BinlogFetchResult result;
+    if (next_ < frames_.size()) {
+      const Frame& frame = frames_[next_++];
+      result.status = BinlogFetchResult::Status::kOK;
+      result.event_data = frame.data();
+      result.event_length = frame.size();
+      return result;
+    }
+    drained_.store(true);
+    result.status = exhausted_;
+    result.error_message = "scripted";
+    return result;
+  }
+
+  void Close(Connection& /*conn*/) override {}
+
+  int opens() const { return opens_.load(); }
+  bool drained() const { return drained_.load(); }
+
+ private:
+  const BinlogFetchResult::Status exhausted_;
+  const std::vector<Frame> frames_;
+  size_t next_ = 0;
+  std::atomic<int> opens_{0};
+  std::atomic<bool> drained_{false};
+};
+
+Connection::Config LoopbackConfig(uint16_t port) {
+  Connection::Config config;
+  config.host = "127.0.0.1";
+  config.port = port;
+  config.user = "test";
+  config.connect_timeout = 5;
+  config.read_timeout = 5;
+  config.write_timeout = 5;
+  return config;
+}
+
+bool WaitUntil(const std::function<bool()>& condition) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+  }
+  return true;
+}
+
+class BinlogReaderRecoveryTest : public BinlogReaderFixture {
+ protected:
+  void TearDown() override {
+    StopReaderThread();
+    BinlogReaderFixture::TearDown();
+  }
+
+  /// Runs the reader thread alone; nothing consumes its queue.
+  ScriptedStream* StartReaderThread(std::unique_ptr<ScriptedStream> stream, uint16_t binlog_port,
+                                    uint16_t metadata_port) {
+    ScriptedStream* scripted = stream.get();
+    reader_->binlog_stream_ = std::move(stream);
+    reader_->binlog_connection_ = std::make_unique<Connection>(LoopbackConfig(binlog_port));
+    reader_->metadata_connection_ = std::make_unique<Connection>(LoopbackConfig(metadata_port));
+    reader_->should_stop_.store(false);
+    {
+      std::lock_guard<std::mutex> lock(reader_->stream_startup_mutex_);
+      reader_->stream_startup_state_ = BinlogReader::StreamStartupState::kPending;
+    }
+    thread_ = std::thread([this]() { reader_->ReaderThreadFunc(); });
+    return scripted;
+  }
+
+  void StopReaderThread() {
+    if (thread_.joinable()) {
+      reader_->should_stop_.store(true);
+      reader_->WakeQueueWaiters();
+      thread_.join();
+    }
+  }
+
+  BinlogReader::StreamStartupState StartupState() {
+    std::lock_guard<std::mutex> lock(reader_->stream_startup_mutex_);
+    return reader_->stream_startup_state_;
+  }
+
+ private:
+  std::thread thread_;
+};
+
+}  // namespace
+
+TEST_F(BinlogReaderRecoveryTest, SessionSetupOnAFailedConnectionReportsItAsDisconnected) {
+  Connection connection(LoopbackConfig(1));
+  connection.Close();
+  ASSERT_EQ(connection.GetHandle(), nullptr);
+
+  MySQLBinlogStream mysql_stream;
+  auto mysql_setup = mysql_stream.SetupSession(connection);
+  ASSERT_FALSE(mysql_setup);
+  EXPECT_EQ(mysql_setup.error().code(), ErrorCode::kMySQLDisconnected);
+
+  MariaDBBinlogStream mariadb_stream;
+  auto mariadb_setup = mariadb_stream.SetupSession(connection);
+  ASSERT_FALSE(mariadb_setup);
+  EXPECT_EQ(mariadb_setup.error().code(), ErrorCode::kMySQLDisconnected);
+}
+
+TEST_F(BinlogReaderRecoveryTest, StreamIsNotReopenedOnASourceThatWasNotValidated) {
+  FakeMysqlServer source({Session{}});
+  constexpr uint16_t kClosedPort = 1;
+  ScriptedStream* stream = StartReaderThread(
+      std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kServerGoneAway), source.port(), kClosedPort);
+
+  // Each accepted connection is one recovery attempt that then fails on the metadata connection.
+  ASSERT_TRUE(WaitUntil([&source]() { return source.accepted() >= 3; }));
+  StopReaderThread();
+
+  EXPECT_EQ(stream->opens(), 1);
+}
+
+TEST_F(BinlogReaderRecoveryTest, PreviousRunErrorIsClearedBeforeTheStreamIsReportedOpen) {
+  reader_->SetLastError(mygram::utils::MakeError(ErrorCode::kMySQLDisconnected, "previous run"));
+  StartReaderThread(std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData), 1, 1);
+
+  ASSERT_TRUE(WaitUntil([this]() { return StartupState() == BinlogReader::StreamStartupState::kOpened; }));
+  EXPECT_TRUE(reader_->GetLastError().empty()) << reader_->GetLastError();
+}
+
+TEST_F(BinlogReaderRecoveryTest, DdlInsideATransactionAdvancesThePositionOnlyAtItsCommit) {
+  reader_config_.queue_size = 16;
+  ResetReader();
+  reader_->SetCurrentGTID(Gtid("1-50"));
+  reader_->legacy_table_context_.replay_watermark->snapshot_gtid = Gtid("1-60");
+
+  auto xid = BinlogEventBuilder::BuildHeader(mybinlog::EventType::kXidEvent);
+  BinlogEventBuilder::AppendLittleEndian64(xid, 7);
+  BinlogEventBuilder::AppendLittleEndian32(xid, 0);
+  BinlogEventBuilder::FixEventSizeWithChecksum(xid);
+  std::vector<Frame> frames = {
+      BinlogEventBuilder::BuildGtidEvent(kSourceUuidBytes, 51), BinlogEventBuilder::BuildQueryEvent("", "BEGIN"),
+      BinlogEventBuilder::BuildQueryEvent("", "CREATE TABLE articles (id INT PRIMARY KEY) START TRANSACTION"), xid};
+  for (Frame& frame : frames) {
+    BinlogEventBuilder::FixChecksum(frame);
+  }
+
+  ScriptedStream* stream =
+      StartReaderThread(std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData, std::move(frames)), 1, 1);
+  ASSERT_TRUE(WaitUntil([stream]() { return stream->drained(); }));
+  StopReaderThread();
+  reader_->should_stop_.store(false);
+  ASSERT_EQ(reader_->event_queue_.size(), 2U) << reader_->GetLastError();
+
+  const auto ddl = std::move(reader_->event_queue_.front());
+  reader_->event_queue_.pop();
+  ASSERT_EQ(ddl->type, BinlogEventType::DDL);
+  ASSERT_TRUE(reader_->ProcessQueuedEvent(*ddl)) << reader_->GetLastError();
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-50")) << "the rows of the same transaction are still to come";
+
+  const auto commit = std::move(reader_->event_queue_.front());
+  reader_->event_queue_.pop();
+  ASSERT_EQ(commit->type, BinlogEventType::COMMIT);
+  ASSERT_TRUE(reader_->ProcessQueuedEvent(*commit)) << reader_->GetLastError();
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-51"));
+}
+
+/// One RENAME swaps both configured tables; a SYNC snapshot covers the one processed first.
+class BinlogReaderMultiTableDdlTest : public BinlogReaderRecoveryTest {
+ protected:
+  void SetUp() override {
+    BinlogReaderRecoveryTest::SetUp();
+    for (const char* name : {"articles", "comments"}) {
+      auto context = std::make_unique<server::TableContext>();
+      context->name = name;
+      context->config = table_config_;
+      context->config.name = name;
+      context->index = std::make_unique<index::Index>();
+      context->doc_store = std::make_unique<storage::DocumentStore>();
+      contexts_[name] = context.get();
+      owned_[name] = std::move(context);
+    }
+    reader_config_.queue_size = 16;
+    reader_ = std::make_unique<BinlogReader>(connection_, contexts_, config::MysqlConfig{}, reader_config_);
+    reader_->SetCurrentGTID(Gtid("1-50"));
+
+    std::vector<Frame> frames = {
+        BinlogEventBuilder::BuildGtidEvent(kSourceUuidBytes, 51),
+        BinlogEventBuilder::BuildQueryEvent("", "RENAME TABLE articles TO tmp, comments TO articles, tmp TO comments")};
+    for (Frame& frame : frames) {
+      BinlogEventBuilder::FixChecksum(frame);
+    }
+    ScriptedStream* stream = StartReaderThread(
+        std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData, std::move(frames)), 1, 1);
+    ASSERT_TRUE(WaitUntil([stream]() { return stream->drained(); }));
+    StopReaderThread();
+    reader_->should_stop_.store(false);
+    ASSERT_EQ(reader_->event_queue_.size(), 2U) << reader_->GetLastError();
+    first_ = std::move(reader_->event_queue_.front());
+    reader_->event_queue_.pop();
+    second_ = std::move(reader_->event_queue_.front());
+    reader_->event_queue_.pop();
+  }
+
+  void TearDown() override {
+    BinlogReaderRecoveryTest::TearDown();
+    contexts_.clear();
+    owned_.clear();
+  }
+
+  std::unordered_map<std::string, server::TableContext*> contexts_;
+  std::unordered_map<std::string, std::unique_ptr<server::TableContext>> owned_;
+  std::unique_ptr<BinlogEvent> first_;
+  std::unique_ptr<BinlogEvent> second_;
+};
+
+TEST_F(BinlogReaderMultiTableDdlTest, PositionStaysBeforeAStatementThatStopsOnItsSecondTable) {
+  contexts_.at(first_->table_name)->replay_watermark->snapshot_gtid = Gtid("1-60");
+
+  ASSERT_TRUE(reader_->ProcessQueuedEvent(*first_)) << reader_->GetLastError();
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-50")) << "the second table has not been handled yet";
+  EXPECT_FALSE(reader_->ProcessQueuedEvent(*second_));
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-50"));
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLInvalidSchema);
+}
+
+TEST_F(BinlogReaderMultiTableDdlTest, PositionAdvancesAfterTheLastTableOfAStatement) {
+  for (auto& [name, context] : contexts_) {
+    context->replay_watermark->snapshot_gtid = Gtid("1-60");
+  }
+
+  ASSERT_TRUE(reader_->ProcessQueuedEvent(*first_)) << reader_->GetLastError();
+  ASSERT_TRUE(reader_->ProcessQueuedEvent(*second_)) << reader_->GetLastError();
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-51"));
+}
+
+/// The bindings name every field, so adding one to the struct fails to compile here.
+TEST_F(BinlogReaderRecoveryTest, ReaderConnectionsKeepEveryConfiguredSetting) {
+  Connection::Config source{"db.example", 3307, "user", "secret", "app", 1,    2, 3,
+                            120,          true, "ca",   "cert",   "key", false};
+
+  const Connection::Config copy = internal::MakeSubConfig(source);
+  const auto& [host, port, user, password, database, connect_timeout, read_timeout, write_timeout, session_timeout,
+               ssl_enable, ssl_ca, ssl_cert, ssl_key, ssl_verify] = copy;
+  EXPECT_EQ(host, "db.example");
+  EXPECT_EQ(port, 3307);
+  EXPECT_EQ(user, "user");
+  EXPECT_EQ(password, "secret");
+  EXPECT_EQ(database, "app");
+  EXPECT_EQ(connect_timeout, 1U);
+  EXPECT_EQ(read_timeout, 2U);
+  EXPECT_EQ(write_timeout, 3U);
+  EXPECT_EQ(session_timeout, 120U);
+  EXPECT_TRUE(ssl_enable);
+  EXPECT_EQ(ssl_ca, "ca");
+  EXPECT_EQ(ssl_cert, "cert");
+  EXPECT_EQ(ssl_key, "key");
+  EXPECT_FALSE(ssl_verify);
+
+  EXPECT_EQ(internal::MakeSubConfig(source, 9).read_timeout, 9U);
+}
+
+#endif  // USE_MYSQL

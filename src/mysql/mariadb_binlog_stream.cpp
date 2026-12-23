@@ -50,6 +50,11 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
+  // A connection whose last attempt failed has no handle, and libmysqlclient dereferences it unchecked.
+  if (conn.GetHandle() == nullptr) {
+    return MakeUnexpected(MakeError(ErrorCode::kMySQLDisconnected, "Not connected to the binlog source"));
+  }
+
   // MariaDB uses @master_binlog_checksum (not @source_binlog_checksum).
   // Request CRC32 explicitly: until the first format description arrives the
   // source sends its artificial events with the algorithm the replica asked for.

@@ -90,7 +90,8 @@ struct BinlogEvent {
   // Raw text of the filter columns (after image for UPDATE) whose conversion
   // failed, so required_filters can judge them as the initial-load SQL does.
   UnconvertedFilterText unconverted;
-  std::string gtid;  // GTID for this event
+  std::string gtid;             // GTID for this event
+  bool gtid_continues = false;  // DDL followed by more events, or a COMMIT/XID, of the same GTID
 
   /**
    * @brief Check if this event satisfies its invariants
@@ -513,6 +514,14 @@ class BinlogReader final : public IBinlogReader {
     last_error_ = error;
   }
 
+  /** Clear @p overcome unless a newer error has replaced it. */
+  void ClearLastErrorIfUnchanged(const mygram::utils::Error& overcome) {
+    std::lock_guard<std::mutex> lock(last_error_mutex_);
+    if (last_error_.code() == overcome.code() && last_error_.message() == overcome.message()) {
+      last_error_ = mygram::utils::Error{};
+    }
+  }
+
   /**
    * @brief Stop replication for an event that can neither be applied nor skipped.
    *
@@ -746,6 +755,20 @@ class BinlogReader final : public IBinlogReader {
    * @return true after the full delay, false when shutdown was requested
    */
   bool WaitForReconnectBackoff(int reconnect_attempt);
+
+  /**
+   * @brief Reconnect both source connections, with backoff, until the source passes validation.
+   *
+   * The stream may only be opened on a source this returned true for: an attempt
+   * that reconnects but does not finish validation is repeated, never used.
+   *
+   * @param attempt Backoff step, advanced once per attempt
+   * @return false when shutdown was requested or validation refused the source
+   */
+  bool ReconnectUntilValidated(const std::string& reason, bool silent, int& attempt);
+
+  /** Advance or stage the applied position for one applied (or snapshot-covered) event. */
+  bool AcknowledgeAppliedEvent(const BinlogEvent& event);
 
   /**
    * @brief Record a retryable processing failure and stop after repeated replay at one position.

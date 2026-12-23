@@ -32,6 +32,11 @@ mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::SetupSess
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
+  // A connection whose last attempt failed has no handle, and libmysqlclient dereferences it unchecked.
+  if (conn.GetHandle() == nullptr) {
+    return MakeUnexpected(MakeError(ErrorCode::kMySQLDisconnected, "Not connected to the binlog source"));
+  }
+
   // Request CRC32 checksums so we can verify data integrity on each event
   if (mysql_query(conn.GetHandle(), "SET @source_binlog_checksum='CRC32'") != 0) {
     return MakeUnexpected(
