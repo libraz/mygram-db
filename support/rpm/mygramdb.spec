@@ -74,36 +74,11 @@ find %{buildroot}/usr/lib -name 'libmygramclient.so*' -delete 2>/dev/null || tru
 install -d %{buildroot}%{_sysconfdir}/%{name}
 install -m 644 examples/config.yaml %{buildroot}%{_sysconfdir}/%{name}/config.yaml.example
 
-# Create systemd service file
+# The package ships the same unit as a source install, at its own prefix.
 install -d %{buildroot}/usr/lib/systemd/system
-cat > %{buildroot}/usr/lib/systemd/system/%{name}.service << EOF
-[Unit]
-Description=MygramDB Full-Text Search Engine
-After=network.target mysql.service
-Wants=mysql.service
-
-[Service]
-Type=simple
-User=mygramdb
-Group=mygramdb
-ExecStart=%{_bindir}/mygramdb -c %{_sysconfdir}/mygramdb/config.yaml
-Restart=on-failure
-RestartPreventExitStatus=78
-RestartSec=5s
-StandardOutput=journal
-StandardError=journal
-SyslogIdentifier=mygramdb
-
-# Security settings
-NoNewPrivileges=true
-PrivateTmp=true
-ProtectSystem=strict
-ProtectHome=true
-ReadWritePaths=/var/lib/mygramdb /var/log/mygramdb
-
-[Install]
-WantedBy=multi-user.target
-EOF
+sed 's|^ExecStart=/usr/local/bin/|ExecStart=%{_bindir}/|' support/systemd/%{name}.service \
+    > %{buildroot}/usr/lib/systemd/system/%{name}.service
+chmod 644 %{buildroot}/usr/lib/systemd/system/%{name}.service
 
 # Create data directories
 install -d %{buildroot}%{_sharedstatedir}/%{name}

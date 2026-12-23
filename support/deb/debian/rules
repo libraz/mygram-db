@@ -44,4 +44,8 @@ override_dh_auto_test:
 	true
 
 override_dh_installsystemd:
-	dh_installsystemd --name=mygramdb
+	# The package ships the same unit as a source install, at its own prefix.
+	sed 's|^ExecStart=/usr/local/bin/|ExecStart=/usr/bin/|' support/systemd/mygramdb.service > debian/mygramdb.service
+	# As in the RPM: never enabled, started or restarted by the package. A
+	# restart reloads the whole index, so the operator sequences an upgrade.
+	dh_installsystemd --name=mygramdb --no-enable --no-start --no-stop-on-upgrade

@@ -21,6 +21,11 @@ case "$1" in
         if [ -d /var/log/mygramdb ]; then
             chown -R mygramdb:mygramdb /var/log/mygramdb
         fi
+
+        # Pick up a changed unit without touching the running service.
+        if [ -d /run/systemd/system ]; then
+            systemctl --system daemon-reload >/dev/null || true
+        fi
         ;;
 esac
 

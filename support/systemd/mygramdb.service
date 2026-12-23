@@ -1,8 +1,8 @@
 [Unit]
 Description=MygramDB - In-memory full-text search engine with MySQL replication
 Documentation=https://github.com/libraz/mygram-db
-After=network.target mysql.service
-Wants=network-online.target
+After=network-online.target mysql.service
+Wants=network-online.target mysql.service
 
 [Service]
 Type=simple
@@ -10,7 +10,7 @@ User=mygramdb
 Group=mygramdb
 
 # Security: MygramDB refuses to run as root
-# Create user/group with: sudo useradd -r -s /bin/false mygramdb
+# A source install creates the user with: sudo useradd -r -s /bin/false mygramdb
 
 # Environment
 Environment="CONFIG_FILE=/etc/mygramdb/config.yaml"
