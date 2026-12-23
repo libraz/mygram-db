@@ -781,8 +781,15 @@ void PopulateTermDocumentFrequency(SearchTermInfo& term_info, index::Index* curr
                                    const storage::DocumentStore* current_doc_store) {
   term_info.term_doc_freq = 0;
   term_info.term_doc_freq_computed = current_doc_store != nullptr;
-  if (current_doc_store == nullptr || term_info.ngrams.empty() || term_info.estimated_size == 0 ||
-      term_info.estimated_size == std::numeric_limits<size_t>::max()) {
+  if (current_doc_store == nullptr) {
+    return;
+  }
+  if (term_info.ngrams.empty()) {
+    // The same scan that answers such a term, so its frequency counts the documents it matched.
+    term_info.term_doc_freq = query::SearchNormalizedSubstring(term_info.normalized_term, *current_doc_store).size();
+    return;
+  }
+  if (term_info.estimated_size == 0 || term_info.estimated_size == std::numeric_limits<size_t>::max()) {
     return;
   }
 

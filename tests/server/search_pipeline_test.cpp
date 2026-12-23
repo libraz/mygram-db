@@ -515,6 +515,32 @@ TEST(SearchPipelineBM25Test, CjkDocumentFrequencyExcludesUnorderedUnigramCandida
   EXPECT_TRUE(term_infos[0].term_doc_freq_computed);
 }
 
+/**
+ * @brief A term shorter than the n-gram size is scored with its real frequency
+ *
+ * Such a term is answered by a substring scan. A frequency of zero would give
+ * it the highest IDF in the corpus, however common it is.
+ */
+TEST(SearchPipelineBM25Test, TermShorterThanNgramSizeCountsTheDocumentsItMatches) {
+  index::Index index(/* ngram_size= */ 2);
+  storage::DocumentStore doc_store;
+  for (const auto& [primary_key, text] :
+       std::vector<std::pair<std::string, std::string>>{{"1", "x common"}, {"2", "x other"}, {"3", "plain"}}) {
+    const auto doc_id = doc_store.AddDocument(primary_key, {}, text);
+    ASSERT_TRUE(doc_id.has_value());
+    index.AddDocument(*doc_id, text);
+  }
+
+  const auto term_infos = GenerateTermInfos({"x"}, &index, /* ngram_size= */ 2, /* kanji_ngram_size= */ 0,
+                                            /* cross_boundary_ngrams= */ true,
+                                            /*compute_term_doc_freq=*/true, &doc_store);
+
+  ASSERT_EQ(term_infos.size(), 1U);
+  ASSERT_TRUE(term_infos[0].ngrams.empty());
+  EXPECT_EQ(term_infos[0].term_doc_freq, 2U);
+  EXPECT_TRUE(term_infos[0].term_doc_freq_computed);
+}
+
 TEST(SearchPipelineBM25Test, SynonymExpansionDoesNotComputeUnusedVariantDocumentFrequency) {
   index::Index index(/* ngram_size= */ 2, /* kanji_ngram_size= */ 1);
   index.AddDocument(1, "car handbook");
