@@ -84,8 +84,7 @@ TEST(CacheThreadSafetyTest, CacheManagerEnableDisableConcurrent) {
   for (int t = 0; t < kNumThreads; ++t) {
     readers.emplace_back([&mgr, &done, &read_count]() {
       while (!done.load(std::memory_order_acquire)) {
-        // NOLINTNEXTLINE(bugprone-unused-return-value)
-        mgr.IsEnabled();
+        (void)mgr.IsEnabled();
         read_count.fetch_add(1, std::memory_order_relaxed);
       }
     });
@@ -137,7 +136,7 @@ TEST(CacheThreadSafetyTest, CacheManagerLookupWithEnableDisable) {
     lookup_threads.emplace_back([&mgr, &query, &done, &lookup_count]() {
       while (!done.load(std::memory_order_acquire)) {
         // Lookup may return value or nullopt depending on enabled_ state
-        mgr.Lookup(query);
+        (void)mgr.Lookup(query);
         lookup_count.fetch_add(1, std::memory_order_relaxed);
       }
     });
@@ -189,7 +188,7 @@ TEST(CacheThreadSafetyTest, QueryCacheSetTtlConcurrentWithLookup) {
   for (int t = 0; t < kNumThreads / 2; ++t) {
     threads.emplace_back([&cache, &key, &lookup_count]() {
       for (int i = 0; i < kIterationsPerThread; ++i) {
-        cache.Lookup(key);
+        (void)cache.Lookup(key);
         lookup_count.fetch_add(1, std::memory_order_relaxed);
       }
     });

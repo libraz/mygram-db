@@ -55,7 +55,7 @@ TEST(InvalidationQueueTest, BasicEnqueueProcess) {
   mgr.RegisterCacheEntry(key, meta);
 
   // Start worker
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue invalidation
   queue.Enqueue("posts", "", "golang tutorial");
@@ -95,7 +95,7 @@ TEST(InvalidationQueueTest, BatchSizeThreshold) {
     mgr.RegisterCacheEntry(key, meta);
   }
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue many invalidations
   for (int i = 0; i < 10; ++i) {
@@ -137,7 +137,7 @@ TEST(InvalidationQueueTest, MaxDelayThreshold) {
   cache.Insert(key, result, meta, 15.0);
   mgr.RegisterCacheEntry(key, meta);
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue single invalidation
   queue.Enqueue("posts", "", "golang");
@@ -173,7 +173,7 @@ TEST(InvalidationQueueTest, Deduplication) {
   queue.SetBatchSize(100);  // Large batch, won't trigger by size
   queue.SetMaxDelay(100);   // Will trigger by delay
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue same invalidation multiple times (should deduplicate)
   for (int i = 0; i < 50; ++i) {
@@ -214,7 +214,7 @@ TEST(InvalidationQueueTest, UpdateInvalidation) {
   cache.Insert(key2, {3, 4}, meta2, 15.0);
   mgr.RegisterCacheEntry(key2, meta2);
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // UPDATE: change "rust" to "golang"
   queue.Enqueue("posts", "rust programming", "golang programming");
@@ -254,7 +254,7 @@ TEST(InvalidationQueueTest, TableIsolation) {
   cache.Insert(key2, {3, 4}, meta2, 15.0);
   mgr.RegisterCacheEntry(key2, meta2);
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Invalidate only "posts" table
   queue.Enqueue("posts", "", "golang tips");
@@ -294,13 +294,13 @@ TEST(InvalidationQueueTest, MultipleStartStop) {
   InvalidationQueue queue(&cache, &mgr, std::move(ngram_configs));
 
   // Start and stop multiple times
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
   EXPECT_TRUE(queue.IsRunning());
 
   queue.Stop();
   EXPECT_FALSE(queue.IsRunning());
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
   EXPECT_TRUE(queue.IsRunning());
 
   queue.Stop();
@@ -328,7 +328,7 @@ TEST(InvalidationQueueTest, EnqueueWhileStopped) {
   queue.Enqueue("posts", "", "golang");
 
   // Now start worker
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Wait for processing
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -352,7 +352,7 @@ TEST(InvalidationQueueTest, EnqueueAfterStopDoesNotInvalidateOrErase) {
   cache.Insert(key, {1, 2, 3}, meta, 15.0);
   mgr.RegisterCacheEntry(key, meta);
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
   queue.Stop();
 
   queue.Enqueue("posts", "", "golang");
@@ -381,7 +381,7 @@ TEST(InvalidationQueueTest, HighFrequencyEnqueuing) {
     mgr.RegisterCacheEntry(key, meta);
   }
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Rapid-fire enqueuing
   for (int i = 0; i < 1000; ++i) {
@@ -433,7 +433,7 @@ TEST(InvalidationQueueTest, BatchStatisticsCount) {
   uint64_t initial_batches = initial_stats.invalidations_batches;
 
   // Start worker
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue 5 distinct invalidations
   for (int i = 0; i < 5; ++i) {
@@ -481,7 +481,7 @@ TEST(InvalidationQueueTest, SingleBatchCount) {
   uint64_t initial_batches = initial_stats.invalidations_batches;
 
   // Start worker
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue invalidation
   queue.Enqueue("posts", "", "foo bar");
@@ -602,7 +602,7 @@ TEST(InvalidationQueueTest, SpuriousWakeupHandling) {
   queue.SetBatchSize(1000);  // High threshold to prevent processing
 
   // Start queue
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Add a few entries (not enough to trigger batch processing)
   for (int i = 0; i < 5; ++i) {
@@ -637,7 +637,7 @@ TEST(InvalidationQueueTest, RapidStartStopNoRunawayThread) {
 
   // Rapidly start and stop multiple times
   for (int i = 0; i < 10; ++i) {
-    queue.Start();
+    ASSERT_TRUE(queue.Start());
     queue.Enqueue("posts", "", "text");
 
     // Stop immediately
@@ -664,7 +664,7 @@ TEST(InvalidationQueueTest, StopWithPendingItemsNoHang) {
   queue.SetMaxDelay(3600000);  // 1 hour in milliseconds - very long delay
   queue.SetBatchSize(10000);   // Very high threshold
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Add many items that won't be processed
   for (int i = 0; i < 100; ++i) {
@@ -699,7 +699,7 @@ TEST(InvalidationQueueTest, EmptyQueueStartAndEnqueue) {
   InvalidationQueue queue(&cache, &mgr, std::move(ngram_configs));
 
   // Start with empty queue - should not crash or cause undefined behavior
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Wait a bit to ensure worker thread is in wait state
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -745,7 +745,7 @@ TEST(InvalidationQueueTest, ResourceCleanupOrder) {
   mgr.RegisterCacheEntry(key1, meta);
   mgr.RegisterCacheEntry(key2, meta);
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue invalidations to trigger cleanup
   queue.Enqueue("posts", "", "test text");
@@ -777,7 +777,7 @@ TEST(InvalidationQueueTest, ConcurrentStartCallsThreadSafe) {
   std::vector<std::thread> threads;
 
   for (int i = 0; i < num_threads; ++i) {
-    threads.emplace_back([&]() { queue.Start(); });
+    threads.emplace_back([&]() { EXPECT_TRUE(queue.Start()); });
   }
 
   for (auto& thread : threads) {
@@ -864,7 +864,7 @@ TEST(InvalidationQueueTest, ConcurrentStopCallsThreadSafe) {
   InvalidationQueue queue(&cache, &mgr, std::move(ngram_configs));
 
   // Start the queue first
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
   EXPECT_TRUE(queue.IsRunning());
 
   // Attempt to stop the queue from multiple threads concurrently
@@ -900,7 +900,7 @@ TEST(InvalidationQueueTest, ConcurrentStartThenStop) {
   std::vector<std::thread> start_threads;
 
   for (int i = 0; i < num_threads; ++i) {
-    start_threads.emplace_back([&]() { queue.Start(); });
+    start_threads.emplace_back([&]() { EXPECT_TRUE(queue.Start()); });
   }
 
   for (auto& thread : start_threads) {
@@ -954,7 +954,7 @@ TEST(InvalidationQueueTest, TOCTOURaceConditionFix) {
   invalidation_mgr.RegisterCacheEntry(key, meta);
 
   // Start and immediately stop to create race condition window
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   std::atomic<int> enqueue_count{0};
   std::atomic<bool> stop_called{false};
@@ -1055,7 +1055,7 @@ TEST(InvalidationQueueTest, ConcurrentEnqueueStop) {
     invalidation_mgr.RegisterCacheEntry(key, meta);
   }
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   std::atomic<bool> stop_flag{false};
   std::atomic<int> total_enqueues{0};
@@ -1119,7 +1119,7 @@ TEST(InvalidationQueueTest, TableNameWithColonInvalidatesCorrectly) {
   mgr.RegisterCacheEntry(key, meta);
 
   // Start worker
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue invalidation for the colon-containing table
   queue.Enqueue("my:table", "", "golang tutorial");
@@ -1160,7 +1160,7 @@ TEST(InvalidationQueueTest, ReEnqueuePreservesOriginalTimestamp) {
   cache.Insert(key, result, meta, 15.0);
   mgr.RegisterCacheEntry(key, meta);
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue the same invalidation multiple times with delays
   // A re-enqueue must not refresh the timestamp, or oldest_timestamp_ goes
@@ -1219,7 +1219,7 @@ TEST(InvalidationQueueTest, EnqueueWithLargeBatchAvoidsStringAllocation) {
     keys.push_back(key);
   }
 
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue 10000 invalidations using the same set of ngrams used at
   // registration time, so each invalidation marks exactly one entry.
@@ -1284,7 +1284,7 @@ TEST(InvalidationQueueTest, EnqueueRoundtripPreservesIdentity) {
     EXPECT_TRUE(cache.Lookup(k).has_value());
   }
 
-  queue_colon.Start();
+  ASSERT_TRUE(queue_colon.Start());
   queue_colon.Enqueue(table, "", "abcd");
 
   std::this_thread::sleep_for(std::chrono::milliseconds(200));
@@ -1350,7 +1350,7 @@ TEST(InvalidationQueueTest, ProcessBatchWithEvictionCallbackNoDoubleUnregister) 
 
   queue.SetBatchSize(10);
   queue.SetMaxDelay(50);
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   // Enqueue invalidations for every entry.
   for (int i = 0; i < kNumEntries; ++i) {
@@ -1400,7 +1400,7 @@ TEST(InvalidationQueueTest, ProcessBatchConcurrentWithReRegisterTrackedCountCons
 
   queue.SetBatchSize(5);
   queue.SetMaxDelay(20);
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
 
   std::atomic<bool> stop_flag{false};
 
@@ -1456,7 +1456,7 @@ TEST(InvalidationQueueTest, StartAfterStopReenablesEnqueue) {
   cache.SetIdentityEvictionCallback([&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); });
 
   // First Start/Stop cycle: queue is functional.
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
   queue.Stop();
 
   // Insert + register a fresh entry AFTER the first Stop.
@@ -1469,7 +1469,7 @@ TEST(InvalidationQueueTest, StartAfterStopReenablesEnqueue) {
   ASSERT_TRUE(cache.Lookup(key).has_value());
 
   // Restart the queue (mimics CacheManager::Enable).
-  queue.Start();
+  ASSERT_TRUE(queue.Start());
   ASSERT_TRUE(queue.IsRunning());
 
   // Enqueue an invalidation — stopped_ must be false after Start(),
@@ -1505,7 +1505,7 @@ TEST(InvalidationQueueTest, MultipleStopStartCyclesEachReenableEnqueue) {
     ASSERT_TRUE(cache.Insert(key, {static_cast<DocId>(cycle)}, meta, 10.0));
     mgr.RegisterCacheEntry(key, meta);
 
-    queue.Start();
+    ASSERT_TRUE(queue.Start());
     ASSERT_TRUE(queue.IsRunning());
     queue.Enqueue("posts", "", "baz");
 

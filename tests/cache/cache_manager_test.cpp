@@ -1002,11 +1002,11 @@ TEST(CacheManagerTest, Statistics) {
   mgr.Insert(query, {1, 2, 3}, ngrams, 15.0);
 
   // Hit
-  mgr.Lookup(query);
+  EXPECT_TRUE(mgr.Lookup(query).has_value());
 
   // Miss
   auto query2 = CreateQuery("posts", "other");
-  mgr.Lookup(query2);
+  EXPECT_FALSE(mgr.Lookup(query2).has_value());
 
   auto stats = mgr.GetStatistics();
 

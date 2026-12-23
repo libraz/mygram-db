@@ -1875,14 +1875,14 @@ TEST(QueryCacheTest, StatsInvariantHitsPlusMissesEqualsTotal) {
   cache.Insert(key2, {4, 5, 6}, meta, 10.0);
 
   // Generate hits
-  cache.Lookup(key1);
-  cache.Lookup(key2);
-  cache.Lookup(key1);
+  EXPECT_TRUE(cache.Lookup(key1).has_value());
+  EXPECT_TRUE(cache.Lookup(key2).has_value());
+  EXPECT_TRUE(cache.Lookup(key1).has_value());
 
   // Generate misses
   auto missing = CacheKeyGenerator::Generate("inv_missing");
-  cache.Lookup(missing);
-  cache.Lookup(missing);
+  EXPECT_FALSE(cache.Lookup(missing).has_value());
+  EXPECT_FALSE(cache.Lookup(missing).has_value());
 
   auto stats = cache.GetStatistics();
   EXPECT_EQ(stats.total_queries, stats.cache_hits + stats.cache_misses)
@@ -2053,7 +2053,7 @@ TEST(QueryCacheTest, M4_TTLExpirationNoDoubleCounting) {
   for (int i = 0; i < 3; ++i) {
     EXPECT_FALSE(cache.Lookup(key1).has_value());
   }
-  cache.Lookup(key2);
+  EXPECT_FALSE(cache.Lookup(key2).has_value());
 
   // Wait for RefreshLRU to remove all 3 entries
   // key1 and key2: removed via kTTLExpiredAlreadyCounted (no re-count)
