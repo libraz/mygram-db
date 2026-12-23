@@ -367,7 +367,7 @@ Factual observations about the current behaviour.
 
 - **Index-payload errors are masked on both dump directions, document-store errors are not.** Index serialization failures become 5012 (`src/storage/dump_format_v2.cpp`) and index deserialization failures become 5011 (`src/storage/dump_format_internal.cpp`), so 4002, 4003, 5004, and 5008 never reach a client. The document-store loader is returned unchanged (`src/storage/dump_format_internal.cpp`), so 5001 and 5003 do reach the client from the same command.
 
-- **Document-store save failures are handled two ways within one file.** `WriteStreamingTableSection` logs the underlying error and replaces it with 5012 `"Write operation failed"`, while `WriteDumpV2` returns the store's own error unchanged (`src/storage/dump_format_v2.cpp`).
+- **A document-store save failure keeps its message but not its code.** `WriteDumpV2` returns it as 5012 carrying the store's own message, whereas an index save failure becomes 5012 `"Write operation failed"` (`src/storage/dump_format_v2.cpp`).
 
 - **Replication connect failures record one code and return another.** On a failed binlog or metadata connection, `SetLastError` stores 2000 while the value returned to the caller — and thus to a `REPLICATION START` frame — is whatever `Connection::Connect` produced (`src/mysql/binlog_reader.cpp`). The `last_error_code` field and the error frame can therefore disagree for the same event.
 
