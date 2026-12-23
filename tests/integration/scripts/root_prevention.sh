@@ -15,7 +15,8 @@ if [[ ! -x "$MYGRAMDB_BIN" ]]; then
 fi
 
 if [[ $(id -u) -ne 0 ]]; then
-  "$MYGRAMDB_BIN" --version | grep -q 'MygramDB'
+  VERSION_OUTPUT=$("$MYGRAMDB_BIN" --version)
+  grep -q 'MygramDB' <<<"$VERSION_OUTPUT"
   echo "root-rejection branch skipped because CTest is not running as root"
   exit 0
 fi
