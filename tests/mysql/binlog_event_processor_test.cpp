@@ -490,10 +490,10 @@ TEST_F(BinlogEventProcessorTest, UpdateTransitionOutOfRequired) {
   // Verify document is indexed
   auto doc_id_opt = doc_store_->GetDocId("pk1");
   ASSERT_TRUE(doc_id_opt.has_value());
-  storage::DocId doc_id = *doc_id_opt;
 
   auto results = index_->SearchAnd({"do"});  // "document" bigram
   ASSERT_EQ(results.size(), 1);
+  EXPECT_EQ(results[0], *doc_id_opt);
 
   // Update to not match required filter (status = 0)
   BinlogEvent update_event;
@@ -896,8 +896,6 @@ TEST_F(BinlogEventProcessorTest, DeleteThenReinsertMaintainsConsistency) {
 
   ASSERT_TRUE(
       BinlogEventProcessor::ProcessEvent(insert_event, *index_, *doc_store_, table_config_, mysql_config_, nullptr));
-
-  auto original_doc_id = *doc_store_->GetDocId("pk1");
 
   // DELETE pk1
   BinlogEvent delete_event;
