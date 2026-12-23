@@ -892,19 +892,26 @@ accepts it back (`src/server/dump_path.h`).
 **Mutual-exclusion errors.** The code depends on which operation blocks the request. A
 conflict with `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or the long-operation coordinator answers
 `ERROR 6030` from the per-command sites cited in the table below. A conflict with an in-flight
-`SYNC` answers `ERROR 4011`.
+`SYNC` answers `ERROR 4011`, except for `REPLICATION STOP`: it answers `ERROR 6030` while a `SYNC`
+runs, unlike the other commands, so that monitoring scripts written against that code keep working
+(`src/server/handlers/replication_handler.cpp`).
 
 That 4011 comes from two different places. On the `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` and
 `REPLICATION START` rows the check is delegated to
 `SyncOperationManager::CheckNoSyncInProgress` (`src/server/sync_operation_manager.cpp`), whose
 message is `Cannot <operation> while SYNC is in progress for tables: <names>`.
 
-When only the long-operation coordinator refuses `DUMP SAVE` or `DUMP LOAD`, the answer names the
-operation holding it: the same 4011 message for a `SYNC`, otherwise
-`ERROR 6030 Cannot <operation> while <holder> is in progress`
+When only the long-operation coordinator refuses `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or
+`REPLICATION START`, the answer names the operation holding it: the same 4011 message for a
+`SYNC`, otherwise `ERROR 6030 Cannot <operation> while <holder> is in progress`
 (`src/server/operation_coordinator.cpp`).
 
-The `SYNC` row is served by `SyncOperationManager::StartSync` (`src/server/sync_operation_manager.cpp`). One long operation runs at a time on the whole server, and an accepted `SYNC` holds that claim until its worker ends, so a second `SYNC` while one is running is refused whichever table it names. The message names the operation holding the claim: `Cannot start SYNC while SYNC (<database>.<table>) is in progress` for a running `SYNC` (the table is the running one's, not the requested one's), or the other operation's name when an automatic snapshot holds it. If the claim is released between the refusal and the message being built, the message reads `Cannot start SYNC while another long-running operation is in progress`; retrying succeeds.
+Once shutdown has closed the coordinator, a request that reaches it is refused with
+`ERROR 6027 Cannot <operation>: server is shutting down`, whichever command it is and whatever is
+still running (`src/server/operation_coordinator.cpp`). The operation is followed by ` for '<name>'`
+when the request names a table or a dump file.
+
+The `SYNC` row is served by `SyncOperationManager::StartSync` (`src/server/sync_operation_manager.cpp`). One long operation runs at a time on the whole server, and an accepted `SYNC` holds that claim until its worker ends, so a second `SYNC` while one is running is refused whichever table it names. The message names the operation holding the claim: `Cannot start SYNC while SYNC (<database>.<table>) is in progress` for a running `SYNC` (the table is the running one's, not the requested one's), or the other operation's name when an automatic snapshot holds it.
 
 | Command | Blocked by | Code | Implementation |
 |---|---|---|---|
@@ -918,7 +925,8 @@ The `SYNC` row is served by `SyncOperationManager::StartSync` (`src/server/sync_
 | `SYNC` | another long operation, including a `SYNC` of any table | 4011 | `src/server/sync_operation_manager.cpp` |
 | `REPLICATION START` | replication paused for dump, `DUMP LOAD`, `DUMP SAVE` | 6030 | `src/server/handlers/replication_handler.cpp` |
 | `REPLICATION START` | any in-flight `SYNC` | 4011 | `src/server/handlers/replication_handler.cpp` |
-| `REPLICATION STOP` | replication paused for dump | 6030 | `src/server/handlers/replication_handler.cpp` |
+| `REPLICATION STOP` | replication paused for dump, any other long operation, including a `SYNC` of any table | 6030 | `src/server/handlers/replication_handler.cpp` |
+| any command above | shutdown already requested | 6027 | `src/server/operation_coordinator.cpp` |
 
 Each attempt of the automatic initial load (§10.5) is an in-flight `SYNC` and holds the long-operation coordinator until it ends. While one runs, an operator `SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or `REPLICATION START` returns 4011 as in the table above (`src/server/sync_operation_manager.cpp`).
 
@@ -992,13 +1000,18 @@ seconds_since_last_applied: <n>\r\n
 END
 ```
 
+When a DDL statement on a configured table stopped replication (`last_error_code: 2012`), `last_error`
+names that table as `(table <name>)` (`src/mysql/binlog_reader_utils.cpp`). A `SYNC` that fails for
+the same reason carries the same text in the `error` field of `SYNC STATUS`
+(`src/server/sync_operation_manager.cpp`).
+
 With no binlog reader configured the body is `OK REPLICATION\r\nstatus: not_configured\r\nEND`
 (`src/server/response_formatter.cpp`). In non-MySQL builds it is
 `ERROR 4 MySQL support not compiled` (`src/server/response_formatter.cpp`).
 
 | Command | Success | Notable errors |
 |---|---|---|
-| `REPLICATION STOP` | `OK REPLICATION_STOPPED` (`src/server/response_formatter.cpp`) | `ERROR 6029 Replication is not running`; `ERROR 4 Replication is not configured`; `ERROR 6030 Cannot stop replication while DUMP SAVE/LOAD is in progress. ...` (`src/server/handlers/replication_handler.cpp`) |
+| `REPLICATION STOP` | `OK REPLICATION_STOPPED` (`src/server/response_formatter.cpp`) | `ERROR 6029 Replication is not running`; `ERROR 4 Replication is not configured`; `ERROR 6030 Cannot stop replication while DUMP SAVE/LOAD is in progress. ...`; `ERROR 6030 Cannot stop replication while <holder> is in progress` (`src/server/handlers/replication_handler.cpp`) |
 | `REPLICATION START` | `OK REPLICATION_STARTED` (`src/server/response_formatter.cpp`) | `ERROR 9 Replication is already running`; `ERROR 6029 Cannot start replication without GTID position. ...`; `ERROR 4 Replication is not configured`; start failure → `ERROR <code> Failed to start replication: <message>` (`src/server/handlers/replication_handler.cpp`) |
 
 ### 10.5 `SYNC`
@@ -1051,6 +1064,18 @@ OK SYNC_STATUS\r\nstatus=IDLE message="No sync operation performed"\r\nEND\r\n
 ```
 
 (`src/server/sync_operation_manager.cpp`)
+
+**Where replication resumes after `SYNC`.** Replication is shared by every table. After `SYNC <table>` it resumes from the position it had applied before the `SYNC`, so the other tables lose nothing, when that position is replayable. It resumes from the snapshot's position instead when replication cannot be replayed from there (`src/mysql/binlog_replay_obstacles.h`, `src/server/sync_operation_manager.cpp`):
+
+- the source purged the binlogs after the position;
+- the source's GTID history was reset (MySQL only; a MariaDB server is identified by `server_id` alone, which cannot tell a reset from another server);
+- an event after it stopped replication with `2017`;
+- two separate runs stopped on the same damaged event;
+- the `DROP`, `RENAME` or `DROP DATABASE` statements and the row events that failed on every retry, which stopped replication after it, together affect this table and at least one other configured table.
+
+In that case the other tables do not receive the skipped transactions. The server logs `sync_skipping_undecodable_interval` with the cause in `reason`, and each of the other tables needs its own `SYNC`. The cause survives a failed or cancelled `SYNC` and is forgotten when a `SYNC` completes or the process restarts.
+
+A `SYNC` whose replication restart stops again fails with the code and message of that stop and leaves the table as it was. When statements dropped or renamed several configured tables, run it for the table the message names, then for the remaining ones. A `SYNC` of a table the stop does not affect fails each time, and each failure names the affected table. Right after a reset of the source's GTID history, while its `gtid_executed` is still empty, `SYNC` fails; it recovers once the source has committed a transaction. The automatic initial load resumes from the snapshot's position only after `2017`; for any other cause it leaves the table to an operator's `SYNC`. Every configured table must exist before a `SYNC` can restart replication.
 
 `SYNC STOP` with nothing running → `ERROR 8 No active SYNC operations to stop` (all) or
 `ERROR 8 No active SYNC operation for table: <name>` (specific)
@@ -1360,10 +1385,10 @@ ERROR <numeric-code> <message>
 | 6007 | `kNetworkInvalidRequest` | request frame larger than the 1 MiB read cap |
 | 6019 | `kNetworkReactorModifyFailed` | backpressure interest update rejected by the event multiplexer |
 | 6026 | `kServerInitMissingDependency` | configuration or variable manager unavailable |
-| 6027 | `kServerShuttingDown` | `SYNC` requested after shutdown has been initiated |
+| 6027 | `kServerShuttingDown` | `SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START` or `REPLICATION STOP` requested after shutdown has been initiated |
 | 6028 | `kServerLoading` | request during `DUMP LOAD` |
 | 6029 | `kServerNotReady` | Read of a synchronizing table or a configured table without initial data. Also an incomplete initial load for `DUMP SAVE`, a missing GTID, or replication stopped where running replication is required |
-| 6030 | `kServerBusy` | rate limit; frame-queue overflow; thread-pool saturation; conflicts with `DUMP SAVE`/`DUMP LOAD`/`OPTIMIZE`; memory gates |
+| 6030 | `kServerBusy` | rate limit; frame-queue overflow; thread-pool saturation; conflicts with `DUMP SAVE`/`DUMP LOAD`/`OPTIMIZE`; `REPLICATION STOP` while any `SYNC` is in flight; memory gates |
 | 8001 | `kCacheDisabled` | `CACHE` commands with the cache unconfigured or disabled; `SET cache.enabled = true` when the subsystem cannot start |
 
 Numeric values are defined in `src/utils/error.h`.
