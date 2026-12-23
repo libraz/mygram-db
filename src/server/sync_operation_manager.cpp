@@ -92,8 +92,6 @@ class OutcomeReporter {
     outcome_.message.clear();
     recorded_ = true;
   }
-  /// Replaces the message of an already recorded outcome.
-  void SetMessage(std::string message) { outcome_.message = std::move(message); }
   void SetSnapshotQuerySent(bool sent) { outcome_.snapshot_query_sent = sent; }
 
  private:
@@ -330,6 +328,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
     sync_states_[table_name].processed_rows = 0;
     sync_states_[table_name].error_code = ErrorCode::kSuccess;
     sync_states_[table_name].error_message.clear();
+    sync_states_[table_name].replication_status.clear();
     sync_states_[table_name].end_time.reset();
 
     // Launch async build (store thread instead of detaching)
@@ -759,15 +758,6 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
   auto publish_replication_failed = [&publish_failure](ErrorCode code, const std::string& error_msg) {
     publish_failure(code, error_msg, true);
   };
-  // Replaces a terminal state's message with one that includes the replication restart failure.
-  auto append_restart_failure = [&update_state, &reporter](const std::string& restart_error) {
-    update_state([&restart_error](SyncState& state) {
-      state.replication_status = "FAILED";
-      state.error_message = restart_error;
-    });
-    reporter.SetMessage(restart_error);
-  };
-
   // Variables for replication restart on cancellation/failure/exception.
   // Declared before the try block so they are accessible in catch.
   mysql::IBinlogReader* reader = binlog_reader_;
@@ -983,7 +973,15 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
           .Field("message", "Candidate data discarded; live table preserved")
           .Warn();
 
-      publish_cancelled(shutting_down);
+      // Restart from the pre-SYNC position first: the terminal state reports how that went.
+      std::optional<std::string> restart_error;
+      if (replication_was_running) {
+        auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_cancelled");
+        if (!restart_result) {
+          restart_error = restart_result.error().message();
+        }
+      }
+      publish_cancelled(shutting_down, restart_error);
 
       mygram::utils::StructuredLog()
           .Event("sync_cancelled")
@@ -991,15 +989,6 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
           .Field("reason", cancel_reason)
           .Field("partial_rows", partial_rows)
           .Info();
-
-      // Restart replication from the saved GTID position (before SYNC started).
-      // The cancelled SYNC did not complete, so we restore to the pre-SYNC state.
-      if (replication_was_running && !shutdown_requested_) {
-        auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_cancelled");
-        if (!restart_result) {
-          append_restart_failure("Cancelled but replication restart failed: " + restart_result.error().message());
-        }
-      }
       return;
     }
 
@@ -1113,6 +1102,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         }
         replay_watermark_published = false;
         live_state_swapped = false;
+        update_state([](SyncState& state) { state.replication_status.clear(); });
         // Searches during the hand-off may have cached results computed from the discarded snapshot.
         auto* rollback_cache = cache_manager_.load(std::memory_order_acquire);
         if (rollback_cache != nullptr) {
@@ -1292,21 +1282,21 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
           .Field("message", "Partial candidate discarded; live table preserved")
           .Warn();
 
-      publish_failed(result.error().code(), error_msg);
+      // Restart from the pre-SYNC position first: the terminal state reports how that went.
+      bool restart_failed = false;
+      if (replication_was_running) {
+        auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_failed");
+        if (!restart_result) {
+          restart_failed = true;
+          error_msg += "; replication restart failed: " + restart_result.error().message();
+        }
+      }
+      publish_failure(result.error().code(), error_msg, restart_failed);
       mygram::utils::StructuredLog()
           .Event("sync_failed")
           .Field(log_fields::kFieldTable, table_name)
           .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
           .Error();
-
-      // Restart replication from the saved GTID position (before SYNC started).
-      // The failed SYNC did not complete, so we restore to the pre-SYNC state.
-      if (replication_was_running) {
-        auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_failed");
-        if (!restart_result) {
-          append_restart_failure(error_msg + "; replication restart failed: " + restart_result.error().message());
-        }
-      }
     }
 
   } catch (const std::exception& e) {
@@ -1332,24 +1322,24 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
       replay_watermark_published = false;
     }
 
-    publish_failed(ErrorCode::kInternalError, error_msg);
+    // Restore the pre-SYNC position first: the terminal state reports how that went.
+    if (!replication_was_running && reader_repositioned && reader != nullptr) {
+      reader->SetCurrentGTID(saved_gtid);
+    }
+    bool restart_failed = false;
+    if (replication_was_running) {
+      auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_exception");
+      if (!restart_result) {
+        restart_failed = true;
+        error_msg += "; replication restart failed: " + restart_result.error().message();
+      }
+    }
+    publish_failure(ErrorCode::kInternalError, error_msg, restart_failed);
     mygram::utils::StructuredLog()
         .Event("sync_exception")
         .Field(log_fields::kFieldTable, table_name)
         .Field("error", error_msg)
         .Error();
-
-    // Restart replication from the saved GTID position (before SYNC started).
-    // The exception prevented SYNC completion, so we restore to the pre-SYNC state.
-    if (!replication_was_running && reader_repositioned && reader != nullptr) {
-      reader->SetCurrentGTID(saved_gtid);
-    }
-    if (replication_was_running) {
-      auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_exception");
-      if (!restart_result) {
-        append_restart_failure(error_msg + "; replication restart failed: " + restart_result.error().message());
-      }
-    }
   }
 
   // Safety net: should already be false from terminal branch above
@@ -1395,6 +1385,16 @@ mygram::utils::Expected<void, mygram::utils::Error> SyncOperationManager::Restar
   // manual SYNC: it means replay from the beginning. Skipping Start() here
   // would leave a previously-running reader permanently stopped.
   reader->SetCurrentGTID(gtid);
+
+  if (shutdown_requested_.load(std::memory_order_acquire)) {
+    mygram::utils::StructuredLog()
+        .Event("replication_restart_skipped")
+        .Field(log_fields::kFieldTable, table_name)
+        .Field("reason", reason)
+        .Field("shutting_down", true)
+        .Info();
+    return {};
+  }
 
   auto start_result = reader->Start();
   if (start_result) {

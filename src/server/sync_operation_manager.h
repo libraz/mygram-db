@@ -421,7 +421,7 @@ class SyncOperationManager {
    * Used to restore replication after SYNC cancellation, failure, or exception.
    * The reader is stopped before calling this method. On success, replication
    * resumes from the given GTID. On failure, returns the Start() error after
-   * logging it.
+   * logging it. During shutdown only the position is restored.
    *
    * @param reader Binlog reader to restart (must not be nullptr)
    * @param gtid GTID position to resume from

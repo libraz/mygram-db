@@ -22,6 +22,7 @@
 #include "index/index.h"
 #include "mysql/binlog_reader_interface.h"
 #include "mysql/connection.h"
+#include "mysql/fake_mysql_server.h"
 #include "mysql/mysql_test_helpers.h"
 #include "server/sync_operation_manager.h"
 #include "server/tcp_server.h"
@@ -61,6 +62,11 @@ class MockBinlogReader : public mysql::IBinlogReader {
   void Stop() override {
     stop_call_count_++;
     running_ = false;
+    if (on_stop_) {
+      auto on_stop = std::move(on_stop_);
+      on_stop_ = nullptr;
+      on_stop();
+    }
   }
 
   bool IsRunning() const override { return running_; }
@@ -93,6 +99,8 @@ class MockBinlogReader : public mysql::IBinlogReader {
   void SetStartShouldFail(bool fail) { start_should_fail_ = fail; }
   /// Run @p callback once, inside the next Start() call.
   void SetOnNextStart(std::function<void()> callback) { on_start_ = std::move(callback); }
+  /// Run @p callback once, inside the next Stop() call.
+  void SetOnNextStop(std::function<void()> callback) { on_stop_ = std::move(callback); }
 
  private:
   bool running_ = false;
@@ -103,6 +111,7 @@ class MockBinlogReader : public mysql::IBinlogReader {
   int stop_call_count_ = 0;
   std::vector<std::string> set_gtid_calls_;
   std::function<void()> on_start_;
+  std::function<void()> on_stop_;
 };
 
 /**
@@ -255,6 +264,77 @@ TEST_F(SyncCancelReplicationTest, EmptyConservativeGtidStillRestartsReplication)
   ASSERT_EQ(1U, mock_reader_->GetSetGtidCalls().size());
   EXPECT_TRUE(mock_reader_->GetSetGtidCalls().front().empty());
   EXPECT_TRUE(mock_reader_->IsRunning());
+}
+
+TEST_F(SyncCancelReplicationTest, ShutdownRestoresThePositionWithoutRestartingReplication) {
+  auto manager = std::make_unique<SyncOperationManager>(table_contexts_ptrs_, config_.get(), mock_reader_.get());
+  manager->RequestShutdown();
+
+  auto restart_result =
+      manager->RestartReplicationFromGtidForTest(mock_reader_.get(), "server-uuid:99", "test_table", "sync_failed");
+
+  EXPECT_TRUE(restart_result.has_value());
+  EXPECT_EQ(mock_reader_->GetStartCallCount(), 0);
+  EXPECT_EQ(mock_reader_->GetCurrentGTID(), "server-uuid:99");
+}
+
+/**
+ * @brief SYNC against a loopback source that drops the connection once the snapshot load begins
+ */
+class SyncTerminalStateTest : public SyncCancelReplicationTest {
+ protected:
+  void SetUp() override {
+    SyncCancelReplicationTest::SetUp();
+    config_->mysql.host = "127.0.0.1";
+    config_->mysql.port = source_.port();
+    config_->mysql.password = "";
+    mock_reader_->SetRunning(true);
+    mock_reader_->SetGtid("server-uuid:42");
+    manager_ = std::make_unique<SyncOperationManager>(table_contexts_ptrs_, config_.get(), mock_reader_.get());
+    mock_reader_->SetOnNextStart([this]() { status_during_restart_ = manager_->GetSyncStatus(); });
+  }
+
+  void TearDown() override {
+    manager_.reset();
+    SyncCancelReplicationTest::TearDown();
+  }
+
+  void RunSync() {
+    ASSERT_TRUE(manager_->StartSync("test_table"));
+    ASSERT_TRUE(manager_->WaitForCompletion(20));
+  }
+
+  mysql::testing::FakeMysqlServer source_{{mysql::testing::FakeMysqlServer::Session{"gtid_mode"}}};
+  std::unique_ptr<SyncOperationManager> manager_;
+  std::string status_during_restart_;
+};
+
+TEST_F(SyncTerminalStateTest, FailureIsPublishedAfterReplicationIsRestored) {
+  RunSync();
+
+  ASSERT_EQ(mock_reader_->GetStartCallCount(), 1) << manager_->GetSyncStatus();
+  EXPECT_NE(status_during_restart_.find("status=IN_PROGRESS"), std::string::npos) << status_during_restart_;
+  EXPECT_NE(manager_->GetSyncStatus().find("status=FAILED"), std::string::npos) << manager_->GetSyncStatus();
+}
+
+TEST_F(SyncTerminalStateTest, CancellationIsPublishedAfterReplicationIsRestored) {
+  mock_reader_->SetOnNextStop([this]() { manager_->StopSync("test_table"); });
+  RunSync();
+
+  ASSERT_EQ(mock_reader_->GetStartCallCount(), 1) << manager_->GetSyncStatus();
+  EXPECT_NE(status_during_restart_.find("status=CANCELLING"), std::string::npos) << status_during_restart_;
+  EXPECT_NE(manager_->GetSyncStatus().find("status=CANCELLED"), std::string::npos) << manager_->GetSyncStatus();
+}
+
+TEST_F(SyncTerminalStateTest, ReplicationOutcomeOfAnEarlierSyncIsNotReportedForTheNextOne) {
+  mock_reader_->SetStartShouldFail(true);
+  RunSync();
+  ASSERT_NE(manager_->GetSyncStatus().find("replication=FAILED"), std::string::npos) << manager_->GetSyncStatus();
+
+  // The reader is stopped now, so the second SYNC neither stops nor restarts it.
+  RunSync();
+  EXPECT_NE(manager_->GetSyncStatus().find("status=FAILED"), std::string::npos) << manager_->GetSyncStatus();
+  EXPECT_EQ(manager_->GetSyncStatus().find("replication="), std::string::npos) << manager_->GetSyncStatus();
 }
 
 /**
