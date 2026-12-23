@@ -17,7 +17,7 @@ for the citation rules and the check that enforces them.
 | Encoding | Raw bytes; UTF-8 expected in search text. Invalid UTF-8 in search terms is rejected by the pipeline | `src/server/search_pipeline.cpp` |
 | Receive chunk size | 4096 bytes per `recv()` | `src/server/reactor_connection.cpp` |
 | Max unframed tail (effective max request line) | 1 MiB (`kMaxReadBufferBytes`) | `src/server/reactor_connection.h` |
-| Max single frame length | 1 MiB, and additionally bounded by the remaining pending-frame byte budget | `src/server/reactor_connection.cpp` |
+| Max single frame length | 1 MiB, and additionally bounded by the per-connection cap on queued frame bytes | `src/server/reactor_connection.cpp` |
 | Max queued frames per connection | 1024 (`kMaxPendingFrames`), configurable via `api.tcp.max_pending_frames` | `src/server/reactor_connection.h`, `src/server/server_types.h` |
 | Max queued frame bytes per connection | 4 MiB (`kMaxPendingFrameBytes`), configurable via `api.tcp.max_pending_frame_bytes` | `src/server/reactor_connection.h`, `src/server/server_types.h` |
 | Per-connection unsent response cap | 16 MiB (`api.tcp.max_write_queue_bytes`) | `src/server/reactor_connection.h`, `src/server/server_types.h` |
@@ -36,7 +36,8 @@ for the citation rules and the check that enforces them.
   (`src/query/query_parser.cpp`).
 - Pipelining is supported: multiple CRLF-delimited frames in one `recv()` are all queued and
   dispatched in order by a single drain worker (`src/server/reactor_connection.cpp`).
-- Backpressure: reads are disarmed at 75% of either pending-frame limit and re-armed at 50%
+- Backpressure: reads are disarmed at 75% of either pending-frame limit, or when a complete frame
+  does not fit in what is left of the byte limit, and re-armed at 50% once that frame is queued
   (`src/server/reactor_connection.cpp`).
 
 ### 1.2 Limit-exceeded behavior
@@ -47,7 +48,7 @@ another file.
 | Condition | Server action | Implementation |
 |---|---|---|
 | Unframed tail exceeds 1 MiB | Best-effort send `ERROR 6007 request too large`, then close | |
-| Pending-frame count/byte cap exceeded, or shared budget exhausted | Best-effort send `ERROR 6030 server busy`, then close | |
+| A single frame larger than the per-connection cap on queued frame bytes, or shared budget exhausted | Best-effort send `ERROR 6030 server busy`, then close | |
 | Event multiplexer rejects the backpressure interest update | Best-effort send `ERROR 6019 event multiplexer modify failed`, then close | |
 | Unsent response bytes exceed the per-connection cap | Connection closed with no error frame | |
 | Thread pool queue full when scheduling a drain task | Send `ERROR 6030 SERVER_BUSY Server is too busy, please try again later` on that request's own connection, count it in `requests_denied_pool_full_tcp`, then close | |

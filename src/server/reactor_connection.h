@@ -134,7 +134,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   enum class ReadAppendStatus {
     kOk,                    ///< Bytes buffered; framing may have advanced.
     kReadBufferOverflow,    ///< A request frame or the unframed tail exceeds `kMaxReadBufferBytes`.
-    kFrameQueueOverflow,    ///< Pending-frame caps or the shared read budget are exhausted.
+    kFrameQueueOverflow,    ///< A frame exceeds the pending-byte cap, or the shared budget is exhausted.
     kInterestUpdateFailed,  ///< The multiplexer rejected the backpressure interest update.
   };
 
@@ -525,6 +525,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   size_t pending_frame_overhead_bytes_ = 0;
   ReadAppendStatus frame_reject_status_ = ReadAppendStatus::kOk;
   bool read_paused_ = false;
+  bool frame_awaits_room_ = false;  ///< read_buf_ starts with a complete frame the byte cap has no room for yet.
 
   // Write queue: drain task (worker) produces; either the worker itself
   // (inline fast path) or the event-loop thread (OnWritable slow path)

@@ -29,6 +29,7 @@
 #include <cerrno>
 #include <chrono>
 #include <cstring>
+#include <functional>
 #include <future>
 #include <memory>
 #include <stdexcept>
@@ -1093,6 +1094,169 @@ TEST_F(ReactorConnectionTest, DrainSideFrameOverflowSendsServerBusyBeforeClose) 
   ASSERT_GE(received.size(), expected_tail.size()) << received;
   EXPECT_EQ(received.substr(received.size() - expected_tail.size()), expected_tail)
       << "drain-side overflow closed without the best-effort error frame: " << received;
+}
+
+// A frame that fits the pending-byte cap but not the room left behind earlier
+// frames waits in the read buffer; only a frame larger than the cap is refused.
+TEST(ReactorConnectionBackpressureTest, FrameWithoutRoomPausesReadsInsteadOfClosing) {
+  constexpr size_t kMiB = ReactorConnection::kMaxReadBufferBytes;
+  auto conn = ReactorConnection::Create(-1, nullptr, nullptr, nullptr, nullptr,
+                                        ReactorConnection::kDefaultMaxWriteQueueBytes, nullptr,
+                                        /*max_pending_frames=*/8, /*max_pending_frame_bytes=*/kMiB + kMiB / 2);
+
+  // The waiting frame has the maximum length, so the bytes behind it would
+  // exceed the unframed-tail limit if it were counted as part of that tail.
+  const std::string suffix(100, 'z');
+  size_t enqueued = 0;
+  EXPECT_EQ(conn->AppendReadBytesStatusForTest(
+                std::string(600 * 1024, 'x') + "\r\n" + std::string(kMiB, 'y') + "\r\n" + suffix, enqueued),
+            ReactorConnection::ReadAppendStatus::kOk);
+  EXPECT_EQ(enqueued, 1U);
+  EXPECT_TRUE(conn->ReadPausedForTest());
+
+  conn->DrainPendingFramesForTest(1);
+  EXPECT_EQ(conn->PendingFrameCountForTest(), 1U);
+  EXPECT_EQ(conn->PendingFrameBytesForTest(), kMiB);
+  EXPECT_EQ(conn->ReadBufferSizeForTest(), suffix.size());
+  EXPECT_FALSE(conn->ReadPausedForTest());
+}
+
+TEST(ReactorConnectionBackpressureTest, FrameLargerThanTheWholeByteCapIsRefused) {
+  auto conn = ReactorConnection::Create(-1, nullptr, nullptr, nullptr, nullptr,
+                                        ReactorConnection::kDefaultMaxWriteQueueBytes, nullptr,
+                                        /*max_pending_frames=*/8, /*max_pending_frame_bytes=*/4096);
+  size_t enqueued = 0;
+  EXPECT_EQ(conn->AppendReadBytesStatusForTest("x\r\n" + std::string(4097, 'y') + "\r\n", enqueued),
+            ReactorConnection::ReadAppendStatus::kFrameQueueOverflow);
+
+  auto exact = ReactorConnection::Create(-1, nullptr, nullptr, nullptr, nullptr,
+                                         ReactorConnection::kDefaultMaxWriteQueueBytes, nullptr,
+                                         /*max_pending_frames=*/8, /*max_pending_frame_bytes=*/4096);
+  enqueued = 0;
+  EXPECT_EQ(exact->AppendReadBytesStatusForTest(std::string(4096, 'y') + "\r\n", enqueued),
+            ReactorConnection::ReadAppendStatus::kOk);
+  EXPECT_EQ(enqueued, 1U);
+}
+
+/// Answers every query with its table name, so responses can be matched to requests.
+class TableEchoHandler final : public CommandHandler {
+ public:
+  explicit TableEchoHandler(HandlerContext& context) : CommandHandler(context) {}
+
+  std::string Handle(const mygramdb::query::Query& query, ConnectionContext& /*conn_ctx*/) override {
+    return "OK " + query.table;
+  }
+};
+
+/// A connection on the platform's own multiplexer, a 4 KiB pending-byte cap,
+/// and a worker held back until the reads have paused.
+class PendingByteCapTest : public ReactorConnectionTest {
+ protected:
+  static constexpr int kFrames = 12;
+
+  void SetUp() override {
+    ReactorConnectionTest::SetUp();
+    conn_.reset();
+    ::close(peer_fd_);
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    peer_fd_ = fds[0];
+
+    echo_ = std::make_unique<TableEchoHandler>(*harness_.hctx);
+    harness_.dispatcher->RegisterHandler(mygramdb::query::QueryType::COUNT, echo_.get());
+    pool_ = std::make_unique<ThreadPool>(1, 0);
+    auto gate = release_.get_future().share();
+    ASSERT_TRUE(pool_->Submit([gate] { gate.wait(); }));
+
+    reactor_ = std::make_unique<IoReactor>(ReactorConfig{});
+    ASSERT_TRUE(reactor_->Start());
+    conn_ = ReactorConnection::Create(fds[1], reactor_.get(), harness_.dispatcher.get(), pool_.get(), nullptr,
+                                      ReactorConnection::kDefaultMaxWriteQueueBytes, nullptr,
+                                      /*max_pending_frames=*/64, /*max_pending_frame_bytes=*/4096);
+    ASSERT_TRUE(reactor_->Register(conn_));
+
+    std::string payload;
+    for (int i = 0; i < kFrames; ++i) {
+      const std::string table = "t" + std::to_string(i);
+      payload += "COUNT " + table + " " + std::string(1400, 'a') + "\r\n";
+      expected_ += "OK " + table + "\r\n";
+    }
+    WriteAll(peer_fd_, payload);
+    ASSERT_TRUE(WaitUntil([this] { return conn_->ReadPausedForTest() || conn_->IsClosing(); }));
+    ASSERT_FALSE(conn_->IsClosing()) << "a frame that fits the cap closed the connection";
+  }
+
+  void TearDown() override {
+    ReleaseWorker();
+    if (reactor_) {
+      reactor_->Stop();
+    }
+    pool_.reset();
+    ReactorConnectionTest::TearDown();
+    reactor_.reset();
+  }
+
+  void ReleaseWorker() {
+    if (!released_) {
+      released_ = true;
+      release_.set_value();
+    }
+  }
+
+  static bool WaitUntil(const std::function<bool()>& condition) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!condition()) {
+      if (std::chrono::steady_clock::now() >= deadline) {
+        return false;
+      }
+      std::this_thread::yield();
+    }
+    return true;
+  }
+
+  std::string ReceiveExpected() {
+    std::string received;
+    while (received.size() < expected_.size() && WaitReadable(peer_fd_)) {
+      const std::string chunk = ReceiveAvailable(peer_fd_);
+      if (chunk.empty()) {
+        break;
+      }
+      received += chunk;
+    }
+    return received;
+  }
+
+  std::unique_ptr<TableEchoHandler> echo_;
+  std::unique_ptr<IoReactor> reactor_;
+  std::promise<void> release_;
+  bool released_ = false;
+  std::string expected_;
+};
+
+TEST_F(PendingByteCapTest, PipelineIsAnsweredInOrderAndReadsResume) {
+  ReleaseWorker();
+  EXPECT_EQ(ReceiveExpected(), expected_);
+  EXPECT_TRUE(WaitUntil([this] { return !conn_->ReadPausedForTest(); }));
+
+  // The connection still serves requests that arrive after the pause.
+  WriteAll(peer_fd_, "COUNT after a\r\n");
+  ASSERT_TRUE(WaitReadable(peer_fd_));
+  EXPECT_EQ(ReceiveAvailable(peer_fd_), "OK after\r\n");
+  EXPECT_EQ(reactor_->ConnectionCount(), 1U);
+}
+
+TEST_F(PendingByteCapTest, HalfCloseDuringThePauseStillAnswersThenCloses) {
+  ASSERT_EQ(::shutdown(peer_fd_, SHUT_WR), 0);
+  ReleaseWorker();
+  EXPECT_EQ(ReceiveExpected(), expected_);
+  EXPECT_TRUE(WaitUntil([this] { return reactor_->ConnectionCount() == 0; }));
+}
+
+TEST_F(PendingByteCapTest, PeerCloseDuringThePauseReleasesTheConnection) {
+  ::close(peer_fd_);
+  peer_fd_ = -1;
+  ReleaseWorker();
+  EXPECT_TRUE(WaitUntil([this] { return reactor_->ConnectionCount() == 0; }));
 }
 
 TEST_F(ReactorConnectionNoDispatcherTest, EnqueueResponseOverflowSetsClosing) {

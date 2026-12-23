@@ -342,7 +342,7 @@ ReactorConnection::ReadAppendStatus ReactorConnection::AppendReadBytes(const cha
   read_reservation_guard.Release();
   bool interest_update_ok = true;
   enqueued += ExtractFramesLocked();
-  if (!read_paused_ && (pending_frames_.size() >= pending_frames_high_watermark_ ||
+  if (!read_paused_ && (frame_awaits_room_ || pending_frames_.size() >= pending_frames_high_watermark_ ||
                         pending_frame_bytes_ >= pending_frame_bytes_high_watermark_)) {
     // Serialize the state transition and mux update with DrainTask's low-
     // watermark rearm so a fast drain cannot re-enable reads before this
@@ -362,6 +362,10 @@ ReactorConnection::ReadAppendStatus ReactorConnection::AppendReadBytes(const cha
   }
   if (frame_reject_status_ != ReadAppendStatus::kOk) {
     return frame_reject_status_;
+  }
+  if (frame_awaits_room_) {
+    // read_buf_ starts with a complete, size-checked frame, not an unframed tail.
+    return ReadAppendStatus::kOk;
   }
 
   // Hard cap on the unframed tail only. Completed CRLF-delimited frames are
@@ -556,7 +560,7 @@ bool ReactorConnection::MaybeResumeReadsLocked() {
   if (frame_reject_status_ != ReadAppendStatus::kOk) {
     return false;
   }
-  if (pending_frames_.size() >= pending_frames_high_watermark_ ||
+  if (frame_awaits_room_ || pending_frames_.size() >= pending_frames_high_watermark_ ||
       pending_frame_bytes_ >= pending_frame_bytes_high_watermark_) {
     return true;
   }
@@ -593,6 +597,7 @@ size_t ReactorConnection::ExtractFramesLocked() {
   size_t enqueued = 0;
   size_t scan_start = std::min(read_scan_start_, read_buf_.size());
   size_t consumed = 0;
+  frame_awaits_room_ = false;
   while (scan_start + kFrameDelimiterLen <= read_buf_.size()) {
     if (pending_frames_.size() >= pending_frames_high_watermark_ ||
         pending_frame_bytes_ >= pending_frame_bytes_high_watermark_) {
@@ -622,9 +627,14 @@ size_t ReactorConnection::ExtractFramesLocked() {
       RejectFramesLocked(ReadAppendStatus::kReadBufferOverflow);
       break;
     }
-    if (pending_frames_.size() >= max_pending_frames_ ||
-        frame_len > max_pending_frame_bytes_ - std::min(pending_frame_bytes_, max_pending_frame_bytes_)) {
+    if (frame_len > max_pending_frame_bytes_) {
       RejectFramesLocked(ReadAppendStatus::kFrameQueueOverflow);
+      break;
+    }
+    if (frame_len > max_pending_frame_bytes_ - pending_frame_bytes_) {
+      // Only queued frames take the room, so draining them always frees it.
+      frame_awaits_room_ = true;
+      scan_start = found_off;
       break;
     }
     const size_t frame_budget_bytes = frame_len + kQueueEntryOverheadBytes;
