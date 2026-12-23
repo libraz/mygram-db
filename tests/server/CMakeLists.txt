@@ -1248,6 +1248,22 @@ gtest_discover_tests(search_pipeline_path_parity_test
   DISCOVERY_TIMEOUT 30
 )
 
+# SearchPipeline voiced and unvoiced kana under every width setting
+
+add_executable(search_pipeline_kana_width_test
+  search_pipeline_kana_width_test.cpp
+)
+
+target_link_libraries(search_pipeline_kana_width_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(search_pipeline_kana_width_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # SearchPipeline IS NULL / IS NOT NULL filters
 
 add_executable(search_pipeline_null_filter_test
