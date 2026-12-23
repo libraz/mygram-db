@@ -1046,11 +1046,11 @@ TEST(BinlogReaderTest, DestructorCallsStop) {
 TEST_F(BinlogReaderFixture, MySqlCurrentGtidTracksAllUuids) {
   reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50");
 
-  reader_->UpdateCurrentGTID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:51");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:51"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-51");
 
-  reader_->UpdateCurrentGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:7");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:7"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-51,"
             "cccccccc-cccc-cccc-cccc-cccccccccccc:7");
@@ -1059,7 +1059,7 @@ TEST_F(BinlogReaderFixture, MySqlCurrentGtidTracksAllUuids) {
 TEST_F(BinlogReaderFixture, MySqlCurrentGtidPromotesSingleGtidToSet) {
   reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:100");
 
-  reader_->UpdateCurrentGTID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:7");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:7"));
 
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:7");
@@ -1068,7 +1068,7 @@ TEST_F(BinlogReaderFixture, MySqlCurrentGtidPromotesSingleGtidToSet) {
 TEST_F(BinlogReaderFixture, MySqlCurrentGtidMergesTaggedGtidWithoutDroppingUuids) {
   reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50");
 
-  reader_->UpdateCurrentGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:release_2026:7");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:release_2026:7"));
 
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50,"
@@ -1078,17 +1078,17 @@ TEST_F(BinlogReaderFixture, MySqlCurrentGtidMergesTaggedGtidWithoutDroppingUuids
 TEST_F(BinlogReaderFixture, MariaDbCurrentGtidTracksAllDomains) {
   reader_->SetCurrentGTID("0-1-10,1-2-20");
 
-  reader_->UpdateCurrentGTID("1-2-21");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("1-2-21"));
   EXPECT_EQ(reader_->GetCurrentGTID(), "0-1-10,1-2-21");
 
-  reader_->UpdateCurrentGTID("2-3-5");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("2-3-5"));
   EXPECT_EQ(reader_->GetCurrentGTID(), "0-1-10,1-2-21,2-3-5");
 }
 
 TEST_F(BinlogReaderFixture, MariaDbCurrentGtidDoesNotRegressDomainSequence) {
   reader_->SetCurrentGTID("0-1-10,1-2-20");
 
-  reader_->UpdateCurrentGTID("0-1-9");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("0-1-9"));
 
   EXPECT_EQ(reader_->GetCurrentGTID(), "0-1-10,1-2-20");
 }

@@ -225,7 +225,7 @@ TEST_F(BinlogReaderFixture, TracksGtidUpdates) {
   reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:10");
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-10");
   EXPECT_GT(reader_->GetLastAppliedUnixTime(), 0);
-  reader_->UpdateCurrentGTID("ffffffff-0000-0000-0000-000000000001:11");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("ffffffff-0000-0000-0000-000000000001:11"));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-11");
   EXPECT_GT(reader_->GetLastAppliedUnixTime(), 0);
 }
@@ -544,13 +544,13 @@ TEST_F(BinlogReaderFixture, UnsupportedFilterTypeRejectsEveryRow) {
  */
 TEST_F(BinlogReaderFixture, HandlesTaggedGTIDFormat) {
   // Standard GTID format
-  reader_->UpdateCurrentGTID("01020304-0506-0708-090a-0b0c0d0e0f10:42");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("01020304-0506-0708-090a-0b0c0d0e0f10:42"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "01020304-0506-0708-090a-0b0c0d0e0f10:42,"
             "ffffffff-0000-0000-0000-000000000001:1");
 
   // Tagged GTID format (MySQL 8.4+)
-  reader_->UpdateCurrentGTID("01020304-0506-0708-090a-0b0c0d0e0f10:mytag:100");
+  EXPECT_TRUE(reader_->UpdateCurrentGTID("01020304-0506-0708-090a-0b0c0d0e0f10:mytag:100"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "01020304-0506-0708-090a-0b0c0d0e0f10:42,01020304-0506-0708-090a-0b0c0d0e0f10:mytag:100,"
             "ffffffff-0000-0000-0000-000000000001:1");
