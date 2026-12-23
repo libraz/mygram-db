@@ -629,7 +629,7 @@ std::string ResponseFormatter::FormatInfoResponse(const AggregatedMetrics& metri
     oss << "# Replication\r\n";
     if (binlog_reader != nullptr) {
       oss << "replication_status: " << (binlog_reader->IsRunning() ? "running" : "stopped") << "\r\n";
-      oss << "replication_gtid: " << binlog_reader->GetCurrentGTID() << "\r\n";
+      oss << "replication_gtid: " << SanitizeDelimitedField(binlog_reader->GetCurrentGTID()) << "\r\n";
       oss << "replication_events: " << binlog_reader->GetProcessedEvents() << "\r\n";
     } else {
       oss << "replication_status: disabled\r\n";
@@ -725,13 +725,13 @@ std::string ResponseFormatter::FormatReplicationStatusResponse(mysql::IBinlogRea
 
   if (binlog_reader != nullptr) {
     oss << "status: " << mysql::ToString(binlog_reader->GetReplicationState()) << "\r\n";
-    oss << "current_gtid: " << binlog_reader->GetCurrentGTID() << "\r\n";
+    oss << "current_gtid: " << SanitizeDelimitedField(binlog_reader->GetCurrentGTID()) << "\r\n";
     oss << "processed_events: " << binlog_reader->GetProcessedEvents() << "\r\n";
     oss << "queue_size: " << binlog_reader->GetQueueSize() << "\r\n";
     oss << "crc_errors: " << binlog_reader->GetCRCErrors() << "\r\n";
     oss << "schema_incompatible: " << (binlog_reader->HasSchemaIncompatibleError() ? "true" : "false") << "\r\n";
     oss << "last_error_code: " << static_cast<uint16_t>(binlog_reader->GetLastErrorCode()) << "\r\n";
-    oss << "last_error: " << binlog_reader->GetLastError() << "\r\n";
+    oss << "last_error: " << SanitizeDelimitedField(binlog_reader->GetLastError()) << "\r\n";
     oss << "last_applied_unixtime: " << binlog_reader->GetLastAppliedUnixTime() << "\r\n";
     oss << "seconds_since_last_applied: " << binlog_reader->GetSecondsSinceLastApplied() << "\r\n";
   } else {

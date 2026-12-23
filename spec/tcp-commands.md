@@ -1243,6 +1243,7 @@ with the following escapes (`src/server/response_formatter.cpp`):
 ### 11.2 Tab- and line-delimited fields
 
 Applied to highlight snippets, facet values, `SYNC STATUS` fields, `DUMP` status/info fields,
+`current_gtid` and `last_error` in `REPLICATION STATUS`, `replication_gtid` in `INFO`,
 the filepath in the `DUMP_STARTED`, `SAVED`, `LOADED` and `DUMP_VERIFIED` success frames
 (`src/server/handlers/dump_handler.cpp`) and the table name in the 6029 errors for synchronizing tables and tables without initial data (`src/server/handlers/command_handler.cpp`). Exposed as `ResponseFormatter::SanitizeDelimitedField` (`src/server/response_formatter.cpp`).
 Every CR, LF, TAB and control character is replaced by a single space. No quoting is applied.

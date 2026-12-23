@@ -591,6 +591,24 @@ TEST_F(ResponseFormatterTest, FormatReplicationStatusIncludesQueueSizeWhenStoppe
   EXPECT_NE(response.find("seconds_since_last_applied: 42\r\n"), std::string::npos);
 }
 
+// A multi-UUID GTID set is printed with line breaks between its members.
+TEST_F(ResponseFormatterTest, FormatReplicationStatusKeepsMultilineValuesOnOneLine) {
+  MockResponseBinlogReader reader;
+  reader.current_gtid = "uuid-a:1-5,\nuuid-b:1-7";
+  reader.last_error = "purged: uuid-a:1-5,\r\nuuid-b:1-7";
+
+  const std::string status = ResponseFormatter::FormatReplicationStatusResponse(&reader);
+  EXPECT_NE(status.find("current_gtid: uuid-a:1-5, uuid-b:1-7\r\n"), std::string::npos) << status;
+  EXPECT_NE(status.find("last_error: " + ResponseFormatter::SanitizeDelimitedField(reader.last_error) + "\r\n"),
+            std::string::npos)
+      << status;
+
+  ServerStats stats;
+  const auto metrics = StatisticsService::AggregateMetrics(table_contexts_);
+  const std::string info = ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, &reader);
+  EXPECT_NE(info.find("replication_gtid: uuid-a:1-5, uuid-b:1-7\r\n"), std::string::npos) << info;
+}
+
 TEST_F(ResponseFormatterTest, FormatPrometheusMetricsExposesReplicationDiagnostics) {
   AggregatedMetrics metrics;
   ServerStats stats;
