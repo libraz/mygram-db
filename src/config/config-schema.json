@@ -507,7 +507,7 @@
             },
             "width": {
               "type": "string",
-              "description": "Width conversion",
+              "description": "Width conversion: 'narrow' folds fullwidth and halfwidth variants to their ordinary characters (fullwidth letters to ASCII, halfwidth kana to composed kana), 'wide' converts characters to their fullwidth form, 'keep' leaves width alone. NFKC already folds width variants, so with nfkc on 'narrow' and 'keep' give the same text",
               "default": "narrow",
               "enum": ["keep", "narrow", "wide"]
             },

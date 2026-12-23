@@ -164,7 +164,10 @@ memory:
   # Text Normalization
   normalize:
     nfkc: true                      # NFKC normalization (default: true, recommended for Japanese)
-    width: "narrow"                 # Width conversion: "keep", "narrow", "wide" (default: narrow)
+    width: "narrow"                 # Width conversion after NFKC (default: narrow)
+                                     # - "narrow": fullwidth letters to ASCII, halfwidth kana to composed kana
+                                     # - "wide": characters to their fullwidth form
+                                     # - "keep": no conversion (same text as "narrow" while nfkc is true)
     lower: false                    # Lowercase conversion (default: false)
 
   # Post-filter verification mode for n-gram false-positive elimination.

@@ -227,6 +227,8 @@ Every key in this table is constrained by `src/config/config-schema.json`; a cel
 | `memory.normalize.lower` | boolean | — | `false` | startup-only | |
 | `memory.verify_text` | string | `off`, `ascii`, `all` | `off` | startup-only | `src/config/config-schema.json`, consumed at `src/server/search_pipeline.cpp` |
 
+`memory.normalize.width` is applied after NFKC. `narrow` replaces every fullwidth or halfwidth variant with the ordinary character it stands for: `ＡＢＣ` becomes `ABC`, and `ｶﾞ` becomes the single character `ガ`, so voiced and unvoiced kana stay distinct. `wide` converts characters to their fullwidth form. `keep` converts nothing. NFKC folds the same variants itself, so `narrow` and `keep` give the same text while `memory.normalize.nfkc` is `true`; they differ only when it is `false`.
+
 ## `dump`
 
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
