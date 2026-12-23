@@ -4,5 +4,5 @@ contact_links:
     url: https://github.com/libraz/mygram-db/blob/main/README.md
     about: Check the documentation for guides and references
   - name: Development Guide
-    url: https://github.com/libraz/mygram-db/blob/main/docs/en/development.md
+    url: https://mygramdb.libraz.net/docs/development
     about: Setup instructions for contributors

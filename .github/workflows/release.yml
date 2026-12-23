@@ -319,7 +319,7 @@ jobs:
 
             **Architectures**: linux/amd64, linux/arm64
 
-            See [Docker Deployment Guide](https://github.com/${{ github.repository }}/blob/main/docs/en/docker-deployment.md) for details.
+            See [Docker Deployment Guide](https://mygramdb.libraz.net/docs/docker-deployment) for details.
 
             ---
 
