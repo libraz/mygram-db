@@ -25,8 +25,11 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <system_error>
 #include <utility>
 #include <vector>
+
+#include "utils/directory_walk.h"
 
 #ifndef _WIN32
 #include <fcntl.h>
@@ -36,6 +39,37 @@
 #endif
 
 namespace mygramdb::utils {
+
+/// Stands in for a directory iterator: a failed increment becomes the end iterator.
+class ScriptedDirectoryIterator {
+ public:
+  ScriptedDirectoryIterator() = default;
+  ScriptedDirectoryIterator(int entries, std::error_code last_step) : remaining_(entries), last_step_(last_step) {}
+
+  int operator*() const { return remaining_; }
+  bool operator!=(const ScriptedDirectoryIterator& other) const { return remaining_ != other.remaining_; }
+  ScriptedDirectoryIterator& increment(std::error_code& error) {
+    --remaining_;
+    error = remaining_ == 0 ? last_step_ : std::error_code{};
+    return *this;
+  }
+
+ private:
+  int remaining_ = 0;
+  std::error_code last_step_;
+};
+
+TEST(DirectoryWalkTest, ReportsTheStepThatEndedTheWalkEarly) {
+  const auto failure = std::make_error_code(std::errc::io_error);
+  std::vector<int> visited;
+  const auto visit = [&visited](int entry) { visited.push_back(entry); };
+
+  EXPECT_EQ(VisitDirectoryEntries(ScriptedDirectoryIterator(2, failure), visit), failure);
+  EXPECT_EQ(visited, (std::vector<int>{2, 1}));
+
+  EXPECT_FALSE(VisitDirectoryEntries(ScriptedDirectoryIterator(2, {}), visit));
+  EXPECT_FALSE(VisitDirectoryEntries(ScriptedDirectoryIterator(), visit));
+}
 
 #ifndef _WIN32
 namespace {

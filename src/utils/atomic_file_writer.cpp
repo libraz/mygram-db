@@ -32,6 +32,7 @@
 #include <unistd.h>
 #endif
 
+#include "utils/directory_walk.h"
 #include "utils/fd_guard.h"
 #include "utils/structured_log.h"
 
@@ -566,37 +567,31 @@ void SweepOrphanDumpTempFiles(const std::filesystem::path& directory, std::chron
   }
 
   std::vector<std::string> marker_basenames;
-  for (const std::filesystem::directory_iterator end; entry != end; entry.increment(error)) {
-    if (error) {
-      StructuredLog()
-          .Event("dump_temp_sweep_error")
-          .Field("directory", directory.string())
-          .Field("error", error.message())
-          .Warn();
-      break;
-    }
-
-    const auto entry_status = entry->symlink_status(error);
-    if (error) {
-      error.clear();
-      continue;
-    }
-    if (std::filesystem::is_symlink(entry_status)) {
-      continue;
+  const auto walk_error = VisitDirectoryEntries(entry, [&](const std::filesystem::directory_entry& item) {
+    std::error_code status_error;
+    const auto entry_status = item.symlink_status(status_error);
+    if (status_error || std::filesystem::is_symlink(entry_status)) {
+      return;
     }
     if (std::filesystem::is_directory(entry_status)) {
-      SweepOrphanDumpTempFiles(entry->path(), min_age);
-      continue;
+      SweepOrphanDumpTempFiles(item.path(), min_age);
+      return;
     }
     if (!std::filesystem::is_regular_file(entry_status)) {
-      continue;
+      return;
     }
 
-    const std::string marker_basename = entry->path().filename().string();
-    if (marker_basename.compare(0, kDumpTempOwnerMarkerPrefix.size(), kDumpTempOwnerMarkerPrefix) != 0) {
-      continue;
+    std::string marker_basename = item.path().filename().string();
+    if (marker_basename.compare(0, kDumpTempOwnerMarkerPrefix.size(), kDumpTempOwnerMarkerPrefix) == 0) {
+      marker_basenames.push_back(std::move(marker_basename));
     }
-    marker_basenames.push_back(marker_basename);
+  });
+  if (walk_error) {
+    StructuredLog()
+        .Event("dump_temp_sweep_error")
+        .Field("directory", directory.string())
+        .Field("error", walk_error.message())
+        .Warn();
   }
 
   // The helper removes the marker it processes. Collect names before calling
