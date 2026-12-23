@@ -249,10 +249,11 @@ HighlightResult GenerateWithPositions(std::string_view text,
   }
 
   auto merged = MergeWindows(windows);
-  ClampWindows(merged, match_positions, options.snippet_length, total_cp);
+  // Clamping scans the matches once per window, so drop unused windows first.
   if (merged.size() > options.max_fragments) {
     merged.resize(options.max_fragments);
   }
+  ClampWindows(merged, match_positions, options.snippet_length, total_cp);
 
   std::string snippet;
   // Windows are merged into non-overlapping, increasing ranges and the

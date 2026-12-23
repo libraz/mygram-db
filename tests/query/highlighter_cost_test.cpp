@@ -253,4 +253,29 @@ TEST_F(HighlighterCostTest, OffsetConversionCostDoesNotGrowWithMatchCountOnALong
   EXPECT_LT(dense_ms, sparse_ms * 5.0 + 5.0);
 }
 
+/// @brief Fragments beyond MAX_FRAGMENTS must cost nothing beyond finding their matches.
+TEST_F(HighlighterCostTest, DiscardedFragmentsAreNotClamped) {
+  constexpr size_t kSmallMatches = 5000;
+  constexpr size_t kLargeMatches = 20000;
+  const auto separated_matches = [](size_t count) {
+    std::string document;
+    for (size_t i = 0; i < count; ++i) {
+      document += "ab        ";
+    }
+    return document;
+  };
+  HighlightOptions options;
+  options.snippet_length = 1;
+  options.max_fragments = 1;
+  const std::vector<std::string> terms = {"ab"};
+
+  const double small_ms = MeasureGenerateMinMs(separated_matches(kSmallMatches), options, terms);
+  const double large_ms = MeasureGenerateMinMs(separated_matches(kLargeMatches), options, terms);
+  std::cout << "\nHIGHLIGHT cost with one fragment kept: " << kSmallMatches << " matches " << small_ms << " ms, "
+            << kLargeMatches << " matches " << large_ms << " ms\n";
+
+  // Four times the text: about 4x when linear, 16x when every window is clamped.
+  EXPECT_LT(large_ms, small_ms * 8.0 + 5.0);
+}
+
 }  // namespace mygramdb::query
