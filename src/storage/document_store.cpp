@@ -103,6 +103,16 @@ class StagedTextUpdate {
   bool committed_ = false;
 };
 
+/// Copy a filter value so that running out of memory throws. libstdc++ crashes
+/// when a string alternative throws inside the variant's own copy constructor.
+FilterValue CopyFilterValue(const FilterValue& value) {
+  if (const auto* text = std::get_if<std::string>(&value)) {
+    std::string copy(*text);
+    return FilterValue(std::move(copy));
+  }
+  return value;
+}
+
 }  // namespace
 
 FilterColumnId DocumentStore::InternFilterColumnLocked(std::string_view column_name) {
@@ -111,8 +121,9 @@ FilterColumnId DocumentStore::InternFilterColumnLocked(std::string_view column_n
     return existing->second;
   }
   const auto column_id = static_cast<FilterColumnId>(filter_column_names_.size());
+  std::string key(column_name);
   filter_column_names_.emplace_back(column_name);
-  filter_column_ids_.emplace(filter_column_names_.back(), column_id);
+  filter_column_ids_.emplace(std::move(key), column_id);
   return column_id;
 }
 
@@ -128,7 +139,8 @@ DocumentFilterValues DocumentStore::InternFilterMapLocked(const FilterMap& filte
   DocumentFilterValues values;
   values.entries.reserve(filters.size());
   for (const auto& [column_name, value] : filters) {
-    values.entries.emplace_back(InternFilterColumnLocked(column_name), value);
+    FilterValue copy = CopyFilterValue(value);
+    values.entries.emplace_back(InternFilterColumnLocked(column_name), std::move(copy));
   }
   std::sort(values.entries.begin(), values.entries.end(),
             [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
@@ -140,7 +152,7 @@ FilterMap DocumentStore::MaterializeFiltersLocked(const DocumentFilterValues& va
   filters.reserve(values.entries.size());
   for (const auto& [column_id, value] : values.entries) {
     if (column_id < filter_column_names_.size()) {
-      filters.emplace(filter_column_names_[column_id], value);
+      filters.emplace(filter_column_names_[column_id], CopyFilterValue(value));
     }
   }
   return filters;
@@ -177,77 +189,13 @@ Expected<DocId, Error> DocumentStore::AddDocument(std::string_view primary_key, 
     return MakeUnexpected(std::move(valid).error());
   }
 
-  // Check for DocID exhaustion: 0 is reserved or already wrapped
-  if (next_doc_id_ == 0) {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kStorageDocIdExhausted, "DocID space exhausted (4 billion limit reached)", ""));
+  bool is_order_exception = false;
+  auto inserted = InsertDocumentLocked(primary_key, filters, normalized_text, original_text, is_order_exception);
+  if (!inserted) {
+    return inserted;
   }
-
-  // Assign current DocID
-  DocId doc_id = next_doc_id_;
-
-  // Allocate the listing-set edits before anything changes; they commit last.
-  ListingAddition listing_addition;
-  if (auto prepared = PrepareListingAdditionLocked(doc_id, primary_key, listing_addition); !prepared) {
-    return MakeUnexpected(std::move(prepared).error());
-  }
-
-  // Increment for next allocation, handling wraparound explicitly
-  if (next_doc_id_ == UINT32_MAX) {
-    // Last valid ID used, set to 0 to trigger error on next call
-    next_doc_id_ = 0;
-  } else {
-    next_doc_id_++;
-  }
-
-  // Store mappings - allocate string only on the insert path
-  std::string primary_key_str(primary_key);
-  doc_id_to_pk_[doc_id] = primary_key_str;
-  pk_to_doc_id_[std::move(primary_key_str)] = doc_id;
-
-  // Store filters (index first so failure doesn't leave stale doc_filters_ entry)
-  if (!filters.empty()) {
-    try {
-      auto indexed = filter_index_->AddDocument(doc_id, filters);
-      if (!indexed) {
-        // Rollback: remove document from maps to maintain consistency
-        auto pk_copy = doc_id_to_pk_[doc_id];
-        doc_id_to_pk_.erase(doc_id);
-        pk_to_doc_id_.erase(pk_copy);
-        mygram::utils::StructuredLog()
-            .Event("storage_error")
-            .Field("type", "filter_index_failed")
-            .Field("doc_id", static_cast<uint64_t>(doc_id))
-            .Field("error", indexed.error().message())
-            .Error();
-        return MakeUnexpected(std::move(indexed).error());
-      }
-      doc_filters_[doc_id] = InternFilterMapLocked(filters);
-    } catch (const std::exception& e) {
-      // Rollback: remove document from maps to maintain consistency
-      auto pk_copy = doc_id_to_pk_[doc_id];
-      doc_id_to_pk_.erase(doc_id);
-      pk_to_doc_id_.erase(pk_copy);
-      mygram::utils::StructuredLog()
-          .Event("storage_error")
-          .Field("type", "filter_index_failed")
-          .Field("doc_id", static_cast<uint64_t>(doc_id))
-          .Field("error", e.what())
-          .Error();
-      return MakeUnexpected(MakeError(ErrorCode::kStorageWriteError, "Failed to add document filters", e.what()));
-    }
-  }
-
-  // Store normalized text for n-gram post-filter verification
-  if (store_texts_.load(std::memory_order_relaxed) && !normalized_text.empty()) {
-    doc_texts_[doc_id] = std::string(normalized_text);
-  }
-  if (store_texts_.load(std::memory_order_relaxed) && !original_text.empty()) {
-    original_texts_[doc_id] = std::string(original_text);
-  }
-
-  CommitListingAdditionLocked(listing_addition);
-  if (!listing_addition.ordered_key.has_value()) {
+  const DocId doc_id = *inserted;
+  if (is_order_exception) {
     WarnOnPrimaryKeyOrderExceptionsLocked();
   }
 
@@ -323,77 +271,14 @@ Expected<std::vector<DocId>, Error> DocumentStore::AddDocumentBatch(const std::v
       continue;
     }
 
-    // Check for DocID overflow (uint32_t wraparound to 0)
-    if (next_doc_id_ == 0) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDocIdExhausted,
-                                      "DocID space exhausted (4 billion limit reached) during batch add", ""));
+    bool is_order_exception = false;
+    auto inserted =
+        InsertDocumentLocked(doc.primary_key, doc.filters, doc.normalized_text, doc.original_text, is_order_exception);
+    if (!inserted) {
+      return MakeUnexpected(std::move(inserted).error());
     }
-
-    // Assign current DocID
-    DocId doc_id = next_doc_id_;
-
-    ListingAddition listing_addition;
-    if (auto prepared = PrepareListingAdditionLocked(doc_id, doc.primary_key, listing_addition); !prepared) {
-      return MakeUnexpected(std::move(prepared).error());
-    }
-
-    // Increment for next allocation, handling wraparound explicitly
-    if (next_doc_id_ == UINT32_MAX) {
-      // Last valid ID used, set to 0 to trigger error on next call
-      next_doc_id_ = 0;
-    } else {
-      next_doc_id_++;
-    }
-
-    // Store mappings
-    doc_id_to_pk_[doc_id] = doc.primary_key;
-    pk_to_doc_id_[doc.primary_key] = doc_id;
-
-    // Store filters (index first so failure doesn't leave stale doc_filters_ entry)
-    if (!doc.filters.empty()) {
-      try {
-        auto indexed = filter_index_->AddDocument(doc_id, doc.filters);
-        if (!indexed) {
-          // Rollback: remove document from maps to maintain consistency
-          auto pk_copy = doc_id_to_pk_[doc_id];
-          doc_id_to_pk_.erase(doc_id);
-          pk_to_doc_id_.erase(pk_copy);
-          mygram::utils::StructuredLog()
-              .Event("storage_error")
-              .Field("type", "filter_index_failed_batch")
-              .Field("doc_id", static_cast<uint64_t>(doc_id))
-              .Field("error", indexed.error().message())
-              .Error();
-          return MakeUnexpected(std::move(indexed).error());
-        }
-        doc_filters_[doc_id] = InternFilterMapLocked(doc.filters);
-      } catch (const std::exception& e) {
-        // Rollback: remove document from maps to maintain consistency
-        auto pk_copy = doc_id_to_pk_[doc_id];
-        doc_id_to_pk_.erase(doc_id);
-        pk_to_doc_id_.erase(pk_copy);
-        mygram::utils::StructuredLog()
-            .Event("storage_error")
-            .Field("type", "filter_index_failed_batch")
-            .Field("doc_id", static_cast<uint64_t>(doc_id))
-            .Field("error", e.what())
-            .Error();
-        return MakeUnexpected(
-            MakeError(ErrorCode::kStorageWriteError, "Failed to add document filters in batch", e.what()));
-      }
-    }
-
-    // Store normalized text for n-gram post-filter verification
-    if (store_texts_.load(std::memory_order_relaxed) && !doc.normalized_text.empty()) {
-      doc_texts_[doc_id] = doc.normalized_text;
-    }
-    if (store_texts_.load(std::memory_order_relaxed) && !doc.original_text.empty()) {
-      original_texts_[doc_id] = doc.original_text;
-    }
-
-    CommitListingAdditionLocked(listing_addition);
-    staged_exception = staged_exception || !listing_addition.ordered_key.has_value();
-    doc_ids.push_back(doc_id);
+    staged_exception = staged_exception || is_order_exception;
+    doc_ids.push_back(*inserted);
   }
   if (staged_exception) {
     WarnOnPrimaryKeyOrderExceptionsLocked();
@@ -405,6 +290,99 @@ Expected<std::vector<DocId>, Error> DocumentStore::AddDocumentBatch(const std::v
       .Debug();
 
   return doc_ids;
+}
+
+Expected<DocId, Error> DocumentStore::InsertDocumentLocked(std::string_view primary_key, const FilterMap& filters,
+                                                           std::string_view normalized_text,
+                                                           std::string_view original_text, bool& is_order_exception) {
+  // Check for DocID exhaustion: 0 is reserved or already wrapped
+  if (next_doc_id_ == 0) {
+    return MakeUnexpected(
+        MakeError(ErrorCode::kStorageDocIdExhausted, "DocID space exhausted (4 billion limit reached)", ""));
+  }
+  const DocId doc_id = next_doc_id_;
+
+  const auto log_failure = [doc_id](const std::string& error) {
+    mygram::utils::StructuredLog()
+        .Event("storage_error")
+        .Field("type", "document_insert_failed")
+        .Field("doc_id", static_cast<uint64_t>(doc_id))
+        .Field("error", error)
+        .Error();
+  };
+
+  // A flat_hash_map cannot be used, or rolled back, after a failed growth. Grow
+  // here, outside the handler below, so such a failure reaches the caller.
+  const bool store_texts = store_texts_.load(std::memory_order_relaxed);
+  doc_id_to_pk_.reserve(doc_id_to_pk_.size() + 1);
+  pk_to_doc_id_.reserve(pk_to_doc_id_.size() + 1);
+  if (!filters.empty()) {
+    doc_filters_.reserve(doc_filters_.size() + 1);
+    filter_column_ids_.reserve(filter_column_ids_.size() + filters.size());
+  }
+  if (store_texts && !normalized_text.empty()) {
+    doc_texts_.reserve(doc_texts_.size() + 1);
+  }
+  if (store_texts && !original_text.empty()) {
+    original_texts_.reserve(original_texts_.size() + 1);
+  }
+
+  try {
+    // Allocate the listing-set edits before anything changes; they commit last.
+    ListingAddition listing_addition;
+    if (auto prepared = PrepareListingAdditionLocked(doc_id, primary_key, listing_addition); !prepared) {
+      return MakeUnexpected(std::move(prepared).error());
+    }
+
+    // The last valid ID wraps to 0, which refuses the next insertion.
+    next_doc_id_ = next_doc_id_ == UINT32_MAX ? 0 : next_doc_id_ + 1;
+
+    const size_t old_interned_column_count = filter_column_names_.size();
+    mygram::utils::ScopeGuard rollback_maps([&] {
+      doc_filters_.erase(doc_id);
+      pk_to_doc_id_.erase(primary_key);
+      doc_id_to_pk_.erase(doc_id);
+      TruncateFilterColumnsLocked(old_interned_column_count);
+    });
+
+    // Build each value before its table entry: moving it in cannot throw.
+    std::string stored_key(primary_key);
+    std::string lookup_key(primary_key);
+    doc_id_to_pk_.emplace(doc_id, std::move(stored_key));
+    pk_to_doc_id_.emplace(std::move(lookup_key), doc_id);
+    if (!filters.empty()) {
+      DocumentFilterValues filter_values = InternFilterMapLocked(filters);
+      doc_filters_.emplace(doc_id, std::move(filter_values));
+    }
+
+    StagedTextUpdate normalized_insert(doc_texts_, doc_id, store_texts ? normalized_text : std::string_view{});
+    StagedTextUpdate original_insert(original_texts_, doc_id, store_texts ? original_text : std::string_view{});
+
+    // Last step that can fail: the index undoes its own partial work.
+    if (!filters.empty()) {
+      if (auto indexed = filter_index_->AddDocument(doc_id, filters); !indexed) {
+        log_failure(indexed.error().message());
+        return MakeUnexpected(std::move(indexed).error());
+      }
+    }
+
+    normalized_insert.Commit();
+    original_insert.Commit();
+    rollback_maps.Release();
+    CommitListingAdditionLocked(listing_addition);
+    is_order_exception = !listing_addition.ordered_key.has_value();
+    return doc_id;
+  } catch (const std::exception& e) {
+    log_failure(e.what());
+    return MakeUnexpected(MakeError(ErrorCode::kStorageWriteError, "Failed to add document", e.what()));
+  }
+}
+
+void DocumentStore::TruncateFilterColumnsLocked(size_t column_count) noexcept {
+  while (filter_column_names_.size() > column_count) {
+    filter_column_ids_.erase(filter_column_names_.back());
+    filter_column_names_.pop_back();
+  }
 }
 
 Expected<bool, Error> DocumentStore::UpdateDocument(DocId doc_id, const FilterMap& filters) {
@@ -449,12 +427,7 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
       old_filter_it != doc_filters_.end() ? MaterializeFiltersLocked(old_filter_it->second) : FilterMap{};
 
   const size_t old_interned_column_count = filter_column_names_.size();
-  mygram::utils::ScopeGuard rollback_new_columns([&] {
-    while (filter_column_names_.size() > old_interned_column_count) {
-      filter_column_ids_.erase(filter_column_names_.back());
-      filter_column_names_.pop_back();
-    }
-  });
+  mygram::utils::ScopeGuard rollback_new_columns([&] { TruncateFilterColumnsLocked(old_interned_column_count); });
   DocumentFilterValues new_filter_values = InternFilterMapLocked(filters);
 
   // Reserve the flat-hash table before the index is changed. With this room

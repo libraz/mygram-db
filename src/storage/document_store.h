@@ -602,6 +602,18 @@ class DocumentStore {
   /// @note Caller must hold mutex_ exclusively
   [[nodiscard]] DocumentFilterValues InternFilterMapLocked(const FilterMap& filters);
 
+  /// Drop the columns interned after the first @p column_count.
+  /// @note Caller must hold mutex_ exclusively
+  void TruncateFilterColumnsLocked(size_t column_count) noexcept;
+
+  /// Insert a validated document whose primary key is not stored yet. On failure
+  /// the store and the filter index hold nothing of it.
+  /// @param[out] is_order_exception Whether the document is out of primary-key order
+  /// @note Caller must hold mutex_ exclusively
+  [[nodiscard]] Expected<DocId, Error> InsertDocumentLocked(std::string_view primary_key, const FilterMap& filters,
+                                                            std::string_view normalized_text,
+                                                            std::string_view original_text, bool& is_order_exception);
+
   /// Update filters, optionally replacing text, after validation and staging.
   [[nodiscard]] Expected<bool, Error> UpdateDocumentImpl(DocId doc_id, const FilterMap& filters, bool replace_texts,
                                                          std::string_view normalized_text,

@@ -714,5 +714,90 @@ TEST_F(FilterIndexAllocationFailureTest, BatchAddStopsAtTheDocumentItCannotIndex
   EXPECT_TRUE(stopped_after_first) << "no allowance admitted pk-1 and then ran out on pk-2";
 }
 
+/**
+ * @brief A document is either wholly stored and indexed or not there at all,
+ *        whichever C++ allocation of the insertion fails.
+ *
+ * The store starts with room in every hash table: a table whose own growth
+ * fails is unusable, which no caller can recover from.
+ */
+TEST_F(FilterIndexAllocationFailureTest, StoreAddIsAllOrNothingAcrossCppAllocationFailures) {
+  const FilterMap filters{{"fresh", FilterValue{std::string("a filter value beyond the small-string buffer")}}};
+  const std::string normalized = "normalized text beyond the small-string buffer";
+  const std::string original = "Original Text Beyond The Small-String Buffer";
+  const std::vector<DocumentStore::DocumentItem> batch_items{
+      {"a primary key beyond the small-string buffer", filters, normalized, original}};
+
+  const auto add = [&](DocumentStore& store, bool batch) {
+    try {
+      if (batch) {
+        (void)store.AddDocumentBatch(batch_items);
+      } else {
+        (void)store.AddDocument("a primary key beyond the small-string buffer", filters, normalized, original);
+      }
+    } catch (const std::bad_alloc&) {
+      // Raised outside the insertion itself; the store must still be in step.
+    }
+  };
+
+  const auto seed = [](DocumentStore& store) {
+    const FilterMap columns{{"c1", FilterValue{int64_t{1}}},
+                            {"c2", FilterValue{int64_t{1}}},
+                            {"c3", FilterValue{int64_t{1}}},
+                            {"c4", FilterValue{int64_t{1}}}};
+    for (int doc = 1; doc <= 4; ++doc) {
+      ASSERT_TRUE(store.AddDocument("seed-" + std::to_string(doc), columns, "seed", "Seed"));
+    }
+  };
+
+  constexpr int64_t kUnlimited = int64_t{1} << 40U;
+  for (const bool batch : {false, true}) {
+    int64_t needed = 0;
+    {
+      DocumentStore store;
+      seed(store);
+      g_cpp_allowance = kUnlimited;
+      add(store, batch);
+      needed = kUnlimited - g_cpp_allowance;
+      g_cpp_allowance = -1;
+    }
+    ASSERT_GT(needed, 0);
+
+    int rolled_back = 0;
+    for (int64_t allowance = 0; allowance < needed; ++allowance) {
+      SCOPED_TRACE(::testing::Message() << "batch " << batch << " allowance " << allowance);
+      DocumentStore store;
+      seed(store);
+      g_cpp_allowance = allowance;
+      add(store, batch);
+      g_cpp_allowance = -1;
+
+      const auto counts = store.GetFilterIndex()->GetColumnValueCounts("fresh");
+      const auto stored = store.GetDocId("a primary key beyond the small-string buffer");
+      if (stored.has_value()) {
+        EXPECT_EQ(counts.size(), 1U);
+        EXPECT_EQ(store.GetAllDocIds(), (std::vector<DocId>{1, 2, 3, 4, *stored}));
+        EXPECT_EQ(store.GetNormalizedText(*stored), std::optional<std::string>(normalized));
+        EXPECT_EQ(store.GetOriginalText(*stored), std::optional<std::string>(original));
+        const auto document = store.GetDocument(*stored);
+        ASSERT_TRUE(document.has_value());
+        EXPECT_EQ(document->filters, filters);
+        continue;
+      }
+      ++rolled_back;
+      EXPECT_TRUE(counts.empty()) << "a document that is not stored is still counted by facets";
+      EXPECT_EQ(store.Size(), 4U);
+      EXPECT_EQ(store.GetAllDocIds(), (std::vector<DocId>{1, 2, 3, 4}));
+
+      add(store, batch);
+      const auto retried = store.GetDocId("a primary key beyond the small-string buffer");
+      ASSERT_TRUE(retried.has_value());
+      EXPECT_EQ(store.GetNormalizedText(*retried), std::optional<std::string>(normalized));
+      EXPECT_EQ(store.GetFilterIndex()->GetColumnValueCounts("fresh").size(), 1U);
+    }
+    EXPECT_GT(rolled_back, 0);
+  }
+}
+
 }  // namespace
 }  // namespace mygramdb::storage
