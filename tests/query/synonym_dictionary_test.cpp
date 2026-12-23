@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "index/index.h"
+#include "support/log_capture.h"
 
 using mygramdb::query::SynonymDictionary;
 
@@ -435,4 +436,31 @@ TEST_F(RealNormalizerSynonymDictionaryTest, FirstEntryWinsWhenTermConflictsAcros
   EXPECT_TRUE(std::find(hira.begin(), hira.end(), kHiraganaApple) != hira.end());
   EXPECT_TRUE(std::find(hira.begin(), hira.end(), kKatakanaApple) != hira.end());
   EXPECT_TRUE(std::find(hira.begin(), hira.end(), kKanjiApple) == hira.end());
+}
+
+TEST_F(SynonymDictionaryTest, TermsBeyondTheGroupLimitAreReported) {
+  std::string line;
+  for (int i = 0; i < 22; ++i) {
+    line += (i == 0 ? "" : "\t") + std::string("term") + static_cast<char>('a' + i);
+  }
+  const auto path = CreateTempTSV(line + "\n");
+  SynonymDictionary dict;
+  const mygramdb::testing::LogCapture capture;
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer).has_value());
+  EXPECT_EQ(dict.TermCount(), 20U);
+  const std::string log = capture.Text();
+  EXPECT_NE(log.find("synonym_group_truncated"), std::string::npos) << log;
+  EXPECT_NE(log.find("termu | termv"), std::string::npos) << log;
+}
+
+TEST_F(SynonymDictionaryTest, TermsTakenByAnEarlierGroupAreReportedWhenTheRestStillFormAGroup) {
+  const auto path = CreateTempTSV("car\tauto\nauto\tvehicle\ttruck\n");
+  SynonymDictionary dict;
+  const mygramdb::testing::LogCapture capture;
+  ASSERT_TRUE(dict.LoadFromFile(path, IdentityNormalizer).has_value());
+  EXPECT_EQ(dict.GroupCount(), 2U);
+  EXPECT_EQ(dict.Expand("truck").size(), 2U);
+  const std::string log = capture.Text();
+  EXPECT_NE(log.find("synonym_group_term_conflict"), std::string::npos) << log;
+  EXPECT_NE(log.find("auto"), std::string::npos) << log;
 }

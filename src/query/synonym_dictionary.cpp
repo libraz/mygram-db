@@ -12,6 +12,27 @@
 
 namespace mygramdb::query {
 
+namespace {
+
+constexpr size_t kMaxPreviewBytes = 180;
+
+/// @brief Terms joined for a log field, cut once the text passes kMaxPreviewBytes
+std::string PreviewTerms(const std::vector<std::string>& terms) {
+  std::string preview;
+  for (const auto& term : terms) {
+    if (!preview.empty()) {
+      preview += " | ";
+    }
+    preview += term;
+    if (preview.size() > kMaxPreviewBytes) {
+      return preview + "...";
+    }
+  }
+  return preview;
+}
+
+}  // namespace
+
 SynonymDictionary::SynonymDictionary(SynonymDictionary&& other) noexcept {
   std::unique_lock lock(other.mutex_);
   groups_ = std::move(other.groups_);
@@ -99,28 +120,27 @@ mygram::utils::Expected<void, mygram::utils::Error> SynonymDictionary::LoadFromF
     terms.erase(std::unique(terms.begin(), terms.end()), terms.end());
 
     if (terms.size() > kMaxGroupSize) {
+      const std::vector<std::string> dropped_terms(terms.begin() + static_cast<std::ptrdiff_t>(kMaxGroupSize),
+                                                   terms.end());
+      mygram::utils::StructuredLog()
+          .Event("synonym_group_truncated")
+          .Field("line_num", static_cast<uint64_t>(line_num))
+          .Field("reason", "group_exceeds_maximum_size")
+          .Field("max_terms", static_cast<uint64_t>(kMaxGroupSize))
+          .Field("dropped_terms", PreviewTerms(dropped_terms))
+          .Field("dropped_terms_count", static_cast<uint64_t>(dropped_terms.size()))
+          .Warn();
       terms.resize(kMaxGroupSize);
     }
 
     if (terms.size() < 2) {
       // All raw tokens normalized to the same value -- the group is effectively
       // a single term, so it's dropped. Warn so operators notice.
-      std::string raw_preview;
-      for (size_t i = 0; i < raw_tokens.size(); ++i) {
-        if (i > 0) {
-          raw_preview += " | ";
-        }
-        raw_preview += raw_tokens[i];
-        if (raw_preview.size() > 180) {
-          raw_preview += "...";
-          break;
-        }
-      }
       mygram::utils::StructuredLog()
           .Event("synonym_group_collapsed")
           .Field("line_num", static_cast<uint64_t>(line_num))
           .Field("reason", "terms_collapsed_to_single_value_after_normalization")
-          .Field("raw_terms", raw_preview)
+          .Field("raw_terms", PreviewTerms(raw_tokens))
           .Warn();
       continue;
     }
@@ -137,26 +157,16 @@ mygram::utils::Expected<void, mygram::utils::Error> SynonymDictionary::LoadFromF
       }
     }
 
-    if (new_terms.size() < 2) {
-      // Not enough non-conflicting terms to form a usable group.
-      std::string conflict_preview;
-      for (size_t i = 0; i < conflicting_terms.size(); ++i) {
-        if (i > 0) {
-          conflict_preview += " | ";
-        }
-        conflict_preview += conflicting_terms[i];
-        if (conflict_preview.size() > 180) {
-          conflict_preview += "...";
-          break;
-        }
-      }
+    if (!conflicting_terms.empty()) {
       mygram::utils::StructuredLog()
           .Event("synonym_group_term_conflict")
           .Field("line_num", static_cast<uint64_t>(line_num))
           .Field("reason", "terms_already_belong_to_earlier_group")
-          .Field("conflicting_terms", conflict_preview)
+          .Field("conflicting_terms", PreviewTerms(conflicting_terms))
           .Field("usable_terms_count", static_cast<uint64_t>(new_terms.size()))
           .Warn();
+    }
+    if (new_terms.size() < 2) {
       continue;
     }
 
