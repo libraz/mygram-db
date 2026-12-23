@@ -13,11 +13,13 @@
 #include <string_view>
 #include <vector>
 
+#include "fake_mysql_server.h"
 #include "mybinlog/disposition.h"
 #include "mybinlog/event_types.h"
 #include "mysql/connection.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/sql_utils.h"
 
 // The purge-boundary decision is private; reach it the way the binlog reader
 // tests reach reader internals (tests/mysql/binlog_test_fixtures.h).
@@ -71,53 +73,6 @@ TEST(ConnectionValidatorUnitTest, ValidationResultBoolConversion) {
   } else {
     FAIL() << "Bool conversion failed for failure";
   }
-}
-
-TEST(ConnectionValidatorUnitTest, ValidationResultWithError) {
-  ValidationResult result;
-  result.valid = false;
-  result.error_message = "GTID mode is not enabled";
-  EXPECT_FALSE(result.valid);
-  EXPECT_EQ(result.error_message, "GTID mode is not enabled");
-  EXPECT_FALSE(static_cast<bool>(result));
-}
-
-TEST(ConnectionValidatorUnitTest, ValidationResultPreservesFailureCode) {
-  ValidationResult result;
-  result.error_code = mygramdb::utils::ErrorCode::kMySQLTimeout;
-  ASSERT_TRUE(result.error_code.has_value());
-  EXPECT_EQ(*result.error_code, mygramdb::utils::ErrorCode::kMySQLTimeout);
-}
-
-TEST(ConnectionValidatorUnitTest, ValidationResultWithWarnings) {
-  ValidationResult result;
-  result.valid = true;
-  result.warnings.push_back("Server UUID changed (failover detected)");
-  result.warnings.push_back("GTID consistency check warning");
-  EXPECT_TRUE(result.valid);
-  EXPECT_TRUE(result.error_message.empty());
-  EXPECT_EQ(result.warnings.size(), 2);
-  EXPECT_TRUE(static_cast<bool>(result));
-}
-
-TEST(ConnectionValidatorUnitTest, ValidationResultWithServerUUID) {
-  ValidationResult result;
-  result.valid = true;
-  result.server_uuid = "a1b2c3d4-e5f6-1234-5678-90abcdef1234";
-  EXPECT_TRUE(result.valid);
-  EXPECT_TRUE(result.server_uuid.has_value());
-  EXPECT_EQ(*result.server_uuid, "a1b2c3d4-e5f6-1234-5678-90abcdef1234");
-}
-
-TEST(ConnectionValidatorUnitTest, ValidationResultFailoverDetectedDefault) {
-  ValidationResult result;
-  EXPECT_FALSE(result.failover_detected);
-}
-
-TEST(ConnectionValidatorUnitTest, ValidationResultFailoverDetectedSet) {
-  ValidationResult result;
-  result.failover_detected = true;
-  EXPECT_TRUE(result.failover_detected);
 }
 
 TEST(ConnectionValidatorUnitTest, ValidTableNamePatterns) {
@@ -315,6 +270,65 @@ TEST(ConnectionValidatorErrorTest, ValidateServerAcceptsDatabaseQualifiedRequire
 
   EXPECT_FALSE(result.valid);
   EXPECT_THAT(result.error_message, ::testing::HasSubstr("Connection is not active"));
+}
+
+/**
+ * @brief What ValidateServer reports for a source it accepts, one with a refused setting and one that is another server
+ */
+TEST(ConnectionValidatorServerTest, ReportsTheOutcomeAndTheServerIdentity) {
+  using mygram::utils::ErrorCode;
+  using Row = std::vector<std::optional<std::string>>;
+  constexpr const char* kUuid = "a1b2c3d4-e5f6-1234-5678-90abcdef1234";
+  const struct {
+    const char* description;
+    const char* binlog_format;
+    std::optional<std::string> expected_uuid;
+    std::optional<ErrorCode> error_code;
+    const char* message;
+    bool identified;
+  } cases[] = {{"accepted", "ROW", kUuid, std::nullopt, "", true},
+               {"refused setting", "STATEMENT", kUuid, ErrorCode::kMySQLBinlogError, "binlog_format=STATEMENT", true},
+               {"another server", "ROW", "another-uuid", ErrorCode::kMySQLReplicationError,
+                "MySQL server UUID changed from another-uuid", false}};
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.description);
+    testing::FakeMysqlServer::Session session;
+    session.answers = {{"@@GLOBAL.server_uuid", {Row{kUuid}}},
+                       {"@@GLOBAL.gtid_executed", {Row{std::string(kUuid) + ":1-5"}}},
+                       {"INFORMATION_SCHEMA.TABLES", {Row{"1"}}},
+                       {"SHOW REPLICA STATUS", {Row{"a replica"}}}};
+    const std::vector<std::pair<std::string, std::string>> variables = {{"log_bin", "ON"},
+                                                                        {"gtid_mode", "ON"},
+                                                                        {"binlog_transaction_compression", "OFF"},
+                                                                        {"binlog_row_image", "FULL"},
+                                                                        {"binlog_format", test_case.binlog_format},
+                                                                        {"binlog_checksum", "CRC32"},
+                                                                        {"binlog_row_value_options", ""},
+                                                                        {"binlog_row_metadata", "FULL"},
+                                                                        {"log_replica_updates", "ON"}};
+    for (const auto& [name, value] : variables) {
+      session.answers.push_back({mygramdb::utils::EncodeMySQLStringLiteral(name), {Row{name, value}}});
+    }
+    testing::FakeMysqlServer server({session});
+    Connection::Config config;
+    config.host = "127.0.0.1";
+    config.port = server.port();
+    config.user = "test";
+    config.database = "app";
+    config.connect_timeout = 5;
+    config.read_timeout = 5;
+    config.write_timeout = 5;
+    Connection connection(config);
+    ASSERT_TRUE(connection.Connect());
+
+    const std::vector<std::string> tables = {"articles"};
+    const auto result = ConnectionValidator::ValidateServer(connection, tables, test_case.expected_uuid);
+    EXPECT_EQ(result.valid, !test_case.error_code.has_value()) << result.error_message;
+    EXPECT_EQ(result.error_code, test_case.error_code);
+    EXPECT_THAT(result.error_message, ::testing::HasSubstr(test_case.message));
+    EXPECT_EQ(result.error_message.empty(), result.valid);
+    EXPECT_EQ(result.server_uuid, test_case.identified ? std::optional<std::string>(kUuid) : std::nullopt);
+  }
 }
 
 /**
