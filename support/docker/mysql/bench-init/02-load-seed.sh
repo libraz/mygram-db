@@ -5,7 +5,7 @@
 # This script runs inside the MySQL container as a docker-entrypoint-initdb.d
 # init script. It expects the database to already exist (created by Docker MySQL env).
 
-set -e
+set -eo pipefail
 
 SEED_URL="https://dl.libraz.net/mygram-bench-seed.sql.zst"
 # MYSQL_PWD passes the password through the environment. A -p argument would
@@ -32,7 +32,7 @@ echo ""
 echo "[1/2] Downloading seed data..."
 echo "      ${SEED_URL}"
 
-REMOTE_SIZE=$(curl -sfLI "${SEED_URL}" | grep -i content-length | tail -1 | tr -d '\r' | awk '{printf "%.0f", $2/1024/1024}')
+REMOTE_SIZE=$(curl -sfLI "${SEED_URL}" | grep -i content-length | tail -1 | tr -d '\r' | awk '{printf "%.0f", $2/1024/1024}' || true)
 if [ -n "${REMOTE_SIZE}" ] && [ "${REMOTE_SIZE}" -gt 0 ] 2>/dev/null; then
     echo "      Size: ${REMOTE_SIZE} MB (compressed)"
 fi
