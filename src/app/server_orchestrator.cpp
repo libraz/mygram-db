@@ -653,7 +653,7 @@ Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
 Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
     std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables,
-    const std::function<void()>& before_replace) {
+    const std::function<void()>& before_replace, const std::function<bool()>& cancelled) {
   auto filepath = server::ResolveDumpFilepath(config.dump.default_filename, dump_dir);
   if (!filepath) {
     return mygram::utils::MakeUnexpected(filepath.error());
@@ -697,7 +697,7 @@ Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
       storage::dump_v2::RestoreLimits{
           static_cast<uint64_t>(config.dump.restore_memory_budget_mb) * mygram::constants::kBytesPerMegabyte,
           static_cast<uint64_t>(config.dump.restore_max_section_mb) * mygram::constants::kBytesPerMegabyte},
-      &loaded_source_identity);
+      &loaded_source_identity, cancelled);
   if (!restored) {
     return mygram::utils::MakeUnexpected(restored.error());
   }
@@ -713,8 +713,8 @@ bool ServerOrchestrator::RestoreStartupDump(const std::function<bool()>& cancell
 
   bool restored = false;
   StartupRestoreSteps steps;
-  steps.read_dump = [this, &restored]() {
-    auto dump = InstallStartupDump();
+  steps.read_dump = [this, &restored, &stopping]() {
+    auto dump = InstallStartupDump(stopping);
     restored = dump.has_value();
     return dump;
   };
@@ -741,12 +741,13 @@ bool ServerOrchestrator::RestoreStartupDump(const std::function<bool()>& cancell
   return RunStartupRestore(steps);
 }
 
-Expected<std::string, mygram::utils::Error> ServerOrchestrator::InstallStartupDump() {
+Expected<std::string, mygram::utils::Error> ServerOrchestrator::InstallStartupDump(
+    const std::function<bool()>& cancelled) {
   const std::string configured_path =
       (std::filesystem::path(deps_.dump_dir) / deps_.config.dump.default_filename).string();
   mygram::utils::StructuredLog().Event("startup_dump_load_starting").Field("filepath", configured_path).Info();
 
-  const auto install = [this]() -> Expected<StartupDump, Error> {
+  const auto install = [this, &cancelled]() -> Expected<StartupDump, Error> {
     auto source_uuid = mysql_connection_->GetServerUUID();
     if (!source_uuid) {
       return mygram::utils::MakeUnexpected(source_uuid.error());
@@ -759,12 +760,15 @@ Expected<std::string, mygram::utils::Error> ServerOrchestrator::InstallStartupDu
     // Held only while the tables are replaced: INFO and /metrics wait on these locks.
     std::vector<std::unique_lock<std::shared_mutex>> generation_locks;
     generation_locks.reserve(table_contexts_.size());
-    auto dump = ReadStartupDump(deps_.config, deps_.dump_dir, *source_uuid, dump_contexts, [&]() {
-      for (const auto& [table_name, table_ctx] : table_contexts_) {
-        (void)table_name;
-        generation_locks.emplace_back(*table_ctx->generation_mutex);
-      }
-    });
+    auto dump = ReadStartupDump(
+        deps_.config, deps_.dump_dir, *source_uuid, dump_contexts,
+        [&]() {
+          for (const auto& [table_name, table_ctx] : table_contexts_) {
+            (void)table_name;
+            generation_locks.emplace_back(*table_ctx->generation_mutex);
+          }
+        },
+        cancelled);
     generation_locks.clear();
     if (!dump) {
       return dump;

@@ -137,5 +137,20 @@ TEST_F(StartupDumpTest, RefusedDumpAnnouncesNoReplacement) {
   EXPECT_FALSE(announced);
 }
 
+TEST_F(StartupDumpTest, CancelledRestoreLeavesTheTablesUnchangedAndIsNotAReadFailure) {
+  WriteDumpTo(root_ / "dumps" / "default.dmp");
+  Tables live;
+  bool announced = false;
+
+  auto restored = ReadStartupDump(
+      config_, (root_ / "dumps").string(), kSourceUuid, live.contexts, [&]() { announced = true; },
+      []() { return true; });
+
+  ASSERT_FALSE(restored);
+  EXPECT_EQ(restored.error().code(), mygram::utils::ErrorCode::kCancelled) << restored.error().to_string();
+  EXPECT_FALSE(announced);
+  EXPECT_EQ(live.documents.Size(), 0U);
+}
+
 }  // namespace
 }  // namespace mygramdb::app
