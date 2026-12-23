@@ -317,7 +317,7 @@ ValidationResult ConnectionValidator::ValidateServer(Connection& conn,
   }
 
   // 4. Check GTID consistency (if we have an expected state)
-  auto gtid_consistency_check = CheckGTIDConsistency(conn, last_gtid);
+  auto gtid_consistency_check = CheckGTIDConsistency(conn, last_gtid, result.position_state);
   if (!gtid_consistency_check) {
     result.error_message = "GTID consistency check failed: " + gtid_consistency_check.error().message();
     result.error_code = gtid_consistency_check.error().code();
@@ -532,8 +532,24 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ConnectionValidator::
   return actual_uuid;
 }
 
+std::optional<ReplayObstacle> ConnectionValidator::ClassifyPosition(PositionState state, ServerFlavor flavor,
+                                                                    bool same_server) {
+  switch (state) {
+    case PositionState::kPurged:
+      return ReplayObstacle::kPurged;
+    case PositionState::kNotCovered:
+      if (same_server && flavor == ServerFlavor::kMySQL) {
+        return ReplayObstacle::kSourceReset;
+      }
+      return std::nullopt;
+    case PositionState::kOk:
+      return std::nullopt;
+  }
+  return std::nullopt;
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> ConnectionValidator::CheckGTIDConsistency(
-    Connection& conn, const std::optional<std::string>& last_gtid) {
+    Connection& conn, const std::optional<std::string>& last_gtid, PositionState& position_state) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -556,6 +572,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectionValidator::CheckGT
       return MakeUnexpected(covered.error());
     }
     if (!*covered) {
+      position_state = PositionState::kNotCovered;
       return MakeUnexpected(MakeError(ErrorCode::kMySQLReplicationError,
                                       "MariaDB candidate does not cover the processed GTID position. Required: " +
                                           *last_gtid + "; available: " + *executed_gtid,
@@ -589,6 +606,10 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectionValidator::CheckGT
     const std::string purge_boundary(boundary_row[0]);
     auto not_purged = CheckMariaDBPositionNotPurged(*last_gtid, purge_boundary);
     if (!not_purged) {
+      // Any other code means the positions could not be compared.
+      if (not_purged.error().code() == ErrorCode::kMySQLReplicationError) {
+        position_state = PositionState::kPurged;
+      }
       return not_purged;
     }
 
@@ -624,11 +645,13 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectionValidator::CheckGT
     return MakeUnexpected(MakeError(ErrorCode::kMySQLQueryFailed, "GTID consistency query returned no usable row"));
   }
   if (std::string(row[0]) != "1") {
+    position_state = PositionState::kNotCovered;
     return MakeUnexpected(MakeError(ErrorCode::kMySQLReplicationError,
                                     "Candidate does not cover the processed GTID position: " + gtid_str, gtid_str));
   }
   const std::string unavailable(row[1]);
   if (!unavailable.empty()) {
+    position_state = PositionState::kPurged;
     return MakeUnexpected(MakeError(ErrorCode::kMySQLReplicationError,
                                     "Candidate has purged GTIDs absent from the processed position: " + unavailable +
                                         ". Run SYNC to establish a new position.",

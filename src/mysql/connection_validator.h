@@ -7,12 +7,14 @@
 
 #ifdef USE_MYSQL
 
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
 
 #include "mybinlog/server_flavor.h"
+#include "mysql/binlog_replay_obstacles.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -20,6 +22,13 @@ namespace mygramdb::mysql {
 
 // Forward declaration
 class Connection;
+
+/** Whether the source can still send everything after the processed position. */
+enum class PositionState : uint8_t {
+  kOk,          ///< It can, or validation did not get that far
+  kPurged,      ///< It has dropped binlogs the position still needs
+  kNotCovered,  ///< Its executed GTIDs do not include the position
+};
 
 /**
  * @brief Connection validation result
@@ -31,6 +40,7 @@ struct ValidationResult {
   std::optional<mygram::utils::ErrorCode> error_code;
   std::vector<std::string> warnings;
   std::optional<std::string> server_uuid;  ///< Detected server UUID
+  PositionState position_state = PositionState::kOk;
 
   /**
    * @brief Check if validation passed
@@ -58,6 +68,18 @@ class ConnectionValidator {
   static bool IsSupportedBinlogFormatValue(std::string_view value);
   static bool IsSupportedBinlogChecksumValue(std::string_view value);
   static bool IsSupportedBinlogRowMetadataValue(std::string_view value);
+
+  /**
+   * @brief Whether a position the source failed to serve can never be replayed
+   *
+   * A server cannot lag behind GTIDs it sent, so a position missing from the
+   * same MySQL server means its history was reset. MariaDB is identified only by
+   * server_id, which another, lagging server may share.
+   *
+   * @param same_server Whether the server's UUID matched one validated earlier
+   */
+  static std::optional<ReplayObstacle> ClassifyPosition(PositionState state, mybinlog::ServerFlavor flavor,
+                                                        bool same_server);
 
   /// True when a MariaDB gtid_slave_pos value shows replicated transactions were applied.
   static bool HasAppliedReplicatedGtids(std::string_view gtid_slave_pos);
@@ -118,10 +140,11 @@ class ConnectionValidator {
    * Validates that the server's GTID state is consistent with expected state.
    * This helps detect scenarios where a server has diverged or been reset.
    *
+   * @param position_state Set when the error is about the position itself
    * @return Expected<void, Error> - success or error describing inconsistency
    */
   static mygram::utils::Expected<void, mygram::utils::Error> CheckGTIDConsistency(
-      Connection& conn, const std::optional<std::string>& last_gtid);
+      Connection& conn, const std::optional<std::string>& last_gtid, PositionState& position_state);
 
   /**
    * @brief Canonical text of a MySQL GTID position, the only form embedded in SQL

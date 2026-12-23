@@ -39,6 +39,21 @@ TEST(ConnectionValidatorUnitTest, ValidationResultDefaultState) {
   EXPECT_FALSE(result.server_uuid.has_value());
 }
 
+TEST(ConnectionValidatorUnitTest, OnlyTheSameMySqlServerProvesItsHistoryWasReset) {
+  using mybinlog::ServerFlavor;
+  for (const auto flavor : {ServerFlavor::kMySQL, ServerFlavor::kMariaDB}) {
+    for (const bool same_server : {false, true}) {
+      EXPECT_EQ(ConnectionValidator::ClassifyPosition(PositionState::kOk, flavor, same_server), std::nullopt);
+      EXPECT_EQ(ConnectionValidator::ClassifyPosition(PositionState::kPurged, flavor, same_server),
+                ReplayObstacle::kPurged);
+      const auto not_covered = ConnectionValidator::ClassifyPosition(PositionState::kNotCovered, flavor, same_server);
+      EXPECT_EQ(not_covered.has_value(), same_server && flavor == ServerFlavor::kMySQL);
+    }
+  }
+  EXPECT_EQ(ConnectionValidator::ClassifyPosition(PositionState::kNotCovered, ServerFlavor::kMySQL, true),
+            ReplayObstacle::kSourceReset);
+}
+
 TEST(ConnectionValidatorUnitTest, ValidationResultBoolConversion) {
   ValidationResult success;
   success.valid = true;

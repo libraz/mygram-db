@@ -142,6 +142,28 @@ bool BinlogReader::ShouldStopForProcessingFailure(ProcessingFailureKind kind, co
   return ShouldStopForRepeatedProcessingFailure(applied_gtid, last_failure_gtid, consecutive_failures);
 }
 
+void BinlogReader::PublishRepeatLimit(const std::string& applied_gtid, const std::optional<std::string>& worker_table,
+                                      const std::string& reader_table) {
+  using mygram::utils::ErrorCode;
+  using mygram::utils::MakeError;
+  const std::string message = "Repeatedly failed to process the binlog event at applied GTID " + applied_gtid +
+                              "; stopping replication to avoid an infinite replay loop";
+  // The worker's event precedes the reader's, so its failure is the one that held the position.
+  const mygram::utils::Error cause = GetLastErrorObject();
+  if (!worker_table.has_value() && cause.code() == ErrorCode::kMySQLUndecodableBinlogEvent) {
+    SetLastError(MakeError(cause.code(), message + ": " + cause.message()));
+    RecordReplayObstacle(ReplayObstacle::kUndecodableEvent);
+    return;
+  }
+  SetLastError(MakeError(ErrorCode::kMySQLBinlogError, message));
+  const std::string& table = worker_table.has_value() ? *worker_table : reader_table;
+  if (table.empty()) {
+    RecordReplayObstacle(ReplayObstacle::kRepeatLimit, {}, BinlogReplayObstacles::Certainty::kSuspected);
+  } else {
+    RecordReplayObstacle(ReplayObstacle::kRepeatLimit, {table});
+  }
+}
+
 BinlogReader::ProcessingFailureKind BinlogReader::ClassifyProcessingFailure(mygram::utils::ErrorCode code) {
   return IsTransientSourceError(code) ? ProcessingFailureKind::kTransientTransport
                                       : ProcessingFailureKind::kDeterministic;
@@ -172,6 +194,7 @@ void BinlogReader::FailClosedOnUnreplayableEvent(mygram::utils::ErrorCode code, 
     log.Field("event_type", std::string(event_type_name));
   }
   log.Field("gtid", position_state_.received_gtid()).Field("error", message).Error();
+  RecordReplayObstacle(ReplayObstacle::kUndecodableEvent);
   // Fail closed before a following commit event can advance current_gtid_.
   should_stop_.store(true, std::memory_order_release);
 }
@@ -714,7 +737,10 @@ void BinlogReader::ReaderThreadFunc() {
       // Open binlog stream via protocol-specific implementation
       auto open_result = binlog_stream_->Open(*binlog_connection_, current_gtid, config_.server_id);
       if (!open_result) {
-        SetLastError(open_result.error());
+        SetLastError(open_result.error().error);
+        if (open_result.error().position_purged) {
+          RecordReplayObstacle(ReplayObstacle::kPurged);
+        }
 
         if (initial_stream_open_pending) {
           publish_initial_stream_state(StreamStartupState::kFailed);
@@ -723,7 +749,7 @@ void BinlogReader::ReaderThreadFunc() {
         }
 
         // Check if binlog purged (non-recoverable)
-        if (open_result.error().message().find("purged") != std::string::npos) {
+        if (open_result.error().position_purged) {
           mygram::utils::StructuredLog()
               .Event("binlog_error")
               .Field("type", "binlog_purged")
@@ -776,6 +802,7 @@ void BinlogReader::ReaderThreadFunc() {
       bool connection_lost = false;
       bool connection_was_reestablished = false;
       ProcessingFailureKind processing_failure = ProcessingFailureKind::kNone;
+      std::string reader_failure_table;  // Empty when the failed event could not be tied to a table
       auto request_processing_failure_reconnect = [&](ProcessingFailureKind kind) {
         PublishProcessingFailure(kind);
         if (static_cast<uint8_t>(kind) > static_cast<uint8_t>(processing_failure)) {
@@ -891,6 +918,7 @@ void BinlogReader::ReaderThreadFunc() {
                        "Binlog position no longer available on server. "
                        "Manual intervention required: run SYNC command to establish new position.")
                 .Error();
+            RecordReplayObstacle(ReplayObstacle::kPurged);
             should_stop_.store(true, std::memory_order_release);
             break;
           }
@@ -1045,6 +1073,7 @@ void BinlogReader::ReaderThreadFunc() {
                 .Field("type", "malformed_query_event")
                 .Field("gtid", position_state_.received_gtid())
                 .Error();
+            RecordReplayObstacle(ReplayObstacle::kRepeatLimit, {}, BinlogReplayObstacles::Certainty::kSuspected);
             should_stop_.store(true, std::memory_order_release);
             break;
           }
@@ -1088,8 +1117,17 @@ void BinlogReader::ReaderThreadFunc() {
             break;
           }
 
+          std::vector<std::string> statement_tables;
+          for (const auto& event : events) {
+            if (event.type == BinlogEventType::DDL) {
+              statement_tables.push_back(event.table_name);
+            }
+          }
           for (size_t i = 0; i < events.size(); ++i) {
             auto& event = events[i];
+            if (event.type == BinlogEventType::DDL) {
+              event.statement_tables = statement_tables;
+            }
             if (spdlog::should_log(spdlog::level::debug)) {
               if (event.type == BinlogEventType::INSERT || event.type == BinlogEventType::UPDATE ||
                   event.type == BinlogEventType::DELETE) {
@@ -1132,6 +1170,7 @@ void BinlogReader::ReaderThreadFunc() {
               .Field("reader_gtid", position_state_.received_gtid())
               .Field("current_gtid", GetCurrentGTID())
               .Error();
+          reader_failure_table = MonitoredRowsEventTable(event_buffer).value_or("");
           request_processing_failure_reconnect(ProcessingFailureKind::kDeterministic);
           break;
         } else {
@@ -1198,8 +1237,14 @@ void BinlogReader::ReaderThreadFunc() {
         // event) or in the worker. Consume its publication before reopening so
         // this recovery is counted exactly once; a concurrent later failure can
         // publish a new request after this exchange.
-        const auto published =
-            processing_failure_reconnect_requested_.exchange(ProcessingFailureKind::kNone, std::memory_order_acq_rel);
+        auto published = ProcessingFailureKind::kNone;
+        std::optional<std::string> worker_failure_table;
+        {
+          std::scoped_lock lock(queue_mutex_);
+          published =
+              processing_failure_reconnect_requested_.exchange(ProcessingFailureKind::kNone, std::memory_order_acq_rel);
+          worker_failure_table.swap(worker_failure_table_);
+        }
         if (static_cast<uint8_t>(published) > static_cast<uint8_t>(processing_failure)) {
           processing_failure = published;
         }
@@ -1207,10 +1252,7 @@ void BinlogReader::ReaderThreadFunc() {
         ResetProcessingBackoffAfterProgress(applied_gtid, last_processing_recovery_gtid, processing_reconnect_attempt);
         if (ShouldStopForProcessingFailure(processing_failure, applied_gtid, last_processing_failure_gtid,
                                            consecutive_processing_failures)) {
-          SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError,
-                                                "Repeatedly failed to process the binlog event at applied GTID " +
-                                                    applied_gtid +
-                                                    "; stopping replication to avoid an infinite replay loop"));
+          PublishRepeatLimit(applied_gtid, worker_failure_table, reader_failure_table);
           mygram::utils::StructuredLog()
               .Event("binlog_fatal_error")
               .Field("type", "repeated_processing_failure")
@@ -1299,6 +1341,7 @@ void BinlogReader::WorkerThreadFunc() {
             // GTID is not updated on a retryable failure. Publish the reconnect
             // request while holding queue_mutex_ so PushEvent cannot enqueue a
             // later commit between queue draining and failure publication.
+            worker_failure_table_ = event->table_name;
             PublishProcessingFailure(failure_kind);
           }
         }
@@ -1430,10 +1473,13 @@ bool BinlogReader::IsMonitoredRowsEventParseFailure(mybinlog::EventType event_ty
     return true;
   }
 
-  const uint64_t table_id = ExtractRowsEventTableId(buffer);
-  const TableMetadata* metadata = schema_cache_.table_maps().Get(table_id);
+  return MonitoredRowsEventTable(buffer).has_value();
+}
+
+std::optional<std::string> BinlogReader::MonitoredRowsEventTable(const unsigned char* buffer) const {
+  const TableMetadata* metadata = schema_cache_.table_maps().Get(ExtractRowsEventTableId(buffer));
   if (metadata == nullptr) {
-    return false;
+    return std::nullopt;
   }
   // Table contexts are keyed by the database-qualified identity
   // (e.g. "testdb.articles"). Match on the qualified key first and fall back to
@@ -1441,11 +1487,14 @@ bool BinlogReader::IsMonitoredRowsEventParseFailure(mybinlog::EventType event_ty
   const auto table_iter = FindTableContextEntry(table_contexts_, metadata->database_name, metadata->table_name,
                                                 config_.table_names_case_insensitive);
   if (table_iter == table_contexts_.end() || table_iter->second == nullptr) {
-    return false;
+    return std::nullopt;
   }
   const config::TableConfig& table_config = table_iter->second->config;
-  return table_config.database.empty() ||
-         TableNamesEqual(metadata->database_name, table_config.database, config_.table_names_case_insensitive);
+  if (!table_config.database.empty() &&
+      !TableNamesEqual(metadata->database_name, table_config.database, config_.table_names_case_insensitive)) {
+    return std::nullopt;
+  }
+  return table_iter->first;
 }
 
 void BinlogReader::PushEvent(std::unique_ptr<BinlogEvent> event) {

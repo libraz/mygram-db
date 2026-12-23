@@ -109,8 +109,8 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
   return {};
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::Open(Connection& conn, const std::string& gtid,
-                                                                              uint32_t server_id) {
+mygram::utils::Expected<void, StreamOpenError> MariaDBBinlogStream::Open(Connection& conn, const std::string& gtid,
+                                                                         uint32_t server_id) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -118,8 +118,8 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::Open(Co
   // The position is interpolated into a quoted session-variable assignment
   // below, so it is checked before the connection is touched at all.
   if (!IsSafeMariaDBGtidPosition(gtid)) {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kMariaDBProtocolError, "Invalid GTID format: contains unexpected characters", gtid));
+    return MakeUnexpected(StreamOpenError{
+        MakeError(ErrorCode::kMariaDBProtocolError, "Invalid GTID format: contains unexpected characters", gtid)});
   }
 
   // Set MariaDB GTID position via session variable BEFORE COM_BINLOG_DUMP.
@@ -129,8 +129,9 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::Open(Co
   // callers must establish a snapshot position before relying on continuity.
   std::string gtid_query = "SET @slave_connect_state = '" + gtid + "'";
   if (mysql_query(conn.GetHandle(), gtid_query.c_str()) != 0) {
-    return MakeUnexpected(MakeError(ErrorCode::kMariaDBProtocolError,
-                                    std::string("Failed to set slave_connect_state: ") + CurrentConnectionError(conn)));
+    return MakeUnexpected(
+        StreamOpenError{MakeError(ErrorCode::kMariaDBProtocolError,
+                                  std::string("Failed to set slave_connect_state: ") + CurrentConnectionError(conn))});
   }
 
   mygram::utils::StructuredLog()
@@ -160,13 +161,15 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::Open(Co
     std::string error_msg = "Failed to open MariaDB binlog stream: " + std::string(mysql_error(conn.GetHandle()));
 
     if (IsPurgedPositionError(err_no, mysql_error(conn.GetHandle()))) {
-      return MakeUnexpected(MakeError(ErrorCode::kMariaDBProtocolError,
-                                      "Binlog position no longer available on MariaDB server. "
-                                      "GTID position has been purged. "
-                                      "Manual intervention required: run SYNC command to establish new position."));
+      return MakeUnexpected(
+          StreamOpenError{MakeError(ErrorCode::kMariaDBProtocolError,
+                                    "Binlog position no longer available on MariaDB server. "
+                                    "GTID position has been purged. "
+                                    "Manual intervention required: run SYNC command to establish new position."),
+                          true});
     }
 
-    return MakeUnexpected(MakeError(ErrorCode::kMariaDBProtocolError, error_msg));
+    return MakeUnexpected(StreamOpenError{MakeError(ErrorCode::kMariaDBProtocolError, error_msg)});
   }
 
   is_open_ = true;

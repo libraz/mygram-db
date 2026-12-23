@@ -33,8 +33,8 @@ class MySQLBinlogStream final : public IBinlogStream {
   ~MySQLBinlogStream() override = default;
 
   mygram::utils::Expected<void, mygram::utils::Error> SetupSession(Connection& conn) override;
-  mygram::utils::Expected<void, mygram::utils::Error> Open(Connection& conn, const std::string& gtid,
-                                                           uint32_t server_id) override;
+  mygram::utils::Expected<void, StreamOpenError> Open(Connection& conn, const std::string& gtid,
+                                                      uint32_t server_id) override;
   BinlogFetchResult Fetch(Connection& conn) override;
   void Close(Connection& conn) override;
 

@@ -77,6 +77,12 @@ BinlogFetchResult::Status ClassifyFetchError(unsigned int err_no, std::string_vi
 BinlogFetchResult FetchBinlogEvent(Connection& conn, MYSQL_RPL& rpl, std::string_view log_action,
                                    std::string_view error_prefix);
 
+/** Why a binlog stream could not be opened. */
+struct StreamOpenError {
+  mygram::utils::Error error;
+  bool position_purged = false;  ///< The source no longer has the binlogs after the position
+};
+
 /**
  * @brief Abstract interface for binlog streaming protocol
  *
@@ -121,10 +127,10 @@ class IBinlogStream {
    *             position; callers must establish a snapshot watermark before
    *             relying on continuous replication.
    * @param server_id Replica server ID
-   * @return Success or error (includes binlog purged as specific error)
+   * @return Success or error, which says whether the position was purged
    */
-  virtual mygram::utils::Expected<void, mygram::utils::Error> Open(Connection& conn, const std::string& gtid,
-                                                                   uint32_t server_id) = 0;
+  virtual mygram::utils::Expected<void, StreamOpenError> Open(Connection& conn, const std::string& gtid,
+                                                              uint32_t server_id) = 0;
 
   /**
    * @brief Fetch next binlog event

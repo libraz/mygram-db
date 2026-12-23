@@ -114,6 +114,14 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     return MakeUnexpected(GetLastErrorObject());
   }
   starting_.store(true, std::memory_order_release);
+  {
+    std::scoped_lock lock(gtid_mutex_);
+    replay_obstacles_.BeginRun(current_gtid_);
+  }
+  {
+    std::scoped_lock lock(queue_mutex_);
+    worker_failure_table_.reset();
+  }
 
   // RAII guard to manage all resources on failure
   struct StartupGuard {
@@ -467,6 +475,7 @@ std::string BinlogReader::GetCurrentGTID() const {
 void BinlogReader::SetCurrentGTID(const std::string& gtid) {
   {
     std::scoped_lock lock(gtid_mutex_);
+    replay_obstacles_.ResolveBarriers(current_gtid_);
     current_gtid_ = ConvertSingleGtidToRange(gtid);
     position_state_.ResetApplied();
   }
@@ -479,6 +488,23 @@ void BinlogReader::SetCurrentGTID(const std::string& gtid) {
       std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
       std::memory_order_release);
   mygram::utils::StructuredLog().Event("binlog_gtid_set").Field("gtid", gtid).Info();
+}
+
+std::optional<ReplayObstacle> BinlogReader::ReplayObstacleForSync(const std::string& table) const {
+  std::scoped_lock lock(gtid_mutex_);
+  replay_obstacles_.ResolveBarriers(current_gtid_);
+  return replay_obstacles_.Find(table, current_gtid_);
+}
+
+void BinlogReader::ForgetReplayObstacles() {
+  std::scoped_lock lock(gtid_mutex_);
+  replay_obstacles_.ForgetPreviousRuns();
+}
+
+void BinlogReader::RecordReplayObstacle(ReplayObstacle reason, std::set<std::string> tables,
+                                        BinlogReplayObstacles::Certainty certainty) {
+  std::scoped_lock lock(gtid_mutex_);
+  replay_obstacles_.Record(reason, std::move(tables), certainty);
 }
 
 int64_t BinlogReader::GetSecondsSinceLastApplied() const {

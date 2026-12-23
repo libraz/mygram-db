@@ -59,8 +59,8 @@ mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::SetupSess
   return {};
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::Open(Connection& conn, const std::string& gtid,
-                                                                            uint32_t server_id) {
+mygram::utils::Expected<void, StreamOpenError> MySQLBinlogStream::Open(Connection& conn, const std::string& gtid,
+                                                                       uint32_t server_id) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -77,9 +77,9 @@ mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::Open(Conn
   if (!gtid.empty()) {
     mybinlog::GtidSet gtid_set;
     if (const auto status = mybinlog::GtidSet::Parse(gtid, &gtid_set); status != mybinlog::Status::kOk) {
-      return MakeUnexpected(MakeError(
+      return MakeUnexpected(StreamOpenError{MakeError(
           ErrorCode::kMySQLBinlogError,
-          std::string("Failed to encode GTID set: invalid MySQL GTID set (") + mybinlog::StatusName(status) + ")"));
+          std::string("Failed to encode GTID set: invalid MySQL GTID set (") + mybinlog::StatusName(status) + ")")});
     }
     gtid_set.EncodeBinary(&gtid_encoded_data_);
 
@@ -108,13 +108,15 @@ mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::Open(Conn
     std::string error_msg = "Failed to open binlog stream: " + std::string(mysql_error(conn.GetHandle()));
 
     if (IsPurgedPositionError(err_no, mysql_error(conn.GetHandle()))) {
-      return MakeUnexpected(MakeError(ErrorCode::kMySQLBinlogError,
-                                      "Binlog position no longer available on server. "
-                                      "GTID position has been purged. "
-                                      "Manual intervention required: run SYNC command to establish new position."));
+      return MakeUnexpected(
+          StreamOpenError{MakeError(ErrorCode::kMySQLBinlogError,
+                                    "Binlog position no longer available on server. "
+                                    "GTID position has been purged. "
+                                    "Manual intervention required: run SYNC command to establish new position."),
+                          true});
     }
 
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLBinlogError, error_msg));
+    return MakeUnexpected(StreamOpenError{MakeError(ErrorCode::kMySQLBinlogError, error_msg)});
   }
 
   is_open_ = true;

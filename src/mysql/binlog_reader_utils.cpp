@@ -17,6 +17,7 @@
 #include <cstring>
 #include <map>
 #include <optional>
+#include <set>
 #include <shared_mutex>
 #include <sstream>
 #include <utility>
@@ -116,8 +117,8 @@ BinlogReader::DDLSchemaCheck BinlogReader::ValidateSchemaAfterDDL(const BinlogEv
   using mygram::utils::MakeError;
 
   auto incompatible = [&](const std::string& reason) {
-    const std::string message = "SCHEMA_INCOMPATIBLE: " + reason +
-                                ". Replication stopped before advancing GTID; run SYNC after fixing the schema or "
+    const std::string message = "SCHEMA_INCOMPATIBLE: " + reason + " (table " + event.table_name +
+                                "). Replication stopped before advancing GTID; run SYNC after fixing the schema or "
                                 "update the table configuration.";
     schema_incompatible_.store(true, std::memory_order_release);
     SetLastError(MakeError(ErrorCode::kMySQLInvalidSchema, message, event.table_name));
@@ -132,21 +133,29 @@ BinlogReader::DDLSchemaCheck BinlogReader::ValidateSchemaAfterDDL(const BinlogEv
     return DDLSchemaCheck::kIncompatible;
   };
 
+  // The statement stays in the binlog, so replaying it stops on each of its tables in turn.
+  auto blocked_by_statement = [&](const std::string& reason) {
+    std::set<std::string> tables(event.statement_tables.begin(), event.statement_tables.end());
+    tables.insert(event.table_name);
+    RecordReplayObstacle(ReplayObstacle::kDdl, std::move(tables));
+    return incompatible(reason);
+  };
+
   switch (event.ddl_type) {
     case DDLType::kTruncate:
       return DDLSchemaCheck::kCompatible;
     case DDLType::kDrop:
-      return incompatible("configured table was dropped");
+      return blocked_by_statement("configured table was dropped");
     case DDLType::kDropDatabase:
-      return incompatible("configured table's database was dropped");
+      return blocked_by_statement("configured table's database was dropped");
     case DDLType::kRename:
-      return incompatible("configured table was renamed; aliases are not followed automatically");
+      return blocked_by_statement("configured table was renamed; aliases are not followed automatically");
     case DDLType::kRowsReplaced:
       // The reader stops on these before queueing them unless a SYNC snapshot
       // covers them, and covered events are suppressed before validation.
       return incompatible("configured table's rows were replaced without row events");
     case DDLType::kUnknown:
-      return incompatible("unclassified DDL affected a configured table");
+      return blocked_by_statement("unclassified DDL affected a configured table");
     case DDLType::kAlter:
     case DDLType::kCreate:
       break;
@@ -312,6 +321,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> BinlogReader::UpdateC
     applied_gtid = *merged;
   }
   current_gtid_ = applied_gtid;
+  replay_obstacles_.ObserveApplied(applied_gtid);
   // Stamped here rather than in the callers so no path can advance the applied
   // position without also advancing the timestamp the lag gauge is derived
   // from. The commit path updates the position under an already-held lock, and
@@ -400,6 +410,11 @@ bool BinlogReader::ValidateConnection() {
 
   if (!result.valid) {
     // Validation failed - server is invalid
+    const bool same_server = expected_uuid.has_value() && result.server_uuid == expected_uuid;
+    if (auto obstacle = ConnectionValidator::ClassifyPosition(result.position_state, binlog_connection_->GetFlavor(),
+                                                              same_server)) {
+      RecordReplayObstacle(*obstacle);
+    }
     if (result.error_code.has_value()) {
       SetLastError(mygram::utils::Error(*result.error_code, "Connection validation failed: " + result.error_message));
     } else {

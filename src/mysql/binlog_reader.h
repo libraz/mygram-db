@@ -15,6 +15,7 @@
 #include <mutex>
 #include <optional>
 #include <queue>
+#include <set>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -26,6 +27,7 @@
 #include "mybinlog/checksum.h"
 #include "mybinlog/event_types.h"
 #include "mysql/binlog_reader_interface.h"
+#include "mysql/binlog_replay_obstacles.h"
 #include "mysql/binlog_stream.h"
 #include "mysql/connection.h"
 #include "mysql/connection_validator.h"
@@ -90,8 +92,9 @@ struct BinlogEvent {
   // Raw text of the filter columns (after image for UPDATE) whose conversion
   // failed, so required_filters can judge them as the initial-load SQL does.
   UnconvertedFilterText unconverted;
-  std::string gtid;             // GTID for this event
-  bool gtid_continues = false;  // DDL followed by more events, or a COMMIT/XID, of the same GTID
+  std::string gtid;                           // GTID for this event
+  bool gtid_continues = false;                // DDL followed by more events, or a COMMIT/XID, of the same GTID
+  std::vector<std::string> statement_tables;  // DDL: every configured table its statement affects
 
   /**
    * @brief Check if this event satisfies its invariants
@@ -371,6 +374,9 @@ class BinlogReader final : public IBinlogReader {
 
   int64_t GetSecondsSinceLastApplied() const override;
 
+  std::optional<ReplayObstacle> ReplayObstacleForSync(const std::string& table) const override;
+  void ForgetReplayObstacles() override;
+
   /**
    * @brief Get last error message (IBinlogReader interface)
    */
@@ -453,6 +459,8 @@ class BinlogReader final : public IBinlogReader {
   // Event queue (using unique_ptr to avoid copying large BinlogEvent objects)
   std::queue<std::unique_ptr<BinlogEvent>> event_queue_;
   mutable std::mutex queue_mutex_;
+  /// Table of the event the worker failed on, empty when it has none; guarded by queue_mutex_.
+  std::optional<std::string> worker_failure_table_;
   std::condition_variable queue_cv_;
   std::condition_variable queue_full_cv_;
   std::mutex processing_failure_hook_mutex_;
@@ -473,6 +481,8 @@ class BinlogReader final : public IBinlogReader {
   std::string current_gtid_;
   ReplicationPositionState position_state_;
   mutable std::mutex gtid_mutex_;
+  /// Guarded by gtid_mutex_; a query first gives new records the position the stopped run reached.
+  mutable BinlogReplayObstacles replay_obstacles_;
   std::atomic<int64_t> last_applied_unix_time_{0};
   std::atomic<server::ServerStats*> server_stats_{nullptr};   // Optional server statistics tracker
   std::atomic<cache::CacheManager*> cache_manager_{nullptr};  // Optional cache manager for invalidation
@@ -513,6 +523,10 @@ class BinlogReader final : public IBinlogReader {
     std::lock_guard<std::mutex> lock(last_error_mutex_);
     last_error_ = error;
   }
+
+  /** Record why the current run stops. Call before should_stop_ is set. */
+  void RecordReplayObstacle(ReplayObstacle reason, std::set<std::string> tables = {},
+                            BinlogReplayObstacles::Certainty certainty = BinlogReplayObstacles::Certainty::kConfirmed);
 
   /** Clear @p overcome unless a newer error has replaced it. */
   void ClearLastErrorIfUnchanged(const mygram::utils::Error& overcome) {
@@ -697,6 +711,9 @@ class BinlogReader final : public IBinlogReader {
   /**
    * @brief Return true when an empty parse result means a monitored row event failed to decode.
    */
+  /** Configured table a rows event belongs to, or nullopt when it is not monitored. */
+  [[nodiscard]] std::optional<std::string> MonitoredRowsEventTable(const unsigned char* buffer) const;
+
   [[nodiscard]] bool IsMonitoredRowsEventParseFailure(mybinlog::EventType event_type, const unsigned char* buffer,
                                                       unsigned long length) const;
 
@@ -724,6 +741,15 @@ class BinlogReader final : public IBinlogReader {
 
   /** Publish a request without allowing transient failure to replace deterministic failure. */
   void PublishProcessingFailure(ProcessingFailureKind kind);
+
+  /**
+   * @brief Publish the error and the replay obstacle of an event that failed on every retry.
+   *
+   * @param worker_table Table of the worker's failed event ("" for none), or nullopt when the reader failed
+   * @param reader_table Table of the reader's failed event, or "" when unknown
+   */
+  void PublishRepeatLimit(const std::string& applied_gtid, const std::optional<std::string>& worker_table,
+                          const std::string& reader_table);
 
   /** Reset processing backoff only when the worker-owned applied position advances. */
   static void ResetProcessingBackoffAfterProgress(const std::string& applied_gtid, std::string& last_recovery_gtid,

@@ -8,9 +8,11 @@
 #include <chrono>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "binlog_event_builder.h"
@@ -49,9 +51,12 @@ class ScriptedStream final : public IBinlogStream {
 
   mygram::utils::Expected<void, mygram::utils::Error> SetupSession(Connection& /*conn*/) override { return {}; }
 
-  mygram::utils::Expected<void, mygram::utils::Error> Open(Connection& /*conn*/, const std::string& /*gtid*/,
-                                                           uint32_t /*server_id*/) override {
+  mygram::utils::Expected<void, StreamOpenError> Open(Connection& /*conn*/, const std::string& /*gtid*/,
+                                                      uint32_t /*server_id*/) override {
     opens_.fetch_add(1);
+    if (open_error_.has_value()) {
+      return mygram::utils::MakeUnexpected(*open_error_);
+    }
     return {};
   }
 
@@ -72,12 +77,15 @@ class ScriptedStream final : public IBinlogStream {
 
   void Close(Connection& /*conn*/) override {}
 
+  void FailToOpen(StreamOpenError error) { open_error_ = std::move(error); }
+
   int opens() const { return opens_.load(); }
   bool drained() const { return drained_.load(); }
 
  private:
   const BinlogFetchResult::Status exhausted_;
   const std::vector<Frame> frames_;
+  std::optional<StreamOpenError> open_error_;
   size_t next_ = 0;
   std::atomic<int> opens_{0};
   std::atomic<bool> drained_{false};
@@ -288,6 +296,199 @@ TEST_F(BinlogReaderMultiTableDdlTest, PositionAdvancesAfterTheLastTableOfAStatem
   ASSERT_TRUE(reader_->ProcessQueuedEvent(*first_)) << reader_->GetLastError();
   ASSERT_TRUE(reader_->ProcessQueuedEvent(*second_)) << reader_->GetLastError();
   EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-51"));
+}
+
+TEST_F(BinlogReaderMultiTableDdlTest, ADroppedOrRenamedTableBlocksEveryTableOfItsStatement) {
+  EXPECT_FALSE(reader_->ProcessQueuedEvent(*first_));
+
+  EXPECT_NE(reader_->GetLastError().find("(table " + first_->table_name + ")"), std::string::npos)
+      << reader_->GetLastError();
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kDdl);
+  EXPECT_EQ(reader_->ReplayObstacleForSync("comments"), ReplayObstacle::kDdl);
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("unrelated").has_value());
+}
+
+TEST_F(BinlogReaderMultiTableDdlTest, ATableCoveredByItsSyncStillCountsAsPartOfTheStatement) {
+  contexts_.at(first_->table_name)->replay_watermark->snapshot_gtid = Gtid("1-60");
+  ASSERT_TRUE(reader_->ProcessQueuedEvent(*first_)) << reader_->GetLastError();
+  EXPECT_FALSE(reader_->ProcessQueuedEvent(*second_));
+
+  EXPECT_EQ(reader_->ReplayObstacleForSync(first_->table_name), ReplayObstacle::kDdl);
+  EXPECT_EQ(reader_->ReplayObstacleForSync(second_->table_name), ReplayObstacle::kDdl);
+}
+
+namespace {
+
+Frame WithChecksum(Frame frame) {
+  BinlogEventBuilder::FixChecksum(frame);
+  return frame;
+}
+
+Frame Query(const std::string& statement) {
+  return WithChecksum(BinlogEventBuilder::BuildQueryEvent("", statement));
+}
+
+Frame GtidFrame(uint64_t gno) {
+  return WithChecksum(BinlogEventBuilder::BuildGtidEvent(kSourceUuidBytes, gno));
+}
+
+/// An event of @p type with no body.
+Frame EmptyEvent(mybinlog::EventType type) {
+  Frame frame = BinlogEventBuilder::BuildHeader(type);
+  BinlogEventBuilder::AppendLittleEndian32(frame, 0);
+  BinlogEventBuilder::FixEventSizeWithChecksum(frame);
+  return WithChecksum(std::move(frame));
+}
+
+}  // namespace
+
+/// Stops the reader thread on scripted input; the position before the script is 1-50.
+class BinlogReaderObstacleTest : public BinlogReaderRecoveryTest {
+ protected:
+  void SetUp() override {
+    BinlogReaderRecoveryTest::SetUp();
+    reader_config_.queue_size = 16;
+    ResetAtStart();
+  }
+
+  void ResetAtStart() {
+    ResetReader();
+    reader_->SetCurrentGTID(Gtid("1-50"));
+  }
+
+  void RunUntilStopped(std::vector<Frame> frames,
+                       BinlogFetchResult::Status exhausted = BinlogFetchResult::Status::kNoData) {
+    RunUntilStopped(std::make_unique<ScriptedStream>(exhausted, std::move(frames)));
+  }
+
+  void RunUntilStopped(std::unique_ptr<ScriptedStream> stream) {
+    reader_->replay_obstacles_.BeginRun(reader_->GetCurrentGTID());
+    StartReaderThread(std::move(stream), 1, 1);
+    EXPECT_TRUE(WaitUntil([this]() { return reader_->should_stop_.load(); })) << "the reader did not stop by itself";
+    StopReaderThread();
+  }
+
+  /// Applies what the reader queued, as the worker does before it exits.
+  void DrainQueue() {
+    while (!reader_->event_queue_.empty()) {
+      const auto event = std::move(reader_->event_queue_.front());
+      reader_->event_queue_.pop();
+      reader_->ProcessQueuedEvent(*event);
+    }
+  }
+};
+
+TEST_F(BinlogReaderObstacleTest, UndecodableEventsBlockEveryTable) {
+  const std::vector<std::pair<const char*, Frame>> stops = {
+      {"XA", Query("XA START 'x'")},
+      {"statement-based DML", Query("UPDATE articles SET content = 'x'")},
+      {"rows replaced by DDL", Query("CREATE OR REPLACE TABLE articles (id INT PRIMARY KEY)")},
+      {"unsupported event type", EmptyEvent(mybinlog::EventType::kIncidentEvent)},
+  };
+  for (const auto& [name, frame] : stops) {
+    SCOPED_TRACE(name);
+    ResetAtStart();
+    RunUntilStopped({GtidFrame(51), frame});
+
+    EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent) << reader_->GetLastError();
+    EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kUndecodableEvent);
+  }
+}
+
+TEST_F(BinlogReaderObstacleTest, TheObstacleSurvivesARollBackThatClearsTheError) {
+  RunUntilStopped({GtidFrame(51), Query("XA START 'x'")});
+
+  reader_->SetCurrentGTID(Gtid("1-60"));  // A SYNC moved past it ...
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value());
+  reader_->SetCurrentGTID(Gtid("1-50"));  // ... and was rolled back.
+
+  EXPECT_TRUE(reader_->GetLastError().empty());
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kUndecodableEvent);
+}
+
+TEST_F(BinlogReaderObstacleTest, EventsQueuedBeforeTheStopMoveTheObstacle) {
+  RunUntilStopped({GtidFrame(51), Query("CREATE TABLE unrelated (id INT)"), GtidFrame(52), Query("XA START 'x'")});
+  DrainQueue();
+
+  ASSERT_EQ(reader_->GetCurrentGTID(), Gtid("1-51"));
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kUndecodableEvent);
+}
+
+TEST_F(BinlogReaderObstacleTest, AQueuedDropAndALaterUndecodableEventAreBothRemembered) {
+  RunUntilStopped({GtidFrame(51), Query("DROP TABLE articles"), GtidFrame(52), Query("XA START 'x'")});
+  DrainQueue();
+
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLInvalidSchema);
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kUndecodableEvent);
+}
+
+TEST_F(BinlogReaderObstacleTest, PurgedPositionsAreReportedAtOpenAndAtFetch) {
+  RunUntilStopped({}, BinlogFetchResult::Status::kBinlogPurged);
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kPurged);
+
+  ResetAtStart();
+  auto stream = std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData);
+  stream->FailToOpen({mygram::utils::MakeError(ErrorCode::kMySQLBinlogError, "gone"), true});
+  RunUntilStopped(std::move(stream));
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kPurged);
+}
+
+TEST_F(BinlogReaderObstacleTest, StopsThatTheSourceCanRepairLeaveThePositionReplayable) {
+  RunUntilStopped({}, BinlogFetchResult::Status::kError);
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value());
+
+  ResetAtStart();
+  auto stream = std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData);
+  stream->FailToOpen({mygram::utils::MakeError(ErrorCode::kMySQLBinlogError, "the word purged proves nothing"), false});
+  RunUntilStopped(std::move(stream));
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value());
+}
+
+TEST_F(BinlogReaderObstacleTest, AnUnreadableQueryBlocksOnlyAfterASecondRunStopsOnIt) {
+  const std::vector<Frame> frames = {GtidFrame(51), EmptyEvent(mybinlog::EventType::kQueryEvent)};
+
+  RunUntilStopped(frames);
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError);
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value());
+
+  RunUntilStopped(frames);
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kRepeatLimit);
+}
+
+TEST_F(BinlogReaderObstacleTest, RepeatLimitKeepsAnUndecodableCause) {
+  reader_->SetLastError(mygram::utils::MakeError(ErrorCode::kMySQLUndecodableBinlogEvent, "malformed GTID"));
+  reader_->PublishRepeatLimit(Gtid("1-50"), std::nullopt, "");
+
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent);
+  EXPECT_NE(reader_->GetLastError().find("malformed GTID"), std::string::npos);
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kUndecodableEvent);
+}
+
+TEST_F(BinlogReaderObstacleTest, RepeatLimitBlocksOnlyTheTableItsCauseNames) {
+  reader_->SetLastError(mygram::utils::MakeError(ErrorCode::kMySQLUndecodableBinlogEvent, "a later reader failure"));
+  reader_->PublishRepeatLimit(Gtid("1-50"), "articles", "");
+
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError) << "the worker's earlier event is the cause";
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value()) << "its own events are suppressed after a SYNC";
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("unrelated").has_value());
+
+  reader_->PublishRepeatLimit(Gtid("1-50"), std::nullopt, "comments");
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError);
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kRepeatLimit) << "two tables are affected now";
+}
+
+TEST_F(BinlogReaderObstacleTest, ApplyingPastTheObstacleOrFinishingASyncForgetsIt) {
+  RunUntilStopped({GtidFrame(51), Query("XA START 'x'")});
+  reader_->replay_obstacles_.BeginRun(Gtid("1-50"));
+  ASSERT_TRUE(reader_->UpdateCurrentGTID(Gtid("51")));
+  reader_->SetCurrentGTID(Gtid("1-50"));
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value());
+
+  RunUntilStopped({GtidFrame(51), Query("XA START 'x'")});
+  ASSERT_TRUE(reader_->ReplayObstacleForSync("articles").has_value());
+  reader_->replay_obstacles_.BeginRun(Gtid("1-60"));
+  reader_->ForgetReplayObstacles();
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value());
 }
 
 /// The bindings name every field, so adding one to the struct fails to compile here.
