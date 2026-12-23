@@ -730,6 +730,18 @@ TEST_F(ReactorConnectionNoDispatcherTest, OversizedCompletedFrameIsRejectedBefor
   EXPECT_EQ(conn_->PendingFrameBytesForTest(), 0U);
 }
 
+// recv() may end anywhere, so a frame of exactly the maximum size must be
+// admitted whether or not its delimiter straddles two reads.
+TEST_F(ReactorConnectionNoDispatcherTest, MaximumFrameIsAdmittedWhenDelimiterStraddlesReads) {
+  size_t enqueued = 0;
+  EXPECT_EQ(
+      conn_->AppendReadBytesStatusForTest(std::string(ReactorConnection::kMaxReadBufferBytes, 'x') + "\r", enqueued),
+      ReactorConnection::ReadAppendStatus::kOk);
+  EXPECT_EQ(conn_->AppendReadBytesStatusForTest("\n", enqueued), ReactorConnection::ReadAppendStatus::kOk);
+  EXPECT_EQ(enqueued, 1U);
+  EXPECT_EQ(conn_->PendingFrameBytesForTest(), ReactorConnection::kMaxReadBufferBytes);
+}
+
 TEST_F(ReactorConnectionNoDispatcherTest, OversizedFrameWithDelimiterInSameChunkIsRequestTooLarge) {
   std::string payload(ReactorConnection::kMaxReadBufferBytes + 100, 'x');
   payload += "\r\n";
@@ -1401,3 +1413,134 @@ TEST_F(ReactorConnectionTest, EofWithFrameDispatchedDoesNotDropResponse) {
   std::string response(buf, static_cast<size_t>(n));
   EXPECT_TRUE(response.find("OK") == 0 || response.find("ERROR") == 0) << "Unexpected response: " << response;
 }
+
+// A finishing drain task releases its slot before it decides whether to close.
+// The peer's last request can arrive together with EOF in between, and the
+// close must then be left to the drain task that request scheduled.
+TEST_F(ReactorConnectionNoDispatcherTest, PeerEofDoesNotCloseWhileARequestIsOutstanding) {
+  ASSERT_EQ(::shutdown(peer_fd_, SHUT_WR), 0);
+  conn_->SetDrainScheduledForTest(true);
+  ASSERT_TRUE(conn_->OnReadable());
+  ASSERT_TRUE(conn_->HasReadEof());
+
+  EXPECT_FALSE(conn_->CloseIfPeerFinishedForTest()) << "a scheduled drain task still owns the close";
+  EXPECT_FALSE(conn_->IsClosing());
+
+  conn_->SetDrainScheduledForTest(false);
+  size_t enqueued = 0;
+  ASSERT_TRUE(conn_->AppendReadBytesForTest("INFO\r\n", enqueued));
+  ASSERT_EQ(enqueued, 1U);
+  EXPECT_FALSE(conn_->CloseIfPeerFinishedForTest()) << "a queued request has not been answered";
+  EXPECT_FALSE(conn_->IsClosing());
+
+  conn_->DrainPendingFramesForTest(1);
+  EXPECT_TRUE(conn_->CloseIfPeerFinishedForTest());
+  EXPECT_TRUE(conn_->IsClosing());
+}
+
+// A request still queued when the connection starts closing has nobody left to
+// read its response, so it must not run.
+TEST_F(ReactorConnectionTest, ClosingConnectionDoesNotDispatchQueuedRequest) {
+  std::promise<void> entered;
+  auto entered_future = entered.get_future();
+  std::promise<void> release;
+  GatedCommandHandler gated_handler(*harness_.hctx, GatedHandlerBehavior::kReturn, entered,
+                                    release.get_future().share());
+  PromiseReleaseGuard release_guard(release);
+  release_guard.WaitForDrain(*conn_);
+  harness_.dispatcher->RegisterHandler(mygramdb::query::QueryType::INFO, &gated_handler);
+
+  WriteAll(peer_fd_, "INFO\r\nINFO\r\n");
+  ASSERT_TRUE(conn_->OnReadable());
+  ASSERT_EQ(entered_future.wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  ASSERT_EQ(conn_->PendingFrameCountForTest(), 1U);
+
+  conn_->OnError();
+  ASSERT_TRUE(conn_->IsClosing());
+  release_guard.Release();
+  ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+
+  EXPECT_EQ(harness_.stats->GetTotalRequests(), 1U) << "the queued request ran on a closing connection";
+  EXPECT_EQ(conn_->PendingFrameCountForTest(), 1U);
+}
+
+// When the pool is full the SERVER_BUSY frame is best effort. If the write
+// queue or the shared budget has no room for it, only that frame may be lost:
+// the responses accepted earlier still reach the peer before the close.
+class ServerBusyRefusalTest : public ::testing::TestWithParam<bool> {};
+
+TEST_P(ServerBusyRefusalTest, AcceptedResponsesAreDeliveredWhenBusyFrameDoesNotFit) {
+  const bool exhaust_shared_budget = GetParam();
+  constexpr size_t kLimitBytes = 128 * 1024;
+  constexpr size_t kTerminatorBytes = 2;
+  // Room for the request below but not for the larger SERVER_BUSY frame.
+  constexpr size_t kSpareBudgetBytes = 100;
+
+  DispatcherHarness harness;
+  harness.Build();
+  ThreadPool pool(1, 1);
+  std::promise<void> worker_started;
+  std::promise<void> release_worker;
+  auto release_future = release_worker.get_future().share();
+  PromiseReleaseGuard release_guard(release_worker);
+  ASSERT_TRUE(pool.Submit([&worker_started, release_future]() {
+    worker_started.set_value();
+    release_future.wait();
+  }));
+  ASSERT_EQ(worker_started.get_future().wait_for(std::chrono::seconds(2)), std::future_status::ready);
+  ASSERT_TRUE(pool.Submit([] {})) << "fill the only queued task slot";
+
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  const int peer_fd = fds[0];
+  const int server_fd = fds[1];
+  SetNonBlocking(server_fd);
+  int send_buffer_bytes = 4096;
+  ASSERT_EQ(::setsockopt(server_fd, SOL_SOCKET, SO_SNDBUF, &send_buffer_bytes, sizeof(send_buffer_bytes)), 0);
+
+  IoReactor reactor(ReactorConfig{});
+  reactor.SetMultiplexerFactoryForTest([]() { return std::make_unique<reactor::MockEventMultiplexer>(); });
+  ASSERT_TRUE(reactor.Start());
+
+  auto budget = std::make_shared<ReactorMemoryBudget>(exhaust_shared_budget ? kLimitBytes : 16 * kLimitBytes);
+  auto conn = ReactorConnection::Create(server_fd, &reactor, harness.dispatcher.get(), &pool, nullptr,
+                                        exhaust_shared_budget ? 16 * kLimitBytes : kLimitBytes, budget);
+  ASSERT_TRUE(reactor.Register(conn));
+
+  const std::string first(100 * 1024, 'A');
+  ASSERT_TRUE(conn->EnqueueResponse(first));
+  ASSERT_TRUE(conn->WriteArmedForTest());
+  // The queue is armed, so the second response stays queued in full.
+  const size_t second_bytes =
+      exhaust_shared_budget
+          ? kLimitBytes - budget->UsedBytes() - ReactorConnection::kQueueEntryOverheadBytes - kSpareBudgetBytes
+          : kLimitBytes - conn->PendingWriteBytes();
+  const std::string second(second_bytes - kTerminatorBytes, 'B');
+  ASSERT_TRUE(conn->EnqueueResponse(second));
+
+  WriteAll(peer_fd, "INFO\r\n");
+  EXPECT_TRUE(conn->OnReadable()) << "accepted responses must keep the connection registered";
+  EXPECT_TRUE(conn->IsClosing());
+  EXPECT_EQ(reactor.ConnectionCount(), 1U);
+
+  std::string received;
+  bool fully_drained = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!fully_drained && std::chrono::steady_clock::now() < deadline) {
+    received += ReceiveAvailable(peer_fd);
+    fully_drained = !conn->OnWritable();
+  }
+  received += ReceiveAvailable(peer_fd);
+  EXPECT_TRUE(fully_drained);
+  EXPECT_EQ(conn->WriteQueueDepthForTest(), 0U);
+  EXPECT_TRUE(received == first + "\r\n" + second + "\r\n") << "received " << received.size() << " bytes";
+
+  release_guard.Release();
+  reactor.Unregister(server_fd, conn.get());
+  conn.reset();
+  ::close(peer_fd);
+}
+
+INSTANTIATE_TEST_SUITE_P(Limits, ServerBusyRefusalTest, ::testing::Bool(), [](const auto& param_info) {
+  return param_info.param ? std::string("SharedBudget") : std::string("ConnectionCap");
+});

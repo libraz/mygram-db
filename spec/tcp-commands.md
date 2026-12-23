@@ -55,7 +55,10 @@ another file.
 
 The best-effort error frames above are written with a blocking `send()` loop only when the
 write queue is empty, and are followed unconditionally by connection teardown
-(`src/server/reactor_connection.cpp`).
+(`src/server/reactor_connection.cpp`). The thread-pool `SERVER_BUSY` frame is queued behind
+responses already accepted on the connection. When the write cap or the shared budget has no
+room for it, only that frame is dropped: the accepted responses are still delivered before the
+connection closes (`src/server/reactor_connection.cpp`).
 
 ### 1.3 Timeouts
 

@@ -348,6 +348,8 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
 
   [[nodiscard]] bool ShouldSendReadOverflowErrorForTest() { return ShouldSendReadOverflowError(); }
 
+  [[nodiscard]] bool CloseIfPeerFinishedForTest() { return CloseIfPeerFinished(); }
+
   void SetDrainScheduledForTest(bool value) { drain_scheduled_.store(value, std::memory_order_release); }
 
   [[nodiscard]] bool SendReadOverflowErrorForTest(std::string_view message, mygram::utils::ErrorCode code,
@@ -411,6 +413,10 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   /// Record why frame admission stopped. The first recorded reason wins.
   /// Must be called with `frame_mutex_` held.
   void RejectFramesLocked(ReadAppendStatus status);
+  /// Let responses already accepted reach the peer before a published close.
+  /// Returns true when OnWritable will finish the close, false when nothing is
+  /// left to drain. Must be called with `write_mutex_` held.
+  bool DeferCloseToWriteDrainLocked();
   /// Drop readable interest for a close that waits on queued writes. On
   /// failure, escalates to an immediate close and returns false. Must be
   /// called with `write_mutex_` held.
@@ -421,6 +427,10 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   bool EnqueueResponseLocked(std::string response, bool terminal);
   void MarkClosingImmediately();
   void MarkClosingImmediatelyLocked();
+  /// Publish the close once the peer has sent EOF and no frame, drain task or
+  /// response is outstanding. Returns true when the caller may unregister.
+  /// Must be called with neither `frame_mutex_` nor `write_mutex_` held.
+  bool CloseIfPeerFinished();
   bool MaybeResumeReadsLocked();
   bool PublishReadEofLocked();
   bool SubmitDrainTaskToPool(std::string_view failure_event);

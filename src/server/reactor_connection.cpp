@@ -232,38 +232,9 @@ bool ReactorConnection::OnReadable() {
     }
   }
 
-  // If the peer half-closed and there are no frames in flight and nothing
-  // pending in the write queue, we can tear down immediately. Otherwise the
-  // drain task (or OnWritable, after the write queue drains) will do the
-  // close for us.
-  //
-  // The empty-queue test must hold BOTH mutexes simultaneously. Releasing
-  // frame_mutex_ before acquiring write_mutex_ would let an in-flight
-  // DrainTask enqueue a response after pending_frames_/drain_scheduled_ were
-  // observed empty but before write_queue_ is read, closing with a response
-  // still queued.
-  //
-  // Lock ordering (consistent with the rest of this file):
-  //   frame_mutex_ -> write_mutex_
-  // No code path takes write_mutex_ then frame_mutex_; OnWritable
-  // deliberately avoids acquiring frame_mutex_ while holding write_mutex_
-  // (see commentary in OnWritable).
-  if (read_eof_.load(std::memory_order_acquire)) {
-    bool should_close = false;
-    {
-      std::lock_guard<std::mutex> frame_lock(frame_mutex_);
-      std::lock_guard<std::mutex> write_lock(write_mutex_);
-      if (pending_frames_.empty() && !drain_scheduled_.load(std::memory_order_acquire) && write_queue_.empty()) {
-        MarkClosingImmediatelyLocked();
-        should_close = true;
-      }
-    }
-    if (should_close) {
-      return false;
-    }
-  }
-
-  return true;
+  // With work still in flight the drain task, or OnWritable once the write
+  // queue drains, performs the close instead.
+  return !CloseIfPeerFinished();
 }
 
 bool ReactorConnection::OnWritable() {
@@ -315,24 +286,24 @@ bool ReactorConnection::OnWritable() {
     return false;
   }
 
-  // Peer already half-closed and the drain task has no more work in flight:
-  // we just flushed the last response, so unregister now. Release
-  // write_mutex_ before taking frame_mutex_ to preserve the file-wide lock
-  // order (frame_mutex_ -> write_mutex_); reacquire in that order for the
-  // final empty-queue check and close publication.
+  // CloseIfPeerFinished takes frame_mutex_ first, so release write_mutex_ to
+  // keep the file-wide lock order (frame_mutex_ -> write_mutex_).
   lock.unlock();
-  if (read_eof_.load(std::memory_order_acquire)) {
-    std::lock_guard<std::mutex> frame_lock(frame_mutex_);
-    std::lock_guard<std::mutex> write_lock(write_mutex_);
-    if (closing_.load(std::memory_order_acquire)) {
-      return close_after_write_drain_ && !write_queue_.empty();
-    }
-    if (pending_frames_.empty() && !drain_scheduled_.load(std::memory_order_acquire) && write_queue_.empty()) {
-      MarkClosingImmediatelyLocked();
-      return false;
-    }
-  }
+  return !CloseIfPeerFinished();
+}
 
+bool ReactorConnection::CloseIfPeerFinished() {
+  if (!read_eof_.load(std::memory_order_acquire)) {
+    return false;
+  }
+  // Both mutexes are held together: a frame or response published between two
+  // separate checks would otherwise be dropped by the close.
+  std::lock_guard<std::mutex> frame_lock(frame_mutex_);
+  std::lock_guard<std::mutex> write_lock(write_mutex_);
+  if (!pending_frames_.empty() || drain_scheduled_.load(std::memory_order_acquire) || !write_queue_.empty()) {
+    return false;
+  }
+  MarkClosingImmediatelyLocked();
   return true;
 }
 
@@ -396,7 +367,9 @@ ReactorConnection::ReadAppendStatus ReactorConnection::AppendReadBytes(const cha
   // Hard cap on the unframed tail only. Completed CRLF-delimited frames are
   // moved to pending_frames_ above before this check, so a valid pipelined
   // burst larger than 1 MiB is not mistaken for one oversized request.
-  if (read_buf_.size() > kMaxReadBufferBytes) {
+  // A trailing CR may be half of the delimiter, so it is not counted.
+  const size_t delimiter_bytes = !read_buf_.empty() && read_buf_.back() == kFrameDelimiter[0] ? 1 : 0;
+  if (read_buf_.size() - delimiter_bytes > kMaxReadBufferBytes) {
     return ReadAppendStatus::kReadBufferOverflow;
   }
   return ReadAppendStatus::kOk;
@@ -492,8 +465,7 @@ bool ReactorConnection::CloseWithError(std::string_view message, mygram::utils::
   // the same mutex, so no later normal response can slip in after this point.
   closing_.store(true, std::memory_order_release);
   if (!write_queue_.empty()) {
-    close_after_write_drain_ = true;
-    return !DisarmReadsForDeferredCloseLocked();
+    return !DeferCloseToWriteDrainLocked();
   }
   close_after_write_drain_ = false;
 
@@ -525,18 +497,18 @@ bool ReactorConnection::CloseWithServerBusy() {
   try {
     std::string response = ResponseFormatter::FormatError("SERVER_BUSY Server is too busy, please try again later",
                                                           mygram::utils::ErrorCode::kServerBusy);
-    if (!EnqueueResponseLocked(std::move(response), /*terminal=*/true)) {
-      return false;
-    }
+    (void)EnqueueResponseLocked(std::move(response), /*terminal=*/true);
   } catch (...) {
-    MarkClosingImmediatelyLocked();
-    return false;
+    // Best effort, as in CloseWithError: only the error frame is lost.
   }
-  close_after_write_drain_ = !write_queue_.empty();
-  if (close_after_write_drain_ && !DisarmReadsForDeferredCloseLocked()) {
-    return false;
-  }
-  return close_after_write_drain_;
+  return DeferCloseToWriteDrainLocked();
+}
+
+bool ReactorConnection::DeferCloseToWriteDrainLocked() {
+  // Only an armed queue has an OnWritable to finish it. A send or arm failure
+  // leaves the queue unarmed, and that close stays immediate.
+  close_after_write_drain_ = write_armed_ && !write_queue_.empty();
+  return close_after_write_drain_ && DisarmReadsForDeferredCloseLocked();
 }
 
 bool ReactorConnection::SubmitDrainTaskToPool(std::string_view failure_event) {
@@ -846,17 +818,9 @@ void ReactorConnection::DrainTask() {
     return;
   }
 
-  // If the peer half-closed (recv()==0) and we just finished dispatching the
-  // last buffered frame, we own the close. Wait for the write queue to
-  // drain first — the last response may still be in flight via
-  // EnqueueResponse's EPOLLOUT fallback, in which case OnWritable will
-  // perform the unregister once the queue empties.
-  if (read_eof_.load(std::memory_order_acquire) && !closing_.load(std::memory_order_acquire)) {
-    std::lock_guard<std::mutex> lock(write_mutex_);
-    if (write_queue_.empty()) {
-      MarkClosingImmediatelyLocked();
-    }
-  }
+  // The event loop may have queued the peer's last request and scheduled its
+  // drain since the slot was released above; that task then owns the close.
+  (void)CloseIfPeerFinished();
 
   bool should_unregister = false;
   if (closing_.load(std::memory_order_acquire)) {
