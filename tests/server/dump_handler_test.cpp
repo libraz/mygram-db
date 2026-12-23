@@ -36,6 +36,7 @@
 #include "storage/document_store.h"
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v2.h"
+#include "support/cache_insert.h"
 #include "support/deterministic_gate.h"
 
 #ifdef USE_MYSQL
@@ -1340,8 +1341,8 @@ TEST_F(DumpHandlerTest, DumpLoadClearsSearchCache) {
   std::vector<DocId> dummy_results = {1, 2, 3};
   std::set<std::string> ngram_set = {"he", "el", "ll", "lo"};
   std::vector<std::string> ngrams(ngram_set.begin(), ngram_set.end());
-  bool inserted = cache_manager->Insert(search_query, dummy_results, ngrams,
-                                        /*query_cost_ms=*/100.0);
+  bool inserted =
+      mygramdb::testing::InsertCacheEntry(*cache_manager, search_query, dummy_results, ngrams, /*query_cost_ms=*/100.0);
   ASSERT_TRUE(inserted) << "Failed to insert into cache";
 
   // Verify cache has entries before DUMP LOAD
@@ -1356,8 +1357,7 @@ TEST_F(DumpHandlerTest, DumpLoadClearsSearchCache) {
   ASSERT_TRUE(save_response.find("OK SAVED") == 0) << "Save failed: " << save_response;
 
   // Re-insert into cache (save may or may not clear it)
-  cache_manager->Insert(search_query, dummy_results, ngrams,
-                        /*query_cost_ms=*/100.0);
+  mygramdb::testing::InsertCacheEntry(*cache_manager, search_query, dummy_results, ngrams, /*query_cost_ms=*/100.0);
   auto stats_after_save = cache_manager->GetStatistics();
   ASSERT_GT(stats_after_save.current_entries, 0u) << "Cache should have entries before DUMP LOAD";
 
