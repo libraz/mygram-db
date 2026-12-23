@@ -33,9 +33,11 @@
 #include "server/operation_coordinator.h"
 #include "server/replication_pause_counter.h"
 #include "server/tcp_server.h"
+#include "support/log_capture.h"
 #include "support/network_test_utils.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/fd_guard.h"
 
 namespace {
 
@@ -127,59 +129,6 @@ TEST(ApplicationLifecycleTest, DaemonPathsResolveOnlyAfterPrivilegeCheck) {
   EXPECT_EQ(calls, (std::vector<std::string>{"privilege", "paths"}));
 }
 
-/**
- * @brief Validates a dump directory path using the same logic as Application::VerifyDumpDirectory.
- *
- * This standalone function mirrors the validation in application.cpp:
- * - Reject ".." path components before creating any directory
- * - Canonicalize with weakly_canonical
- * - Reject paths containing ".." after normalization
- * - Check directory existence or creatability
- * - Check write permissions via temp file
- *
- * @param dump_dir The directory path to validate
- * @return Empty string on success, error message on failure
- */
-std::string ValidateDumpDirectory(const std::string& dump_dir) {
-  try {
-    std::filesystem::path dump_path(dump_dir);
-
-    for (const auto& component : dump_path) {
-      if (component == "..") {
-        return "Path contains '..' component before creation: " + dump_path.string();
-      }
-    }
-
-    // Create directory if it doesn't exist
-    if (!std::filesystem::exists(dump_path)) {
-      std::filesystem::create_directories(dump_path);
-    }
-
-    // Canonicalize and check for ".." components
-    std::filesystem::path canonical_dump = std::filesystem::weakly_canonical(dump_path);
-    std::filesystem::path normalized = canonical_dump.lexically_normal();
-
-    for (const auto& component : normalized) {
-      if (component == "..") {
-        return "Path contains '..' component after normalization: " + normalized.string();
-      }
-    }
-
-    // Check write permissions
-    std::filesystem::path test_file = dump_path / ".write_test";
-    std::ofstream test_stream(test_file);
-    if (!test_stream.is_open()) {
-      return "Dump directory is not writable: " + dump_dir;
-    }
-    test_stream.close();
-    std::filesystem::remove(test_file);
-
-    return "";
-  } catch (const std::exception& e) {
-    return std::string("Failed to verify dump directory: ") + e.what();
-  }
-}
-
 class DumpDirectoryValidationTest : public ::testing::Test {
  protected:
   void SetUp() override {
@@ -202,50 +151,66 @@ class DumpDirectoryValidationTest : public ::testing::Test {
   std::filesystem::path base_dir_;
 };
 
-/**
- * @brief Test that an absolute path outside CWD succeeds
- */
-TEST_F(DumpDirectoryValidationTest, AbsolutePathOutsideCwd) {
-  std::filesystem::path dump_path = base_dir_ / "dumps";
-  std::string result = ValidateDumpDirectory(dump_path.string());
-  EXPECT_TRUE(result.empty()) << "Error: " << result;
+/// A server run that ends right after the dump directory was verified: a synonym file is missing.
+class DumpDirectoryStartupTest : public DumpDirectoryValidationTest {
+ protected:
+  mygram::utils::Expected<std::unique_ptr<mygramdb::app::Application>, mygram::utils::Error> Create(
+      const std::string& dump_dir) const {
+    const std::filesystem::path config_path = base_dir_ / "config.yaml";
+    std::ofstream(config_path) << "mysql:\n  user: \"test\"\n  database: \"test\"\n"
+                               << "tables:\n  - name: \"posts\"\n    text_source:\n      column: \"body\"\n"
+                               << "    synonyms:\n      enable: true\n      file: \""
+                               << (base_dir_ / "missing.tsv").string() << "\"\n"
+                               << "replication:\n  enable: false\n  auto_initial_snapshot: false\n"
+                               << "dump:\n  dir: \"" << dump_dir << "\"\n";
+    std::string program = "mygramdb";
+    std::string flag = "-c";
+    std::string path = config_path.string();
+    char* argv[] = {program.data(), flag.data(), path.data()};
+    return mygramdb::app::Application::Create(3, argv);
+  }
+
+  /// Run the server; returns what it logged.
+  std::string LogOfRun(const std::string& dump_dir) const {
+    mygramdb::testing::LogCapture log;
+    auto app = Create(dump_dir);
+    EXPECT_TRUE(app) << app.error().to_string();
+    if (app) {
+      EXPECT_NE((*app)->Run(), 0);
+    }
+    return log.Text();
+  }
+};
+
+TEST_F(DumpDirectoryStartupTest, MissingDirectoryIsCreatedAndLeftEmpty) {
+  const auto original_cwd = std::filesystem::current_path();
+  auto restore_cwd = mygramdb::utils::ScopeGuard([&]() { std::filesystem::current_path(original_cwd); });
+  std::filesystem::current_path(base_dir_);
+
+  for (const std::string& dump_dir : {(base_dir_ / "absolute" / "dumps").string(), std::string("./relative/dumps")}) {
+    const std::string log = LogOfRun(dump_dir);
+    EXPECT_NE(log.find("initialization_failed"), std::string::npos) << "startup went on past " << dump_dir << log;
+    ASSERT_TRUE(std::filesystem::is_directory(dump_dir)) << dump_dir;
+    EXPECT_TRUE(std::filesystem::is_empty(dump_dir)) << "the write probe stayed in " << dump_dir;
+  }
 }
 
-TEST_F(DumpDirectoryValidationTest, PathWithDoubleDotRejectedBeforeCreation) {
-  std::filesystem::path nested = base_dir_ / "a" / "b";
-  std::filesystem::create_directories(nested);
-
-  std::filesystem::path traversal = nested / ".." / "escaped";
-  std::string result = ValidateDumpDirectory(traversal.string());
-  EXPECT_FALSE(result.empty());
-  EXPECT_NE(result.find("before creation"), std::string::npos);
+TEST_F(DumpDirectoryStartupTest, TraversalIsRefusedAndCreatesNothing) {
+  std::filesystem::create_directories(base_dir_ / "a" / "b");
+  const auto app = Create((base_dir_ / "a" / "b" / ".." / "escaped").string());
+  ASSERT_FALSE(app);
+  EXPECT_NE(app.error().message().find("dump.dir"), std::string::npos) << app.error().to_string();
   EXPECT_FALSE(std::filesystem::exists(base_dir_ / "a" / "escaped"));
 }
 
-/**
- * @brief Test that a relative path inside CWD succeeds
- */
-TEST_F(DumpDirectoryValidationTest, RelativePathInsideCwd) {
-  // Save and change to base_dir_ to test relative paths
-  auto original_cwd = std::filesystem::current_path();
-  std::filesystem::current_path(base_dir_);
-
-  std::string result = ValidateDumpDirectory("./relative_dumps");
-  EXPECT_TRUE(result.empty()) << "Error: " << result;
-
-  // Cleanup
-  std::filesystem::remove_all(base_dir_ / "relative_dumps");
-  std::filesystem::current_path(original_cwd);
-}
-
-/**
- * @brief Test that the /tmp path succeeds
- */
-TEST_F(DumpDirectoryValidationTest, TmpPathSucceeds) {
-  std::filesystem::path dump_path = std::filesystem::temp_directory_path() / "mygramdb_dump_test_tmp";
-  std::string result = ValidateDumpDirectory(dump_path.string());
-  EXPECT_TRUE(result.empty()) << "Error: " << result;
-  std::filesystem::remove_all(dump_path);
+TEST_F(DumpDirectoryStartupTest, UnwritableDirectoryEndsStartup) {
+  const auto dump_dir = base_dir_ / "read_only";
+  std::filesystem::create_directory(dump_dir);
+  std::filesystem::permissions(dump_dir, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+  const std::string log = LogOfRun(dump_dir.string());
+  std::filesystem::permissions(dump_dir, std::filesystem::perms::owner_all);
+  EXPECT_NE(log.find("dump_directory_verification_failed"), std::string::npos) << log;
+  EXPECT_NE(log.find("not writable"), std::string::npos) << log;
 }
 
 TEST_F(DumpDirectoryValidationTest, DaemonPathsAreAbsolutizedBeforeChdir) {
