@@ -90,6 +90,7 @@ Properties of how the reader consumes the binlog that an operator can observe (`
   - `RENAME TO` and `RENAME COLUMN`, which follow the rules for `ALTER TABLE` without `IGNORE`
   - `ADD PARTITION`
   - the table options `COMMENT` and `AUTO_INCREMENT`
+  - `ALGORITHM` and `LOCK`, which choose how the statement runs
 
   Limitation: rows that already violate an existing `CHECK`, written with `check_constraint_checks=OFF`, can be deleted even by a listed clause, and replication does not stop for that.
 - **Dropped or renamed columns.** `ALTER TABLE` that drops or renames a configured column stops replication with `2012`, even when the same statement adds a column of that name, because the new values arrive without row events. A column dropped in one statement and added again in a later one also needs a `SYNC` of the table.
