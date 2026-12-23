@@ -166,6 +166,9 @@ std::string DebugHandler::Handle(const query::Query& query, ConnectionContext& c
             .Field("docs", total_docs)
             .Info();
 
+        // The index object outlives the server and a load or truncate that swaps its contents bumps the
+        // generation OptimizeInBatches checks, so binlog apply need not wait for the whole optimize.
+        table_ctx->generation_lock.unlock();
         if (!current_index->OptimizeInBatches(total_docs, kDefaultBatchSize)) {
           return ResponseFormatter::FormatError("Failed to optimize table: " + table_name,
                                                 mygram::utils::ErrorCode::kInternalError);

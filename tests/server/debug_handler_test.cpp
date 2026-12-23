@@ -8,11 +8,28 @@
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
 
+#include <functional>
+#include <future>
+#include <mutex>
+#include <shared_mutex>
+
 #include "index/index.h"
 #include "query/query_parser.h"
 #include "server/response_formatter.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+
+namespace mygramdb::index {
+
+/// Index grants this name access to its optimization hook.
+class OptimizeConcurrencyTest {
+ public:
+  static void SetPublishHook(Index& index, std::function<void()> hook) {
+    index.before_batch_optimization_publish_hook_for_test_ = std::move(hook);
+  }
+};
+
+}  // namespace mygramdb::index
 
 namespace mygramdb::server {
 
@@ -253,6 +270,60 @@ TEST_F(DebugHandlerTest, OptimizeInvalidTable) {
   EXPECT_TRUE(response.find("ERROR") == 0) << "Response: " << response;
   // optimization_in_progress should still be reset even on error
   EXPECT_FALSE(optimization_in_progress_);
+}
+
+// Binlog apply takes the table's generation lock exclusively. It must get it while OPTIMIZE runs, and
+// what it writes, or a load that replaces the index contents, must survive the optimize.
+TEST_F(DebugHandlerTest, BinlogApplyProceedsWhileOptimizeRuns) {
+  bool applied = false;
+  index::OptimizeConcurrencyTest::SetPublishHook(*table_ctx_->index, [&] {
+    if (applied) {
+      return;
+    }
+    applied = std::async(std::launch::async, [&] {
+                const std::unique_lock<std::shared_mutex> lock(*table_ctx_->generation_mutex, std::try_to_lock);
+                if (!lock.owns_lock()) {
+                  return false;
+                }
+                table_ctx_->index->AddDocument(100, "hello again");
+                table_ctx_->index->RemoveDocument(2, "test document");
+                return true;
+              }).get();
+  });
+  query::Query query;
+  query.type = query::QueryType::OPTIMIZE;
+  query.table = "test_table";
+
+  const std::string response = handler_->Handle(query, conn_ctx_);
+
+  EXPECT_EQ(response.rfind("OK OPTIMIZED tables=1", 0), 0U) << response;
+  EXPECT_TRUE(applied) << "OPTIMIZE held the generation lock";
+  EXPECT_EQ(table_ctx_->index->SearchAnd({"he", "el"}), (std::vector<index::DocId>{1, 100}));
+  EXPECT_EQ(table_ctx_->index->SearchAnd({"te", "es"}), (std::vector<index::DocId>{3}));
+}
+
+TEST_F(DebugHandlerTest, OptimizeDiscardsItsWorkWhenALoadReplacesTheIndexContents) {
+  const index::Index* const original = table_ctx_->index.get();
+  bool replaced = false;
+  index::OptimizeConcurrencyTest::SetPublishHook(*table_ctx_->index, [&] {
+    if (replaced) {
+      return;
+    }
+    index::Index loaded(2);
+    loaded.AddDocument(7, "hello");
+    table_ctx_->index->ReplaceWithLoaded(loaded);
+    replaced = true;
+  });
+  query::Query query;
+  query.type = query::QueryType::OPTIMIZE;
+  query.table = "test_table";
+
+  handler_->Handle(query, conn_ctx_);
+
+  ASSERT_TRUE(replaced);
+  EXPECT_EQ(table_ctx_->index.get(), original);
+  EXPECT_EQ(table_ctx_->index->SearchAnd({"he", "el"}), (std::vector<index::DocId>{7}));
+  EXPECT_TRUE(table_ctx_->index->SearchAnd({"te", "es"}).empty());
 }
 
 }  // namespace mygramdb::server
