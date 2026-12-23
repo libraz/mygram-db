@@ -99,9 +99,9 @@ TEST(ServerOrchestratorShutdownTest, DestructionAfterStopTimeoutKeepsTcpCallback
   std::filesystem::create_directories(dump_dir);
 
   mygramdb::app::ServerOrchestrator::Dependencies deps{
-      .config = config,
-      .signal_manager = **signal_manager,
-      .dump_dir = dump_dir,
+      /*config=*/config,
+      /*signal_manager=*/**signal_manager,
+      /*dump_dir=*/dump_dir,
   };
   auto orchestrator_result = mygramdb::app::ServerOrchestrator::Create(deps);
   ASSERT_TRUE(orchestrator_result) << orchestrator_result.error().to_string();
