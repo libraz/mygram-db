@@ -70,11 +70,12 @@ assert_contains() {
   fi
 }
 
+# Rows and queries are UTF-8, whatever the locale of the shell or container is.
 mysql_cmd() {
   if command -v mysql &>/dev/null; then
-    mysql -h "$MARIADB_HOST" -P "$MARIADB_PORT" -u "$MARIADB_USER" -p"$MARIADB_PASS" "$MARIADB_DB" -N -e "$1" 2>/dev/null
+    mysql --default-character-set=utf8mb4 -h "$MARIADB_HOST" -P "$MARIADB_PORT" -u "$MARIADB_USER" -p"$MARIADB_PASS" "$MARIADB_DB" -N -e "$1" 2>/dev/null
   else
-    docker exec inttest_mariadb mariadb -u "$MARIADB_USER" -p"$MARIADB_PASS" "$MARIADB_DB" -N -e "$1" 2>/dev/null
+    docker exec inttest_mariadb mariadb --default-character-set=utf8mb4 -u "$MARIADB_USER" -p"$MARIADB_PASS" "$MARIADB_DB" -N -e "$1" 2>/dev/null
   fi
 }
 
