@@ -269,8 +269,10 @@ network:
 logging:
   level: "info"                     # Log level: "debug", "info", "warn", "error" (default: info)
   format: "json"                    # Log line format: "json", "text" or "jsonl" (default: json)
-                                     # - "json": {"event":"name","field":"value"} - best for log aggregation (Elasticsearch, Splunk)
-                                     # - "text": event=name field=value - best for human reading
+                                     # - "json": [time] [level] {"event":"name","field":"value"}
+                                     # - "text": [time] [level] event=name field=value - best for human reading
+                                     # - "jsonl": {"time":"...","level":"...","event":"name","field":"value"}
+                                     #   - every line is one JSON object, best for log aggregation
   file: ""                          # Log file path (default: "" = stdout)
                                      # - Empty string: log to stdout (systemd/Docker)
                                      # - Path: log to file (e.g., "/var/log/mygramdb/mygramdb.log")

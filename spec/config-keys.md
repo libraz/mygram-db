@@ -332,6 +332,22 @@ An empty or omitted list denies every request, health probes included (fail-clos
 
 When `logging.file` is set, the log is a rotating file sink capped at 100 MiB per file with 5 retained rotations (`src/app/configuration_manager.cpp`). Those two bounds are compiled in and are not configuration keys. Lines logged before the configuration is applied go to that file too, not to stdout (`src/app/application.cpp`).
 
+`logging.format` sets the shape of every line. The same event in each format:
+
+```text
+json:  [2026-12-24 08:43:22.785] [info] {"event":"server_listening","tables":1,"tcp_port":29417}
+text:  [2026-12-24 08:43:25.872] [info] event=server_listening tables=1 tcp_port=29417
+jsonl: {"time":"2026-12-24T08:43:28.960+09:00","level":"info","event":"server_listening","tables":1,"tcp_port":29417}
+```
+
+- `json` and `text` start with the local time and the level in brackets. `jsonl` has no prefix: the whole line is one JSON object (`src/utils/log_manager.cpp`).
+- `time` is the local time with milliseconds and the UTC offset. `level` is `debug`, `info`, `warning`, `error` or `critical`; the `warn` setting appears as `warning`.
+- `event` names the event and its fields follow as further keys. `message` holds text for a reader and is present only on some lines. A line that has no event carries its whole text in `message`.
+- `time`, `level`, `event` and `message` occur at most once in a line, and no other field uses those names (`src/utils/structured_log.h`).
+- Under `text`, a line logged before the configuration is applied, such as `config_loaded`, keeps its JSON body.
+
+A server run holds its first lines until the configuration sets their format and destination, so a crash or `SIGKILL` between the start of the process and that point loses them.
+
 ## `cache`
 
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
