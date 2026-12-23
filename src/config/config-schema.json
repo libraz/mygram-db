@@ -117,7 +117,7 @@
           "type": "string",
           "description": "Timezone for interpreting DATETIME/DATE values and TIMESTAMP required-filter literals (format: +HH:MM or -HH:MM, e.g., +09:00 for JST). MySQL sessions are pinned to UTC for TIMESTAMP SELECT rendering, and stored/binlog TIMESTAMP values use UTC epoch seconds.",
           "default": "+00:00",
-          "pattern": "^[+-]([01][0-9]|2[0-3]):[0-5][0-9]$"
+          "pattern": "^[+-](0[0-9]|1[0-4]):[0-5][0-9]$"
         }
       }
     },
@@ -963,7 +963,8 @@
               "type": "integer",
               "description": "Maximum pending cache-entry identities before new deferred cleanup records are dropped; immediate invalidation still preserves correctness",
               "default": 100000,
-              "minimum": 1
+              "minimum": 1,
+              "maximum": 2147483647
             }
           }
         }

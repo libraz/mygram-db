@@ -41,7 +41,7 @@ Runtime mutation is available through the variable surface. The mutable set is a
 | `mysql.ssl_key` | string | no `..` component, no NUL | `""` | startup-only | `src/config/config.cpp` |
 | `mysql.ssl_verify_server_cert` | boolean | — | `true` | startup-only | `src/config/config-schema.json` |
 | `mysql.ignored_ddl_prefixes` | string[] | each entry non-empty, no `;`, first word one of `ALTER`, `ANALYZE`, `CHECK`, `CREATE`, `DROP`, `OPTIMIZE`, `RENAME`, `REPAIR`, `TRUNCATE` | `[]` | startup-only | `src/config/config.cpp` |
-| `mysql.datetime_timezone` | string | `^[+-]([01][0-9]\|2[0-3]):[0-5][0-9]$` | `+00:00` | startup-only | `src/config/config-schema.json`, parsed at `src/config/config.cpp` |
+| `mysql.datetime_timezone` | string | `^[+-](0[0-9]\|1[0-4]):[0-5][0-9]$` | `+00:00` | startup-only | `src/config/config-schema.json`, parsed at `src/config/config.cpp` |
 
 `mysql.binlog_format` and `mysql.binlog_row_image` are assertions about the server, not settings sent to it. The parser rejects any value other than `ROW`/`FULL`, and the actual enforcement queries the live server (`src/mysql/connection_validator.cpp`). The configured values themselves are never used to drive behavior.
 
@@ -329,7 +329,7 @@ When `logging.file` is set, the log is a rotating file sink capped at 100 MiB pe
 | `cache.eviction_batch_size` | integer | 1-2147483647 | `10` | startup-only | `src/config/config-schema.json`, consumed at `src/cache/cache_manager.cpp` |
 | `cache.invalidation.batch_size` | integer | 1-2147483647 | `1000` | startup-only | `src/config/config-schema.json`, consumed at `src/cache/cache_manager.cpp` |
 | `cache.invalidation.max_delay_ms` | integer | 0-2147483647 | `100` | startup-only | `src/config/config-schema.json`, consumed at `src/cache/cache_manager.cpp` |
-| `cache.invalidation.max_queue_size` | integer | ≥ 1 | `100000` | startup-only | `src/config/config-schema.json`, consumed at `src/cache/cache_manager.cpp` |
+| `cache.invalidation.max_queue_size` | integer | 1-2147483647 | `100000` | startup-only | `src/config/config-schema.json`, consumed at `src/cache/cache_manager.cpp` |
 
 `cache.max_memory_mb` is the configuration key; the value is stored internally in bytes. The variable surface exposes both `cache.max_memory_mb` and a derived read-only `cache.max_memory_bytes` (`src/config/runtime_variable_manager.cpp`); the latter is not a configuration key and cannot appear in a config file.
 
@@ -558,8 +558,6 @@ The types that pass are the ones both paths render identically: the integer widt
 
 ## Known divergences
 
-These are the remaining known differences between descriptions and behavior. Each item states both sides with citations.
-
-1. **`mysql.datetime_timezone` is validated for format at load but parsed later.** The schema enforces the `±HH:MM` pattern (`src/config/config-schema.json`); the value is turned into a timezone offset on demand (`src/config/config.cpp`), so a schema-passing but otherwise unusable value would surface as a runtime error rather than a load error.
+There are no known differences between descriptions and behavior.
 
 Neither `README.md` nor anything under `docs/` states a configuration default, so there are no README/docs default divergences to report. `examples/config.yaml`, `examples/config.json`, `examples/config-minimal.yaml`, and `examples/config-minimal.json` are sample configurations rather than statements of default values.

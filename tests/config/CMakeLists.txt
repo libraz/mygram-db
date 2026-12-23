@@ -159,6 +159,17 @@ target_link_libraries(config_format_parity_test PRIVATE
 )
 
 gtest_discover_tests(config_format_parity_test
+# Values the schema must refuse because the running server cannot use them
+add_executable(config_schema_range_test
+  config_schema_range_test.cpp
+)
+
+target_link_libraries(config_schema_range_test PRIVATE
+  mygramdb_config
+  GTest::gtest_main
+)
+
+gtest_discover_tests(config_schema_range_test
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
 )

@@ -260,7 +260,7 @@ cache.eviction_batch_size type=integer default=10 minimum=1 maximum=2147483647 m
 cache.invalidation type=object mutable=no
 cache.invalidation.batch_size type=integer default=1000 minimum=1 maximum=2147483647 mutable=no
 cache.invalidation.max_delay_ms type=integer default=100 minimum=0 maximum=2147483647 mutable=no
-cache.invalidation.max_queue_size type=integer default=100000 minimum=1 mutable=no
+cache.invalidation.max_queue_size type=integer default=100000 minimum=1 maximum=2147483647 mutable=no
 cache.invalidation_strategy type=string default="ngram" enum=["ngram","table"] mutable=no
 cache.max_memory_mb type=integer default=32 minimum=1 maximum=1048576 mutable=no
 cache.min_query_cost_ms type=number default=10.0 minimum=0.0 mutable=yes
