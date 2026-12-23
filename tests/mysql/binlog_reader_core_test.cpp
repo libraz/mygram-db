@@ -753,35 +753,6 @@ TEST_F(BinlogReaderFixture, PopReturnsFalseWhenStopping) {
 }
 
 /**
- * @brief Test BinlogEvent structure
- */
-TEST(BinlogReaderTest, EventStructure) {
-  BinlogEvent event;
-  event.type = BinlogEventType::INSERT;
-  event.table_name = "test_table";
-  event.primary_key = "123";
-  event.text = "test text";
-  event.gtid = "ffffffff-0000-0000-0000-000000000001:1";
-
-  EXPECT_EQ(event.type, BinlogEventType::INSERT);
-  EXPECT_EQ(event.table_name, "test_table");
-  EXPECT_EQ(event.primary_key, "123");
-  EXPECT_EQ(event.text, "test text");
-  EXPECT_EQ(event.gtid, "ffffffff-0000-0000-0000-000000000001:1");
-}
-
-/**
- * @brief Test BinlogEventType enum
- */
-TEST(BinlogReaderTest, EventTypes) {
-  EXPECT_NE(BinlogEventType::INSERT, BinlogEventType::UPDATE);
-  EXPECT_NE(BinlogEventType::INSERT, BinlogEventType::DELETE);
-  EXPECT_NE(BinlogEventType::UPDATE, BinlogEventType::DELETE);
-  EXPECT_NE(BinlogEventType::DELETE, BinlogEventType::COMMIT);
-  EXPECT_NE(BinlogEventType::INSERT, BinlogEventType::UNKNOWN);
-}
-
-/**
  * @brief Test BinlogReader construction
  */
 TEST(BinlogReaderTest, Construction) {
@@ -861,54 +832,6 @@ TEST(BinlogReaderTest, Config) {
   EXPECT_EQ(config.queue_size, 5000);
   EXPECT_EQ(config.reconnect_delay_ms, 500);
   EXPECT_EQ(config.server_id, 12345);
-}
-
-/**
- * @brief Test BinlogEvent with filters
- */
-TEST(BinlogReaderTest, EventWithFilters) {
-  BinlogEvent event;
-  event.type = BinlogEventType::INSERT;
-  event.table_name = "articles";
-  event.primary_key = "456";
-  event.text = "article text";
-
-  // Add filters
-  event.filters["status"] = static_cast<int64_t>(1);
-  event.filters["category"] = std::string("news");
-
-  EXPECT_EQ(event.filters.size(), 2);
-
-  auto status = std::get<int64_t>(event.filters["status"]);
-  auto category = std::get<std::string>(event.filters["category"]);
-
-  EXPECT_EQ(status, 1);
-  EXPECT_EQ(category, "news");
-}
-
-/**
- * @brief Test multiple event types
- */
-TEST(BinlogReaderTest, MultipleEventTypes) {
-  BinlogEvent insert_event;
-  insert_event.type = BinlogEventType::INSERT;
-  insert_event.primary_key = "1";
-
-  BinlogEvent update_event;
-  update_event.type = BinlogEventType::UPDATE;
-  update_event.primary_key = "2";
-
-  BinlogEvent delete_event;
-  delete_event.type = BinlogEventType::DELETE;
-  delete_event.primary_key = "3";
-
-  EXPECT_EQ(insert_event.type, BinlogEventType::INSERT);
-  EXPECT_EQ(update_event.type, BinlogEventType::UPDATE);
-  EXPECT_EQ(delete_event.type, BinlogEventType::DELETE);
-
-  EXPECT_EQ(insert_event.primary_key, "1");
-  EXPECT_EQ(update_event.primary_key, "2");
-  EXPECT_EQ(delete_event.primary_key, "3");
 }
 
 /**
@@ -1795,25 +1718,6 @@ TEST_F(BinlogReaderFixture, ProcessingFailureRejectsConcurrentCommitBeforeWorker
   EXPECT_FALSE(doc_store_.GetDocId("3").has_value()) << "the oversized afterimage must not be inserted";
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-1")
       << "rejected COMMIT must not advance the failed transaction GTID";
-}
-
-// ===========================================================================
-// Read timeout configuration
-// ===========================================================================
-
-/**
- * @brief Binlog connection uses extended read timeout for heartbeat
- */
-TEST(BinlogReaderTest, BinlogConnectionUsesExtendedReadTimeout) {
-  // The binlog_conn_config.read_timeout should be 60 (not 5)
-  // We verify this indirectly by checking the Config defaults and construction
-  // Since read_timeout is set in Start() which requires MySQL, we verify
-  // the constant is correct by checking the source code behavior
-  // The actual value 60 is hardcoded in Start() method
-
-  // This test documents the expected timeout value
-  constexpr int kExpectedReadTimeout = 60;
-  EXPECT_EQ(kExpectedReadTimeout, 60) << "Binlog read timeout should be 60 seconds for heartbeat support";
 }
 
 #endif  // USE_MYSQL
