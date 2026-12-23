@@ -346,8 +346,6 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
     return read_scan_start_;
   }
 
-  [[nodiscard]] bool ShouldSendReadOverflowErrorForTest() { return ShouldSendReadOverflowError(); }
-
   [[nodiscard]] bool CloseIfPeerFinishedForTest() { return CloseIfPeerFinished(); }
 
   void SetDrainScheduledForTest(bool value) { drain_scheduled_.store(value, std::memory_order_release); }
@@ -398,7 +396,6 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
 
  private:
   ReadAppendStatus AppendReadBytes(const char* data, size_t len, size_t& enqueued);
-  bool ShouldSendReadOverflowError();
   /// Publish a terminal close before deciding whether an error can be sent.
   /// Returns true when the caller may unregister immediately; false means an
   /// already-accepted write remains queued and must drain first, with read

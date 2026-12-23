@@ -379,11 +379,6 @@ ReactorConnection::ReadAppendStatus ReactorConnection::AppendReadBytes(const cha
   return ReadAppendStatus::kOk;
 }
 
-bool ReactorConnection::ShouldSendReadOverflowError() {
-  std::lock_guard<std::mutex> lock(write_mutex_);
-  return write_queue_.empty();
-}
-
 void ReactorConnection::MarkClosingImmediately() {
   std::lock_guard<std::mutex> lock(write_mutex_);
   MarkClosingImmediatelyLocked();

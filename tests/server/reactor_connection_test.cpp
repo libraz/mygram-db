@@ -754,17 +754,6 @@ TEST_F(ReactorConnectionNoDispatcherTest, OversizedTerminatedFrameSendsRequestTo
   EXPECT_EQ(ReceiveAvailable(peer_fd_), "ERROR 6007 request too large\r\n");
 }
 
-TEST_F(ReactorConnectionNoDispatcherTest, ReadOverflowDoesNotInlineErrorAheadOfPendingWriteQueue) {
-  EXPECT_TRUE(conn_->ShouldSendReadOverflowErrorForTest());
-
-  ASSERT_FALSE(conn_->EnqueueResponse(std::string(256 * 1024, 'A')));
-  ASSERT_TRUE(conn_->IsClosing());
-  ASSERT_GT(conn_->WriteQueueDepthForTest(), 0U);
-
-  EXPECT_FALSE(conn_->ShouldSendReadOverflowErrorForTest())
-      << "read overflow must not send ERROR ahead of already queued response";
-}
-
 TEST_F(ReactorConnectionNoDispatcherTest, ReadOverflowPublishesClosingBeforeConcurrentEnqueue) {
   std::promise<void> entered;
   auto entered_future = entered.get_future();

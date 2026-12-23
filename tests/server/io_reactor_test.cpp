@@ -14,6 +14,7 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -1213,6 +1214,11 @@ TEST_F(IoReactorTest, DeferredCloseDisarmsReadAndIsReapedByIdleTimeout) {
   ASSERT_TRUE(conn->WriteArmedForTest());
   ASSERT_FALSE(conn->SendReadOverflowErrorForTest("request too large", ErrorCode::kNetworkInvalidRequest))
       << "a queued response must defer the close";
+  std::array<char, 4096> sent{};
+  for (ssize_t n = 0; (n = ::recv(sp.Peer(), sent.data(), sent.size(), MSG_DONTWAIT)) > 0;) {
+    EXPECT_EQ(std::string(sent.data(), static_cast<size_t>(n)), std::string(static_cast<size_t>(n), 'Q'))
+        << "the error must not be sent inside a queued response";
+  }
   ASSERT_TRUE(conn->IsClosing());
   EXPECT_EQ(mock->InterestFor(client_fd) & kReadable, 0U) << "deferred close must drop read interest";
   EXPECT_NE(mock->InterestFor(client_fd) & kWritable, 0U) << "the queued response must still be able to drain";
