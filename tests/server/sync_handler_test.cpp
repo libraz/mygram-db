@@ -437,8 +437,8 @@ TEST_F(SyncHandlerTest, ParseSyncInvalidCommand) {
 
   // Test SYNC without arguments (should fail)
   auto query = parser.Parse("SYNC");
-  EXPECT_FALSE(query);
-  EXPECT_FALSE(parser.GetError().empty());
+  ASSERT_FALSE(query);
+  EXPECT_FALSE(query.error().message().empty());
 }
 
 // ============================================================================
