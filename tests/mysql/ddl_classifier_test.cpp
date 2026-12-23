@@ -198,6 +198,75 @@ TEST(DdlClassifierTest, CommentFormsDoNotHideConfiguredTableDdl) {
   ExpectNoDDL("ALTER TABLE t COMMENT 'TRUNCATE articles; DROP TABLE articles'", config);
 }
 
+TEST(DdlClassifierTest, AlterIgnoreThatAddsAUniqueKeyIsRowsReplaced) {
+  const TableConfig config = MakeTableConfig("articles");
+
+  for (const char* query : {
+           "ALTER IGNORE TABLE articles ADD UNIQUE (code)",
+           "ALTER IGNORE TABLE articles ADD UNIQUE KEY uk (code)",
+           "alter online ignore table articles add constraint uk unique (code)",
+           "ALTER IGNORE TABLE articles ADD PRIMARY KEY (code)",
+           "ALTER IGNORE TABLE articles DROP PRIMARY KEY, ADD PRIMARY KEY (code)",
+           "ALTER IGNORE TABLE articles ADD COLUMN code INT UNIQUE",
+           "ALTER IGNORE TABLE articles MODIFY code INT PRIMARY KEY",
+       }) {
+    ExpectDDL(query, DDLType::kRowsReplaced, config);
+  }
+
+  // Without IGNORE a collision fails the statement, and without a new key nothing can collide.
+  ExpectDDL("ALTER TABLE articles ADD UNIQUE (code)", DDLType::kAlter, config);
+  ExpectDDL("ALTER IGNORE TABLE articles ADD KEY (code)", DDLType::kAlter, config);
+  ExpectDDL("ALTER IGNORE TABLE articles DROP PRIMARY KEY", DDLType::kAlter, config);
+  ExpectDDL("ALTER IGNORE TABLE articles ADD COLUMN `unique` INT COMMENT 'UNIQUE'", DDLType::kAlter, config);
+  ExpectNoDDL("ALTER IGNORE TABLE staging ADD UNIQUE (code)", config);
+}
+
+TEST(DdlClassifierTest, AlterThatDropsOrRenamesAConfiguredColumnIsColumnRemoved) {
+  TableConfig config = MakeTableConfig("articles");
+  config.primary_key = "id";
+  config.text_source.column = "content";
+  mygramdb::config::FilterConfig filter;
+  filter.name = "status";
+  config.filters.push_back(filter);
+
+  for (const char* query : {
+           "ALTER TABLE articles DROP COLUMN content, ADD COLUMN content TEXT",
+           "ALTER TABLE articles ADD COLUMN fresh TEXT, DROP content, RENAME COLUMN fresh TO content",
+           "ALTER TABLE articles DROP COLUMN IF EXISTS `status`, ADD status INT",
+           "ALTER TABLE articles CHANGE content body TEXT, ADD content TEXT",
+           "ALTER TABLE articles CHANGE COLUMN content body TEXT, CHANGE COLUMN body content TEXT",
+           "ALTER TABLE articles RENAME COLUMN content TO body, RENAME COLUMN body TO content",
+           "alter table articles drop CONTENT",
+           "ALTER TABLE articles DROP PRIMARY KEY, DROP id, ADD id BIGINT PRIMARY KEY",
+           "ALTER TABLE articles COMMENT 'x'; ALTER TABLE articles DROP status",
+           "TRUNCATE TABLE articles; ALTER TABLE articles DROP status",
+       }) {
+    ExpectDDL(query, DDLType::kColumnRemoved, config);
+  }
+
+  for (const char* query : {
+           "ALTER TABLE articles DROP COLUMN author",
+           "ALTER TABLE articles CHANGE content content MEDIUMTEXT",
+           "ALTER TABLE articles CHANGE content CONTENT TEXT",
+           "ALTER TABLE articles MODIFY content MEDIUMTEXT",
+           "ALTER TABLE articles RENAME COLUMN author TO writer",
+           "ALTER TABLE articles RENAME INDEX status TO idx_status",
+           "ALTER TABLE articles DROP INDEX status",
+           "ALTER TABLE articles DROP KEY content",
+           "ALTER TABLE articles DROP FOREIGN KEY status",
+           "ALTER TABLE articles DROP CONSTRAINT status",
+           "ALTER TABLE articles DROP CHECK status",
+           "ALTER TABLE articles ALTER COLUMN status DROP DEFAULT, ADD c INT",
+           "ALTER TABLE articles DROP SYSTEM VERSIONING",
+           "ALTER TABLE articles COMMENT 'DROP content'",
+       }) {
+    ExpectDDL(query, DDLType::kAlter, config);
+  }
+
+  ExpectDDL("ALTER TABLE articles DROP content, RENAME TO old", DDLType::kRename, config);
+  ExpectNoDDL("ALTER TABLE staging DROP COLUMN content", config);
+}
+
 TEST(DdlClassifierTest, DdlThatMovesRowsWithoutRowEventsIsRowsReplaced) {
   const TableConfig config = MakeTableConfig("articles");
 

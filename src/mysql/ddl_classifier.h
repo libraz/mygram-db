@@ -31,15 +31,16 @@ namespace mygramdb::mysql {
  * action cannot be ignored silently.
  */
 enum class DDLType : uint8_t {
-  kUnknown = 0,   ///< Not a table DDL statement
-  kTruncate,      ///< TRUNCATE [TABLE] t
-  kCreate,        ///< CREATE TABLE t
-  kAlter,         ///< ALTER TABLE t, or CREATE|DROP INDEX ... ON t, that keeps every row in place
-  kDrop,          ///< DROP TABLE|TABLES t [, ...]
-  kRename,        ///< RENAME TABLE|TABLES a TO b [, ...], or ALTER TABLE a RENAME b
-  kDropDatabase,  ///< DROP DATABASE|SCHEMA db
-  kRowsReplaced,  ///< Removes, replaces or moves rows without row events (partition and tablespace
-                  ///< maintenance, CREATE OR REPLACE TABLE)
+  kUnknown = 0,    ///< Not a table DDL statement
+  kTruncate,       ///< TRUNCATE [TABLE] t
+  kCreate,         ///< CREATE TABLE t
+  kAlter,          ///< ALTER TABLE t, or CREATE|DROP INDEX ... ON t, that keeps every row in place
+  kDrop,           ///< DROP TABLE|TABLES t [, ...]
+  kRename,         ///< RENAME TABLE|TABLES a TO b [, ...], or ALTER TABLE a RENAME b
+  kDropDatabase,   ///< DROP DATABASE|SCHEMA db
+  kRowsReplaced,   ///< Removes, replaces or moves rows without row events (partition and tablespace
+                   ///< maintenance, CREATE OR REPLACE TABLE, ALTER IGNORE that adds a unique key)
+  kColumnRemoved,  ///< ALTER TABLE t that drops or renames a configured column, even if it adds one of that name
 };
 
 /**
@@ -80,10 +81,11 @@ struct DdlTableName {
  */
 struct DdlStatement {
   DDLType type = DDLType::kUnknown;
-  std::vector<DdlTableName> names;  ///< Every table the statement names, both sides of a rename or exchange
-  std::string verb;                 ///< First token, ASCII-uppercased, when it is a word
-  std::string object;               ///< Second token, ASCII-uppercased, when it is a word
-  bool malformed = false;           ///< Starts like a table DDL but its table names could not all be read
+  std::vector<DdlTableName> names;           ///< Every table the statement names, both sides of a rename or exchange
+  std::vector<std::string> removed_columns;  ///< Columns an ALTER TABLE drops or renames away
+  std::string verb;                          ///< First token, ASCII-uppercased, when it is a word
+  std::string object;                        ///< Second token, ASCII-uppercased, when it is a word
+  bool malformed = false;                    ///< Starts like a table DDL but its table names could not all be read
   TransactionControl transaction = TransactionControl::kNone;
 };
 
@@ -155,8 +157,9 @@ bool NamesConfiguredTable(const DdlStatement& statement, std::string_view event_
  *
  * Every statement counts, so a benign statement cannot hide a later destructive
  * one: the most destructive type wins (kRowsReplaced, kDropDatabase, kDrop,
- * kRename, kTruncate, then kAlter and kCreate). TRUNCATE together with a schema
- * change is reported as kUnknown, which no consumer treats as safe.
+ * kRename, kColumnRemoved, kTruncate, then kAlter and kCreate). TRUNCATE
+ * together with a schema change is reported as kUnknown, which no consumer
+ * treats as safe.
  *
  * @return std::nullopt when no statement names it
  */

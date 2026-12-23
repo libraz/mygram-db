@@ -150,6 +150,10 @@ BinlogReader::DDLSchemaCheck BinlogReader::ValidateSchemaAfterDDL(const BinlogEv
       return blocked_by_statement("configured table's database was dropped");
     case DDLType::kRename:
       return blocked_by_statement("configured table was renamed; aliases are not followed automatically");
+    case DDLType::kColumnRemoved:
+      return blocked_by_statement(
+          "a configured column was dropped or renamed, so its values changed without row events even if a column of "
+          "that name exists now");
     case DDLType::kRowsReplaced:
       // The reader stops on these before queueing them unless a SYNC snapshot
       // covers them, and covered events are suppressed before validation.

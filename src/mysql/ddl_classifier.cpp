@@ -7,8 +7,11 @@
 
 #ifdef USE_MYSQL
 
+#include <algorithm>
+#include <array>
 #include <cctype>
 
+#include "mysql/ddl_schema_validator.h"
 #include "mysql/table_name_match.h"
 #include "utils/string_utils.h"
 
@@ -265,7 +268,40 @@ bool ReadNameList(StatementCursor& cursor, std::vector<DdlTableName>& names) {
   return true;
 }
 
-DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor) {
+/// The column a DROP specification names, the cursor past DROP; nullopt when it drops something else.
+std::optional<std::string> ReadDroppedColumn(StatementCursor& cursor) {
+  if (!cursor.Accept("COLUMN")) {
+    static constexpr std::array<std::string_view, 8> kOtherTargets = {"CHECK", "CONSTRAINT", "DEFAULT",   "FOREIGN",
+                                                                      "INDEX", "KEY",        "PARTITION", "PRIMARY"};
+    for (const std::string_view keyword : kOtherTargets) {
+      if (cursor.Accept(keyword)) {
+        return std::nullopt;
+      }
+    }
+    // MariaDB: DROP SYSTEM VERSIONING and DROP PERIOD FOR. Neither word is reserved.
+    if ((cursor.IsKeyword(0, "SYSTEM") && cursor.IsKeyword(1, "VERSIONING")) ||
+        (cursor.IsKeyword(0, "PERIOD") && cursor.IsKeyword(1, "FOR"))) {
+      return std::nullopt;
+    }
+  }
+  cursor.AcceptIfExists();
+  return cursor.ReadIdentifier();
+}
+
+/// The old name of `CHANGE [COLUMN] old new` or `RENAME COLUMN old TO new`, the cursor at the old
+/// name; nullopt when the name stays.
+std::optional<std::string> ReadRenamedColumn(StatementCursor& cursor) {
+  cursor.AcceptIfExists();
+  auto from = cursor.ReadIdentifier();
+  cursor.Accept("TO");
+  const auto to = cursor.ReadIdentifier();
+  if (from && to && mygram::utils::EqualsAsciiCaseInsensitive(*from, *to)) {
+    return std::nullopt;
+  }
+  return from;
+}
+
+DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor, bool ignore_duplicates) {
   cursor.AcceptIfExists();
   auto table = cursor.ReadTableName();
   if (!table) {
@@ -279,7 +315,13 @@ DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor)
   // Alter specifications are comma-separated and order-free, so scan them all.
   while (!cursor.AtEnd()) {
     if (cursor.Accept("RENAME")) {
-      if (cursor.Accept("COLUMN") || cursor.Accept("INDEX") || cursor.Accept("KEY")) {
+      if (cursor.Accept("COLUMN")) {
+        if (auto column = ReadRenamedColumn(cursor)) {
+          statement.removed_columns.push_back(std::move(*column));
+        }
+        continue;
+      }
+      if (cursor.Accept("INDEX") || cursor.Accept("KEY")) {
         continue;
       }
       if (!cursor.Accept("TO") && !cursor.Accept("AS")) {
@@ -332,6 +374,24 @@ DdlStatement ClassifyAlterTable(DdlStatement statement, StatementCursor& cursor)
       }
       names.push_back(std::move(*other));
       continue;
+    }
+    if (cursor.Accept("CHANGE")) {
+      cursor.Accept("COLUMN");
+      if (auto column = ReadRenamedColumn(cursor)) {
+        statement.removed_columns.push_back(std::move(*column));
+      }
+      continue;
+    }
+    if (cursor.Accept("DROP")) {
+      if (auto column = ReadDroppedColumn(cursor)) {
+        statement.removed_columns.push_back(std::move(*column));
+      }
+      continue;
+    }
+    // ALTER IGNORE deletes the rows that collide on a new unique key, without row events.
+    if (ignore_duplicates &&
+        (cursor.IsKeyword(0, "UNIQUE") || (cursor.IsKeyword(0, "PRIMARY") && cursor.IsKeyword(1, "KEY")))) {
+      rows_replaced = true;
     }
     cursor.Skip(1);
   }
@@ -389,12 +449,14 @@ DdlStatement ClassifyIndexStatement(DdlStatement statement, StatementCursor& cur
 int DestructiveRank(DDLType type) {
   switch (type) {
     case DDLType::kRowsReplaced:
-      return 6;
+      return 7;
     case DDLType::kDropDatabase:
-      return 5;
+      return 6;
     case DDLType::kDrop:
-      return 4;
+      return 5;
     case DDLType::kRename:
+      return 4;
+    case DDLType::kColumnRemoved:
       return 3;
     case DDLType::kTruncate:
       return 2;
@@ -405,6 +467,19 @@ int DestructiveRank(DDLType type) {
       return 0;
   }
   return 0;
+}
+
+/// MySQL compares column names case-insensitively whatever lower_case_table_names is.
+bool RemovesConfiguredColumn(const DdlStatement& statement, const config::TableConfig& table_config) {
+  if (statement.removed_columns.empty()) {
+    return false;
+  }
+  const auto configured = ConfiguredColumnNames(table_config);
+  return std::any_of(configured.begin(), configured.end(), [&](const std::string& name) {
+    return std::any_of(
+        statement.removed_columns.begin(), statement.removed_columns.end(),
+        [&](const std::string& removed) { return mygram::utils::EqualsAsciiCaseInsensitive(removed, name); });
+  });
 }
 
 }  // namespace
@@ -522,12 +597,18 @@ DdlStatement ClassifyStatement(const std::vector<SqlToken>& tokens) {
 
   if (cursor.Accept("ALTER")) {
     // MariaDB takes these in any order and any number of times.
-    while (cursor.Accept("ONLINE") || cursor.Accept("IGNORE")) {
+    bool ignore_duplicates = false;
+    while (true) {
+      if (cursor.Accept("IGNORE")) {
+        ignore_duplicates = true;
+      } else if (!cursor.Accept("ONLINE")) {
+        break;
+      }
     }
     if (!cursor.Accept("TABLE")) {
       return statement;
     }
-    return ClassifyAlterTable(std::move(statement), cursor);
+    return ClassifyAlterTable(std::move(statement), cursor, ignore_duplicates);
   }
 
   if (cursor.Accept("RENAME")) {
@@ -691,8 +772,11 @@ std::optional<DDLType> FindConfiguredTableDDL(const std::vector<DdlStatement>& s
       continue;
     }
     schema_changed = schema_changed || statement.type == DDLType::kAlter || statement.type == DDLType::kCreate;
-    if (!result || DestructiveRank(statement.type) > DestructiveRank(*result)) {
-      result = statement.type;
+    const DDLType type = statement.type == DDLType::kAlter && RemovesConfiguredColumn(statement, table_config)
+                             ? DDLType::kColumnRemoved
+                             : statement.type;
+    if (!result || DestructiveRank(type) > DestructiveRank(*result)) {
+      result = type;
     }
   }
   // kTruncate skips schema validation, so it cannot also stand for a schema change.

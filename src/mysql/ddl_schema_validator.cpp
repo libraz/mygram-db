@@ -325,6 +325,28 @@ Expected<ConfiguredTableSchema, Error> DDLSchemaValidator::Capture(Connection& c
   return ValidateMetadata(table_config, columns, true);
 }
 
+std::vector<std::string> ConfiguredColumnNames(const config::TableConfig& table_config) {
+  std::vector<std::string> names;
+  std::unordered_set<std::string> seen;
+  auto add = [&](const std::string& name) {
+    if (!name.empty() && seen.insert(name).second) {
+      names.push_back(name);
+    }
+  };
+  add(table_config.primary_key);
+  if (!table_config.text_source.column.empty()) {
+    add(table_config.text_source.column);
+  } else {
+    for (const auto& name : table_config.text_source.concat) {
+      add(name);
+    }
+  }
+  for (const auto& filter : config::BuildUnifiedFilterConfigs(table_config)) {
+    add(filter.name);
+  }
+  return names;
+}
+
 Expected<ConfiguredTableSchema, Error> DDLSchemaValidator::ValidateMetadata(
     const config::TableConfig& table_config, const std::vector<DDLColumnMetadata>& columns,
     bool primary_key_is_unique) {
@@ -355,22 +377,8 @@ Expected<ConfiguredTableSchema, Error> DDLSchemaValidator::ValidateMetadata(
     }
   }
 
-  std::vector<std::string> required_names;
-  std::unordered_set<std::string> seen;
-  auto require = [&](const std::string& name) {
-    if (!name.empty() && seen.insert(name).second)
-      required_names.push_back(name);
-  };
-  require(table_config.primary_key);
-  if (!table_config.text_source.column.empty()) {
-    require(table_config.text_source.column);
-  } else {
-    for (const auto& name : table_config.text_source.concat)
-      require(name);
-  }
+  const std::vector<std::string> required_names = ConfiguredColumnNames(table_config);
   const auto filters = config::BuildUnifiedFilterConfigs(table_config);
-  for (const auto& filter : filters)
-    require(filter.name);
 
   ConfiguredTableSchema schema;
   schema.columns.reserve(required_names.size());

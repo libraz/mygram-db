@@ -32,6 +32,9 @@ struct ConfiguredTableSchema {
   std::vector<DDLColumnMetadata> columns;
 };
 
+/// The columns @p table_config reads: primary key, text source, then filters, each once.
+std::vector<std::string> ConfiguredColumnNames(const config::TableConfig& table_config);
+
 /**
  * Captures and compares only the columns that MygramDB is configured to use.
  * This makes unrelated ADD COLUMN / ADD INDEX operations compatible while

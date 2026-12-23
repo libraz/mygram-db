@@ -590,6 +590,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         }
         case DDLType::kRename:
         case DDLType::kRowsReplaced:
+        case DDLType::kColumnRemoved:
         case DDLType::kUnknown:
           // Log unhandled DDL for visibility
           mygram::utils::StructuredLog()
