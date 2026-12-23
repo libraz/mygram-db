@@ -391,16 +391,19 @@ TEST_F(FilterIndexAllocationFailureTest, RangeReadReportsAWorkingBitmapItCannotA
   for (DocId doc_id = 1; doc_id <= 10; ++doc_id) {
     ASSERT_TRUE(index.AddDocument(doc_id, {{"c", FilterValue{static_cast<int64_t>(doc_id)}}}));
   }
-  auto destination = mygram::utils::MakeEmptyRoaring();
-  Expected<void, Error> result;
-  {
-    FailingRoaringAllocations fail_all(0);
-    // Nine values match and one does not, so the one is taken away from the presence bitmap.
-    result = index.OrRangeBitmapInto("c", RangeOp::kGreaterOrEqual, "2", destination.get());
+  // One value taken away from the presence bitmap, three taken away, two united.
+  for (const char* operand : {"2", "4", "9"}) {
+    SCOPED_TRACE(operand);
+    auto destination = mygram::utils::MakeEmptyRoaring();
+    Expected<void, Error> result;
+    {
+      FailingRoaringAllocations fail_all(0);
+      result = index.OrRangeBitmapInto("c", RangeOp::kGreaterOrEqual, operand, destination.get());
+    }
+    ASSERT_FALSE(result);
+    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kInternalError);
+    EXPECT_TRUE(roaring_bitmap_is_empty(destination.get()));
   }
-  ASSERT_FALSE(result);
-  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kInternalError);
-  EXPECT_TRUE(roaring_bitmap_is_empty(destination.get()));
 }
 
 TEST_F(FilterIndexAllocationFailureTest, ExistingBitmapHighKeyGrowthIsPreparedBeforeRemoval) {

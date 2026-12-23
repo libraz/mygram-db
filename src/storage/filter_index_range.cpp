@@ -113,6 +113,19 @@ bool NeverRight(const void* /*context*/, std::string_view /*payload*/) {
   return false;
 }
 
+/// Union of @p parts, which is not empty; null when it cannot be allocated.
+/// roaring_bitmap_or_many() dereferences null in that case.
+mygram::utils::RoaringBitmapPtr UnionOf(const std::vector<const roaring_bitmap_t*>& parts) {
+  mygram::utils::RoaringBitmapPtr merged(roaring_bitmap_copy(parts.front()));
+  if (merged) {
+    for (auto part = std::next(parts.begin()); part != parts.end(); ++part) {
+      roaring_bitmap_lazy_or_inplace(merged.get(), *part, /*bitsetconversion=*/true);
+    }
+    roaring_bitmap_repair_after_lazy(merged.get());
+  }
+  return merged;
+}
+
 /// Whether [first, first_end) has no more elements than [second, second_end), walking both in lockstep.
 template <typename Iterator>
 bool FirstRangeIsNotLonger(Iterator first, Iterator first_end, Iterator second, Iterator second_end) {
@@ -224,7 +237,7 @@ Expected<void, Error> FilterIndex::OrRangeBitmapInto(std::string_view column, Ra
         for (auto iter = outer_begin; iter != outer_end; ++iter) {
           outer_parts.push_back(iter->second.get());
         }
-        const mygram::utils::RoaringBitmapPtr outer(roaring_bitmap_or_many(outer_parts.size(), outer_parts.data()));
+        const auto outer = UnionOf(outer_parts);
         if (!outer) {
           return InternalFailure("Failed to allocate a range bitmap");
         }
@@ -240,7 +253,7 @@ Expected<void, Error> FilterIndex::OrRangeBitmapInto(std::string_view column, Ra
     if (selected.size() == 1) {
       roaring_bitmap_or_inplace(destination, selected.front());
     } else if (!selected.empty()) {
-      mygram::utils::RoaringBitmapPtr merged(roaring_bitmap_or_many(selected.size(), selected.data()));
+      const auto merged = UnionOf(selected);
       if (!merged) {
         return InternalFailure("Failed to allocate a range bitmap");
       }
