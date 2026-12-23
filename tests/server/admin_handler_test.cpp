@@ -20,6 +20,7 @@
 #include "query/query_parser.h"
 #include "server/server_stats.h"
 #include "server/server_types.h"
+#include "support/handler_context.h"
 
 namespace mygramdb::server {
 
@@ -33,21 +34,9 @@ class AdminHandlerTest : public ::testing::Test {
 
     // Construct a HandlerContext with table_catalog == nullptr to verify
     // AdminHandler short-circuits with a clear error instead of segfaulting.
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = nullptr,
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = "/tmp",
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-        .cache_manager = nullptr,
-        .variable_manager = nullptr,
-    });
+    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
+        *stats_, config_.get(), "/tmp", dump_load_in_progress_, dump_save_in_progress_, optimization_in_progress_,
+        replication_paused_for_dump_));
   }
 
   std::unique_ptr<config::Config> config_;

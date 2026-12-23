@@ -52,6 +52,7 @@
 // ArmWrite/Unregister bookkeeping without a live poll thread racing the
 // test's own direct OnReadable()/OnWritable() calls.
 #include "mock_event_multiplexer.h"
+#include "support/handler_context.h"
 
 using namespace mygramdb::server;
 using namespace mygramdb::index;
@@ -128,7 +129,7 @@ static ReadOverflowResult DriveReadOverflow(ReactorConnection& conn, int peer_fd
 
     const bool keep_registered = conn.OnReadable();
     if (conn.IsClosing()) {
-      return {.detected = true, .keep_registered = keep_registered};
+      return {/*detected=*/true, keep_registered};
     }
     std::this_thread::yield();
   }
@@ -202,20 +203,9 @@ struct DispatcherHarness {
   void Build() {
     stats = std::make_unique<ServerStats>();
     catalog = std::make_unique<TableCatalog>(table_contexts);
-    hctx = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = catalog.get(),
-        .stats = *stats,
-        .full_config = nullptr,
-        .dump_dir = "",
-        .dump_load_in_progress = dump_load,
-        .dump_save_in_progress = dump_save,
-        .optimization_in_progress = optimization,
-        .replication_paused_for_dump = repl_paused,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-        .cache_manager = nullptr,
-    });
+    hctx = std::make_unique<HandlerContext>(
+        mygramdb::testing::MakeHandlerContext(*stats, nullptr, "", dump_load, dump_save, optimization, repl_paused));
+    hctx->table_catalog = catalog.get();
     ServerConfig cfg;
     cfg.default_limit = 100;
     cfg.max_query_length = 10000;

@@ -39,6 +39,7 @@
 #include "server/server_types.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/handler_context.h"
 #include "support/initial_load_reasons.h"
 #include "support/network_test_utils.h"
 #ifdef USE_MYSQL
@@ -119,33 +120,27 @@ class ReadinessAgreementTest : public ::testing::Test {
     http_config.write_timeout_sec = 5;
     http_config.allow_cidrs = {"127.0.0.1/32"};
 
+    InitialDataHooks initial_data;
+    initial_data.is_ready = [this]() { return data_initialized_.load(std::memory_order_acquire); };
     server_ = std::make_unique<HttpServer>(
         http_config, table_contexts_, config_.get(), &binlog_reader_, cache_manager_.get(), &loading_, stats_.get(),
         nullptr, &replication_paused_for_dump_, SyncManager(), std::function<bool(const std::string&)>{},
-        std::function<bool()>{},
-        InitialDataHooks{.is_ready = [this]() { return data_initialized_.load(std::memory_order_acquire); }});
+        std::function<bool()>{}, std::move(initial_data));
     auto started = server_->Start();
     if (!started) {
       ASSERT_TRUE(started.has_value()) << "HTTP server failed to start: " << started.error().to_string();
     }
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = "/tmp",
-        .dump_load_in_progress = loading_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-        .binlog_reader = &binlog_reader_,
+    handler_ctx_ = std::make_unique<HandlerContext>(
+        mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp", loading_, dump_save_in_progress_,
+                                              optimization_in_progress_, replication_paused_for_dump_));
+    handler_ctx_->table_catalog = table_catalog_.get();
+    handler_ctx_->binlog_reader = &binlog_reader_;
 #ifdef USE_MYSQL
-        .sync_manager = SyncManager(),
+    handler_ctx_->sync_manager = SyncManager();
 #endif
-        .cache_manager = cache_manager_.get(),
-        .initial_data =
-            InitialDataHooks{.is_ready = [this]() { return data_initialized_.load(std::memory_order_acquire); }},
-    });
+    handler_ctx_->cache_manager = cache_manager_.get();
+    handler_ctx_->initial_data.is_ready = [this]() { return data_initialized_.load(std::memory_order_acquire); };
     admin_handler_ = std::make_unique<AdminHandler>(*handler_ctx_);
 
     WaitForServer();

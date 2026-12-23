@@ -22,6 +22,7 @@
 #include "server/server_stats.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/handler_context.h"
 #include "support/log_capture.h"
 #include "utils/secure_compare.h"
 
@@ -67,20 +68,10 @@ class AuthLogRedactionTest : public ::testing::Test {
     table_contexts_["posts"] = table_context_.get();
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
 
-    ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = stats_,
-        .full_config = nullptr,
-        .dump_dir = "",
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-        .cache_manager = nullptr,
-    });
+    ctx_ = std::make_unique<HandlerContext>(
+        mygramdb::testing::MakeHandlerContext(stats_, nullptr, "", dump_load_in_progress_, dump_save_in_progress_,
+                                              optimization_in_progress_, replication_paused_for_dump_));
+    ctx_->table_catalog = table_catalog_.get();
 
     ServerConfig config;
     config.default_limit = 100;
