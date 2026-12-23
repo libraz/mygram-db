@@ -403,6 +403,12 @@ bool SpecificationKeepsRows(StatementCursor& cursor) {
     cursor.SkipToComma();
     return true;
   }
+  // How the statement runs, not what it does to rows.
+  if (cursor.Accept("ALGORITHM") || cursor.Accept("LOCK")) {
+    cursor.AcceptPunct('=');
+    cursor.Skip(1);
+    return true;
+  }
   bool any_option = false;
   while (cursor.Accept("COMMENT") || cursor.Accept("AUTO_INCREMENT")) {
     cursor.AcceptPunct('=');

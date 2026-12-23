@@ -252,6 +252,8 @@ TEST(DdlClassifierTest, AlterIgnoreIsRowsReplacedUnlessEverySpecificationKeepsRo
            "ADD COLUMN note ENUM('a', 'b'), ADD KEY (note), MODIFY code VARCHAR(4)",
            "ADD (note TEXT, size DECIMAL(4, 2)), COLLATE = utf8mb4_bin",
            "DROP COLUMN note, CHANGE code code INT, COMMENT = 'x'",
+           "MODIFY code VARCHAR(4), ALGORITHM=COPY",
+           "LOCK=NONE, ADD UNIQUE (code)",
        }) {
     ExpectDDL(std::string("ALTER IGNORE TABLE articles ") + specification, DDLType::kRowsReplaced, config);
   }
@@ -277,6 +279,9 @@ TEST(DdlClassifierTest, AlterIgnoreIsRowsReplacedUnlessEverySpecificationKeepsRo
            "ADD PARTITION (PARTITION p1 VALUES LESS THAN (20), PARTITION p2 VALUES LESS THAN (30))",
            "COMMENT='MODIFY code INT, COLLATE x' AUTO_INCREMENT 5",
            "ADD COLUMN note TEXT, DROP COLUMN size, ADD KEY (note), COMMENT = 'x'",
+           "ADD COLUMN note TEXT, ALGORITHM=INPLACE",
+           "LOCK NONE, ADD KEY (note)",
+           "ADD INDEX note_key (note), ALGORITHM = INPLACE, LOCK = NONE",
        }) {
     ExpectDDL(std::string("ALTER IGNORE TABLE articles ") + specification, DDLType::kAlter, config);
   }
