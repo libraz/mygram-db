@@ -7,6 +7,7 @@ add_library(mygramdb_app STATIC
   exit_status.cpp
   server_orchestrator.cpp
   startup_loader.cpp
+  startup_restore.cpp
   signal_manager.cpp
   surface_descriptor.cpp
 )

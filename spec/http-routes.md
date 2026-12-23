@@ -435,8 +435,9 @@ When `status` is `"not_ready"`, the first matching condition determines `reason`
 |---|---|---|
 | 1a | `Initial load failed and needs operator action` | At least one uninitialized table has reached the end of automatic loading without success |
 | 1b | `Initial load failed and will be retried` | Initial data is incomplete and the automatic loader is in failure backoff or waiting after a memory or worker-thread refusal |
-| 1c | `Initial load is in progress` | Initial data is incomplete and the automatic loader is active |
-| 1d | `Initial data has not been loaded` | Initial data is incomplete and no automatic load is active |
+| 1c | `Dump restore is in progress` | Initial data is incomplete and the startup dump is being restored or its replication catch-up is running |
+| 1d | `Initial load is in progress` | Initial data is incomplete and the automatic loader is active |
+| 1e | `Initial data has not been loaded` | Initial data is incomplete and no automatic load is active |
 | 2 | `Server is loading` | A dump load is in progress |
 | 3 | `Replication stopped due to an incompatible schema` | `HasSchemaIncompatibleError()` |
 | 4 | The reader error code's description | `GetLastError()` is non-empty |

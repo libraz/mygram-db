@@ -54,6 +54,9 @@ void StartupLoader::Start() {
     return;
   }
   started_ = true;
+  if (deps_.restore_dump) {
+    phase_ = InitialLoadPhase::kRestoringDump;
+  }
   thread_ = std::thread([this]() { Run(); });
 }
 
@@ -110,7 +113,17 @@ void StartupLoader::SetPhase(InitialLoadPhase phase) {
   phase_ = phase;
 }
 
+bool StartupLoader::StopRequested() const {
+  std::lock_guard<std::mutex> lock(mutex_);
+  return stop_requested_;
+}
+
 void StartupLoader::Run() {
+  if (deps_.restore_dump) {
+    if (StopRequested() || !deps_.restore_dump([this]() { return StopRequested(); })) {
+      return;
+    }
+  }
   for (const auto& table : tables_) {
     if (!LoadTable(table)) {
       return;
@@ -123,11 +136,8 @@ bool StartupLoader::LoadTable(const std::string& table) {
   int budget_used = 0;
   SetPhase(InitialLoadPhase::kInProgress);
   while (true) {
-    {
-      std::lock_guard<std::mutex> lock(mutex_);
-      if (stop_requested_) {
-        return false;
-      }
+    if (StopRequested()) {
+      return false;
     }
     if (deps_.is_table_initialized(table)) {
       return true;

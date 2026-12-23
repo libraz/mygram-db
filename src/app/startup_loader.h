@@ -1,7 +1,8 @@
 /**
  * @file startup_loader.h
- * @brief Loads every uninitialized table after the server listens, one SYNC at a time
+ * @brief Restores the startup dump, then loads every uninitialized table, after the server listens
  *
+ * Tables the optional dump restore leaves uninitialized are loaded one SYNC at a time.
  * The loader starts each table's SYNC with SyncOrigin::kStartupLoader and
  * waits for that run's outcome on its own condition variable; it never waits
  * inside the SYNC manager. Outcomes of operator-started runs only wake it so
@@ -55,6 +56,8 @@ struct StartupLoaderDeps {
   std::function<mygram::utils::Expected<void, mygram::utils::Error>(const std::string& table)> start_sync;
   /// Required. Whether @p table already has initial data.
   std::function<bool(const std::string& table)> is_table_initialized;
+  /// Optional. Restore the startup dump until @p cancelled turns true; returns false when the loader must end.
+  std::function<bool(const std::function<bool()>& cancelled)> restore_dump;
   /// Timed wait; returns false once stop is requested. Empty: the loader's own condition variable.
   std::function<bool(std::chrono::milliseconds)> wait;
 };
@@ -80,11 +83,13 @@ class StartupLoader {
   /// SYNC outcome observer: queues the loader's own outcomes, only wakes for the rest; ignored before Start.
   void OnSyncOutcome(const server::SyncOutcome& outcome);
 
-  /// Phase derived now: kNeedsOperator > kRetryWait > kInProgress; kNotStarted while inactive.
+  /// Phase derived now: kRestoringDump first, then kNeedsOperator > kRetryWait > kInProgress; kNotStarted while
+  /// inactive.
   [[nodiscard]] server::InitialLoadPhase Phase() const;
 
  private:
   void Run();
+  [[nodiscard]] bool StopRequested() const;
   /// Load one table; returns false when the loader must end.
   bool LoadTable(const std::string& table);
   /// Wait @p duration, ending early once @p table is initialized; false once stop is requested.

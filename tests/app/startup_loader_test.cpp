@@ -143,6 +143,7 @@ class Harness {
     StartupLoaderDeps deps;
     deps.start_sync = [this](const std::string& table) { return StartSync(table); };
     deps.is_table_initialized = [this](const std::string& table) { return IsInit(table); };
+    deps.restore_dump = restore_dump;
     if (!real_wait) {
       deps.wait = [this](Ms d) { return Wait(d); };
     }
@@ -164,6 +165,7 @@ class Harness {
   std::vector<InitialLoadPhase> start_phases;
   int wait_false_at = -1;
   bool async_delivery = false;
+  std::function<bool(const std::function<bool()>& cancelled)> restore_dump;
   std::function<void()> on_wait;
   std::function<void(const std::string&)> on_start;
   std::atomic<int> started_calls{0};
@@ -681,6 +683,47 @@ TEST(StartupLoader, PhaseIsInProgressWhileTheLoadRuns) {
   h.Run({kT1});
   ASSERT_EQ(h.start_phases.size(), 1U);
   EXPECT_EQ(h.start_phases[0], InitialLoadPhase::kInProgress);
+}
+
+TEST(StartupLoader, DumpRestoreRunsBeforeTheFirstTableAndHasItsOwnPhase) {
+  Harness h;
+  InitialLoadPhase during = InitialLoadPhase::kNotStarted;
+  int calls_before = -1;
+  h.restore_dump = [&](const std::function<bool()>& cancelled) {
+    during = h.loader->Phase();
+    calls_before = h.started_calls.load();
+    EXPECT_FALSE(cancelled());
+    h.Init(kT1);
+    return true;
+  };
+  h.Script(kT2, {Done()});
+  h.Run({kT1, kT2});
+  EXPECT_EQ(during, InitialLoadPhase::kRestoringDump);
+  EXPECT_EQ(calls_before, 0);
+  EXPECT_EQ(h.calls, (std::vector<std::string>{kT2})) << "only the table the dump left empty is loaded";
+  EXPECT_EQ(h.start_phases[0], InitialLoadPhase::kInProgress);
+}
+
+TEST(StartupLoader, CancelledDumpRestoreLoadsNothingFromTheSource) {
+  Harness h;
+  h.restore_dump = [](const std::function<bool()>&) { return false; };
+  h.Run({kT1});
+  EXPECT_TRUE(h.calls.empty());
+}
+
+TEST(StartupLoader, RequestStopReachesARunningDumpRestore) {
+  Harness h;
+  std::atomic<bool> restoring{false};
+  h.restore_dump = [&](const std::function<bool()>& cancelled) {
+    restoring = true;
+    return !PollUntil(cancelled, std::chrono::seconds(10));
+  };
+  h.Make({kT1});
+  h.loader->Start();
+  ASSERT_TRUE(PollUntil([&] { return restoring.load(); }, std::chrono::seconds(10)));
+  h.loader->RequestStop();
+  h.loader->Join();
+  EXPECT_TRUE(h.calls.empty());
 }
 
 TEST(StartupLoader, NeedsOperatorOutranksRetryWait) {

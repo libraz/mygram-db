@@ -13,8 +13,9 @@
 
 namespace mygramdb::testing {
 
-inline constexpr std::array<std::pair<server::InitialLoadPhase, std::string_view>, 4> kInitialLoadPhaseReasons = {{
+inline constexpr std::array<std::pair<server::InitialLoadPhase, std::string_view>, 5> kInitialLoadPhaseReasons = {{
     {server::InitialLoadPhase::kNotStarted, "Initial data has not been loaded"},
+    {server::InitialLoadPhase::kRestoringDump, "Dump restore is in progress"},
     {server::InitialLoadPhase::kInProgress, "Initial load is in progress"},
     {server::InitialLoadPhase::kRetryWait, "Initial load failed and will be retried"},
     {server::InitialLoadPhase::kNeedsOperator, "Initial load failed and needs operator action"},

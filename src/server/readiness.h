@@ -17,7 +17,8 @@ namespace mygramdb::server {
 
 /// Where the initial load run after startup stands; selects the readiness reason while data is missing.
 enum class InitialLoadPhase : uint8_t {
-  kNotStarted,     ///< No startup load runs (manual mode, or a dump was restored)
+  kNotStarted,     ///< No startup load runs (manual mode)
+  kRestoringDump,  ///< The startup dump is being restored
   kInProgress,     ///< The startup load is running
   kRetryWait,      ///< The startup load failed or was refused and will try again
   kNeedsOperator,  ///< A table the startup load gave up on is still uninitialized

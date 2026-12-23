@@ -10,7 +10,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -22,6 +21,7 @@
 #include "app/startup_loader.h"
 #include "config/config.h"
 #include "mysql/binlog_reader_interface.h"
+#include "server/operation_coordinator.h"
 #include "server/server_types.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -70,46 +70,39 @@ class InitialDataReadinessTracker {
 };
 
 /**
- * @brief Decide whether server startup should invoke BinlogReader::Start().
+ * @brief Decide whether the reader starts before the server accepts clients.
  *
- * Empty GTID is a valid replication start position for a fresh MySQL instance,
- * so this gate must depend only on whether a reader was configured.
+ * With a startup dump restore the reader starts after it, from the dump's
+ * position. An empty start GTID is valid for a fresh MySQL instance and does
+ * not keep the reader from starting.
  */
-[[nodiscard]] bool ShouldStartBinlogReaderOnServerStart(const mysql::IBinlogReader* binlog_reader,
-                                                        std::string_view start_gtid);
+[[nodiscard]] bool ShouldStartBinlogReaderOnServerStart(const mysql::IBinlogReader* binlog_reader, bool restores_dump);
 
 /**
- * @brief Start replication during server startup.
+ * @brief Start replication once the startup dump restore has finished.
  *
- * A reader that cannot start is fatal, except after a startup dump restore:
- * the restored tables are already initialized and served, so the server keeps
- * running with replication stopped and the failure logged. REPLICATION START
- * resumes it once the cause is fixed.
+ * The server already listens, so a reader that cannot start is logged and the
+ * process keeps running with replication stopped and readiness at not ready.
  *
- * @param binlog_reader Configured reader
- * @param restored_from_dump Whether the tables were restored from a dump at startup
- * @return true if the reader started, false if it did not but startup continues, or the start error
+ * @param restored Whether the restore succeeded; selects the logged consequence
+ * @return Whether the reader started
  */
-[[nodiscard]] Expected<bool, mygram::utils::Error> StartBinlogReaderForStartup(mysql::IBinlogReader& binlog_reader,
-                                                                               bool restored_from_dump);
+[[nodiscard]] bool StartBinlogReaderAfterRestore(mysql::IBinlogReader& binlog_reader, bool restored);
 
 /**
- * @brief Apply the startup failure policy to the post-start replication catch-up.
+ * @brief Conclude the replication catch-up that follows a startup dump restore.
  *
- * A failed catch-up stops the reader. Like a reader that cannot start, it is
- * fatal except after a startup dump restore, where the server keeps serving
- * the restored tables as not ready with replication stopped. A wait cancelled by
- * shutdown is returned as kCancelled in both cases, so startup ends there.
+ * A failed catch-up stops the reader and is logged; the server keeps serving the
+ * restored tables as not ready. A wait cancelled by shutdown also stops the
+ * reader but is not reported as a failure.
  *
- * @param binlog_reader Started reader
- * @param restored_from_dump Whether the tables were restored from a dump at startup
  * @param target_gtid Position the reader had to apply
  * @param catchup_result Outcome of waiting for @p target_gtid, or the failure to capture it
- * @return true if caught up, false if catch-up failed but startup continues, or the catch-up error
+ * @return @p catchup_result
  */
-[[nodiscard]] Expected<bool, mygram::utils::Error> FinishStartupCatchup(
-    mysql::IBinlogReader& binlog_reader, bool restored_from_dump, std::string_view target_gtid,
-    const Expected<void, mygram::utils::Error>& catchup_result);
+Expected<void, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& binlog_reader,
+                                                          std::string_view target_gtid,
+                                                          const Expected<void, mygram::utils::Error>& catchup_result);
 
 /// A dump restored at startup.
 struct StartupDump {
@@ -124,10 +117,12 @@ struct StartupDump {
  * match the configuration, the MySQL source and, with replication, carry a GTID.
  *
  * @param expected_source_server_uuid UUID of the connected MySQL server
+ * @param before_replace Called once the dump is accepted, right before @p tables change
  */
 [[nodiscard]] Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
-    std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables);
+    std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables,
+    const std::function<void()>& before_replace = {});
 
 /**
  * @brief Collect configured table identities for MySQL reconnection validation.
@@ -208,12 +203,11 @@ Expected<void, mygram::utils::Error> ConnectWithStartupRetry(
  * @brief Resolve the configured replication start GTID.
  *
  * Query failures while resolving the latest position are fatal. `snapshot`
- * falls back to that latest position when no snapshot GTID is available, so
- * an uninitialized server never replays retained history from an empty set.
+ * starts from that latest position until a load or a restored dump sets its own,
+ * so an uninitialized server never replays retained history from an empty set.
  * An empty returned GTID remains valid for a genuinely fresh server.
  */
 Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::string_view start_from,
-                                                                        std::string_view snapshot_gtid,
                                                                         const LatestGtidProvider& latest_provider);
 
 /**
@@ -248,10 +242,10 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
  * Dependency Order:
  * 1. Table contexts (no dependencies)
  * 2. MySQL connection (independent)
- * 3. Startup dump restore (requires MySQL + table contexts)
- * 4. BinlogReader (requires MySQL + table contexts)
- * 5. TCP server (requires all above)
- * 6. HTTP server (requires TCP server's cache manager)
+ * 3. BinlogReader (requires MySQL + table contexts)
+ * 4. TCP server (requires all above)
+ * 5. HTTP server (requires TCP server's cache manager)
+ * 6. Startup loader thread: dump restore, then loads from MySQL (requires listening servers)
  */
 class ServerOrchestrator {
  public:
@@ -291,10 +285,9 @@ class ServerOrchestrator {
    * Initialization order:
    * 1. Table contexts (Index, DocumentStore)
    * 2. MySQL connection
-   * 3. Startup dump restore (if enabled)
-   * 4. BinlogReader initialization
-   * 5. TCP server initialization
-   * 6. HTTP server initialization (if enabled)
+   * 3. BinlogReader initialization
+   * 4. TCP server initialization
+   * 5. HTTP server initialization (if enabled)
    *
    * Note: This method does NOT start servers (use Start() for that)
    * The failure carries the kind that decides the process exit status.
@@ -306,11 +299,11 @@ class ServerOrchestrator {
    * @return Expected with void or error
    *
    * This method starts:
-   * - BinlogReader (if GTID available)
+   * - BinlogReader, unless a startup dump is restored first
    * - TCP server
    * - HTTP server (if enabled)
-   * - Startup loader thread, after both listen
-   * Every start failure is kRuntime.
+   * - Startup loader thread, after both listen; it restores the startup dump
+   * Every start failure is kRuntime. A failure on the loader thread does not end the process.
    */
   Expected<void, StartupFailure> Start();
 
@@ -345,8 +338,13 @@ class ServerOrchestrator {
   // Initialization steps
   Expected<void, mygram::utils::Error> InitializeTables();
   Expected<void, StartupFailure> InitializeMySQL();
-  Expected<void, mygram::utils::Error> RestoreStartupDump();
-  /// Whether the startup loader has tables to load; valid once RestoreStartupDump has run.
+#ifdef USE_MYSQL
+  /// Runs on the loader thread; returns false when shutdown cancelled it.
+  bool RestoreStartupDump(const std::function<bool()>& cancelled);
+  /// Fill every table from the startup dump; returns its GTID.
+  Expected<std::string, mygram::utils::Error> InstallStartupDump();
+#endif
+  /// Whether the startup loader has work: a dump to restore or tables to load.
   [[nodiscard]] bool StartupLoadRuns() const;
   Expected<void, mygram::utils::Error> InitializeBinlogReader();
   Expected<void, mygram::utils::Error> InitializeServers();
@@ -368,16 +366,13 @@ class ServerOrchestrator {
   InitialDataReadinessTracker initial_data_readiness_;
   // SYNC workers report to the loader until ~TcpServer drains them, so it outlives tcp_server_.
   std::unique_ptr<StartupLoader> startup_loader_;
+  // Points into tcp_server_; held from before accept until the loader thread takes it over.
+  server::OperationCoordinator::Token startup_restore_slot_;
   // ~ServerOrchestrator resets tcp_server_ before http_server_ and startup_loader_.
   std::unique_ptr<server::TcpServer> tcp_server_;
   std::unique_ptr<server::HttpServer> http_server_;
 
   // State
-  std::string snapshot_gtid_;                 ///< GTID of the restored startup dump
-  std::string snapshot_catchup_target_gtid_;  ///< Position captured after the startup dump restore
-  bool restored_from_dump_ = false;           ///< Tables came from the startup dump, not a MySQL snapshot
-  /// Why the catch-up target could not be captured after a startup dump restore.
-  std::optional<mygram::utils::Error> snapshot_catchup_target_error_;
   std::atomic<bool> initialized_{false};
   std::atomic<bool> started_{false};
   std::atomic<bool> listening_{false};

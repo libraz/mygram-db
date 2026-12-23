@@ -47,6 +47,8 @@ ReplicationAvailability ClassifyReplication(const ReadinessInputs& inputs) {
 
 std::string_view DescribeMissingInitialData(InitialLoadPhase phase) {
   switch (phase) {
+    case InitialLoadPhase::kRestoringDump:
+      return "Dump restore is in progress";
     case InitialLoadPhase::kInProgress:
       return "Initial load is in progress";
     case InitialLoadPhase::kRetryWait:

@@ -1,6 +1,6 @@
 /**
  * @file startup_catchup_test.cpp
- * @brief Shutdown during the post-start replication catch-up ends startup
+ * @brief Outcome of the replication catch-up after a startup dump restore
  */
 
 #include <gtest/gtest.h>
@@ -8,7 +8,6 @@
 #include <cstdint>
 #include <string>
 
-#include "app/application.h"
 #include "app/server_orchestrator.h"
 #include "mysql/binlog_reader_interface.h"
 #include "utils/error.h"
@@ -41,20 +40,17 @@ class RunningReader final : public mysql::IBinlogReader {
 
 }  // namespace
 
-TEST(StartupCatchupTest, ShutdownEndsStartupWhetherOrNotADumpWasRestored) {
+TEST(StartupCatchupTest, ShutdownDuringTheCatchupStopsTheReaderAndStaysACancellation) {
   const Expected<void, Error> cancelled =
       mygram::utils::MakeUnexpected(mygram::utils::MakeError(ErrorCode::kCancelled, "shutdown requested"));
-  for (const bool restored_from_dump : {false, true}) {
-    SCOPED_TRACE(restored_from_dump);
-    RunningReader reader;
-    ASSERT_TRUE(reader.Start());
+  RunningReader reader;
+  ASSERT_TRUE(reader.Start());
 
-    auto result = FinishStartupCatchup(reader, restored_from_dump, "uuid:1-10", cancelled);
+  auto result = FinishStartupCatchup(reader, "uuid:1-10", cancelled);
 
-    ASSERT_FALSE(result.has_value());
-    EXPECT_TRUE(IsGracefulStartupCancellation(result.error(), /*shutdown_requested=*/true));
-    EXPECT_FALSE(reader.IsRunning());
-  }
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), ErrorCode::kCancelled);
+  EXPECT_FALSE(reader.IsRunning());
 }
 
 }  // namespace mygramdb::app

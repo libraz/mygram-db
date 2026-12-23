@@ -363,21 +363,21 @@ TEST_F(DumpDirectoryValidationTest, RunLogsStartupAfterApplyingLoggingConfig) {
 TEST(ServerOrchestratorReplicationTest, EmptyGtidStillStartsConfiguredBinlogReader) {
   mygramdb::mysql::NullBinlogReader reader;
 
-  EXPECT_TRUE(mygramdb::app::ShouldStartBinlogReaderOnServerStart(&reader, ""));
-  EXPECT_TRUE(mygramdb::app::ShouldStartBinlogReaderOnServerStart(&reader, "uuid:1-10"));
-  EXPECT_FALSE(mygramdb::app::ShouldStartBinlogReaderOnServerStart(nullptr, ""));
+  EXPECT_TRUE(mygramdb::app::ShouldStartBinlogReaderOnServerStart(&reader, /*restores_dump=*/false));
+  EXPECT_FALSE(mygramdb::app::ShouldStartBinlogReaderOnServerStart(nullptr, /*restores_dump=*/false));
 }
 
-TEST(ServerOrchestratorReplicationTest, ReaderStartFailureAfterDumpRestoreKeepsTheServerRunning) {
+TEST(ServerOrchestratorReplicationTest, StartupDumpRestoreDefersTheBinlogReader) {
+  mygramdb::mysql::NullBinlogReader reader;
+
+  EXPECT_FALSE(mygramdb::app::ShouldStartBinlogReaderOnServerStart(&reader, /*restores_dump=*/true));
+}
+
+TEST(ServerOrchestratorReplicationTest, ReaderStartFailureAfterTheRestoreIsReportedWithoutEndingStartup) {
   mygramdb::mysql::NullBinlogReader failing_reader;  // Start() always fails
 
-  auto after_restore = mygramdb::app::StartBinlogReaderForStartup(failing_reader, /*restored_from_dump=*/true);
-  ASSERT_TRUE(after_restore.has_value()) << "restored data is served with replication stopped";
-  EXPECT_FALSE(*after_restore);
-
-  auto after_snapshot = mygramdb::app::StartBinlogReaderForStartup(failing_reader, /*restored_from_dump=*/false);
-  ASSERT_FALSE(after_snapshot.has_value()) << "without a restore there is nothing to serve";
-  EXPECT_EQ(after_snapshot.error().code(), mygram::utils::ErrorCode::kInternalError);
+  EXPECT_FALSE(mygramdb::app::StartBinlogReaderAfterRestore(failing_reader, /*restored=*/true));
+  EXPECT_FALSE(mygramdb::app::StartBinlogReaderAfterRestore(failing_reader, /*restored=*/false));
 
   class StartingReader final : public mygramdb::mysql::IBinlogReader {
    public:
@@ -390,12 +390,10 @@ TEST(ServerOrchestratorReplicationTest, ReaderStartFailureAfterDumpRestoreKeepsT
     uint64_t GetProcessedEvents() const override { return 0; }
     size_t GetQueueSize() const override { return 0; }
   } starting_reader;
-  auto started = mygramdb::app::StartBinlogReaderForStartup(starting_reader, /*restored_from_dump=*/true);
-  ASSERT_TRUE(started.has_value());
-  EXPECT_TRUE(*started);
+  EXPECT_TRUE(mygramdb::app::StartBinlogReaderAfterRestore(starting_reader, /*restored=*/true));
 }
 
-TEST(ServerOrchestratorReplicationTest, CatchupFailureAfterDumpRestoreKeepsTheServerRunningNotReady) {
+TEST(ServerOrchestratorReplicationTest, CatchupFailureAfterDumpRestoreStopsTheReader) {
   class RunningReader final : public mygramdb::mysql::IBinlogReader {
    public:
     mygram::utils::Expected<void, mygram::utils::Error> Start() override {
@@ -416,47 +414,17 @@ TEST(ServerOrchestratorReplicationTest, CatchupFailureAfterDumpRestoreKeepsTheSe
   const mygram::utils::Expected<void, mygram::utils::Error> stalled = mygram::utils::MakeUnexpected(
       mygram::utils::MakeError(mygram::utils::ErrorCode::kTimeout, "no replication progress"));
 
-  RunningReader after_restore_reader;
-  ASSERT_TRUE(after_restore_reader.Start());
-  auto after_restore =
-      mygramdb::app::FinishStartupCatchup(after_restore_reader, /*restored_from_dump=*/true, "uuid:1-10", stalled);
-  ASSERT_TRUE(after_restore.has_value()) << "restored data is served with replication stopped";
-  EXPECT_FALSE(*after_restore);
-  EXPECT_FALSE(after_restore_reader.IsRunning()) << "a stopped reader keeps readiness at not ready";
-
-  RunningReader after_snapshot_reader;
-  ASSERT_TRUE(after_snapshot_reader.Start());
-  auto after_snapshot =
-      mygramdb::app::FinishStartupCatchup(after_snapshot_reader, /*restored_from_dump=*/false, "uuid:1-10", stalled);
-  ASSERT_FALSE(after_snapshot.has_value()) << "a MySQL snapshot that cannot catch up still aborts startup";
-  EXPECT_EQ(after_snapshot.error().code(), mygram::utils::ErrorCode::kTimeout);
-  EXPECT_FALSE(after_snapshot_reader.IsRunning());
-
-  // A catch-up target that could not be captured after the restore follows the same policy.
-  const mygram::utils::Expected<void, mygram::utils::Error> target_unavailable = mygram::utils::MakeUnexpected(
-      mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLQueryFailed, "latest GTID query failed"));
-  RunningReader target_after_restore_reader;
-  ASSERT_TRUE(target_after_restore_reader.Start());
-  auto target_after_restore = mygramdb::app::FinishStartupCatchup(target_after_restore_reader,
-                                                                  /*restored_from_dump=*/true, "", target_unavailable);
-  ASSERT_TRUE(target_after_restore.has_value()) << "restored data is served with replication stopped";
-  EXPECT_FALSE(*target_after_restore);
-  EXPECT_FALSE(target_after_restore_reader.IsRunning());
-
-  RunningReader target_after_snapshot_reader;
-  ASSERT_TRUE(target_after_snapshot_reader.Start());
-  auto target_after_snapshot =
-      mygramdb::app::FinishStartupCatchup(target_after_snapshot_reader,
-                                          /*restored_from_dump=*/false, "", target_unavailable);
-  ASSERT_FALSE(target_after_snapshot.has_value());
-  EXPECT_EQ(target_after_snapshot.error().code(), mygram::utils::ErrorCode::kMySQLQueryFailed);
+  RunningReader stalled_reader;
+  ASSERT_TRUE(stalled_reader.Start());
+  auto after_stall = mygramdb::app::FinishStartupCatchup(stalled_reader, "uuid:1-10", stalled);
+  ASSERT_FALSE(after_stall.has_value());
+  EXPECT_EQ(after_stall.error().code(), mygram::utils::ErrorCode::kTimeout);
+  EXPECT_FALSE(stalled_reader.IsRunning()) << "a stopped reader keeps readiness at not ready";
 
   RunningReader caught_up_reader;
   ASSERT_TRUE(caught_up_reader.Start());
-  auto caught_up = mygramdb::app::FinishStartupCatchup(caught_up_reader, /*restored_from_dump=*/true, "uuid:1-10",
-                                                       mygram::utils::Expected<void, mygram::utils::Error>{});
-  ASSERT_TRUE(caught_up.has_value());
-  EXPECT_TRUE(*caught_up);
+  EXPECT_TRUE(mygramdb::app::FinishStartupCatchup(caught_up_reader, "uuid:1-10",
+                                                  mygram::utils::Expected<void, mygram::utils::Error>{}));
   EXPECT_TRUE(caught_up_reader.IsRunning());
 }
 
@@ -485,9 +453,8 @@ TEST(ServerOrchestratorReplicationTest, CollectRequiredTablesUsesConfiguredDatab
 }
 
 TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidUsesLatestProvider) {
-  auto result = mygramdb::app::ResolveReplicationStartGtid("latest", "snapshot-gtid", []() {
-    return mygram::utils::Expected<std::string, mygram::utils::Error>("uuid:1-10");
-  });
+  auto result = mygramdb::app::ResolveReplicationStartGtid(
+      "latest", []() { return mygram::utils::Expected<std::string, mygram::utils::Error>("uuid:1-10"); });
 
   ASSERT_TRUE(result) << result.error().to_string();
   EXPECT_EQ(*result, "uuid:1-10");
@@ -495,15 +462,15 @@ TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidUsesLatestPro
 
 TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidAllowsEmptyLatestGtid) {
   auto result = mygramdb::app::ResolveReplicationStartGtid(
-      "latest", "snapshot-gtid", []() { return mygram::utils::Expected<std::string, mygram::utils::Error>(""); });
+      "latest", []() { return mygram::utils::Expected<std::string, mygram::utils::Error>(""); });
 
   ASSERT_TRUE(result) << result.error().to_string();
   EXPECT_EQ(*result, "");
 }
 
-TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidUsesLatestWhenSnapshotGtidIsUnavailable) {
+TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidUsesLatestForSnapshot) {
   bool latest_called = false;
-  auto result = mygramdb::app::ResolveReplicationStartGtid("snapshot", "", [&latest_called]() {
+  auto result = mygramdb::app::ResolveReplicationStartGtid("snapshot", [&latest_called]() {
     latest_called = true;
     return mygram::utils::Expected<std::string, mygram::utils::Error>("uuid:1-10");
   });
@@ -513,8 +480,8 @@ TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidUsesLatestWhe
   EXPECT_EQ(*result, "uuid:1-10");
 }
 
-TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidPropagatesMissingSnapshotLatestQueryError) {
-  auto result = mygramdb::app::ResolveReplicationStartGtid("snapshot", "", []() {
+TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidPropagatesLatestQueryErrorForSnapshot) {
+  auto result = mygramdb::app::ResolveReplicationStartGtid("snapshot", []() {
     return mygram::utils::MakeUnexpected(
         mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLQueryFailed, "GTID query failed"));
   });
@@ -524,7 +491,7 @@ TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidPropagatesMis
 }
 
 TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidPropagatesLatestQueryError) {
-  auto result = mygramdb::app::ResolveReplicationStartGtid("latest", "snapshot-gtid", []() {
+  auto result = mygramdb::app::ResolveReplicationStartGtid("latest", []() {
     return mygram::utils::MakeUnexpected(
         mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLQueryFailed, "SHOW BINARY LOG STATUS failed"));
   });
@@ -534,18 +501,14 @@ TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidPropagatesLat
   EXPECT_NE(result.error().message().find("SHOW BINARY LOG STATUS failed"), std::string::npos);
 }
 
-TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidKeepsSnapshotAndExplicitGtid) {
+TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidKeepsExplicitGtid) {
   bool latest_called = false;
   auto latest_provider = [&latest_called]() {
     latest_called = true;
     return mygram::utils::Expected<std::string, mygram::utils::Error>("latest");
   };
 
-  auto snapshot_result = mygramdb::app::ResolveReplicationStartGtid("snapshot", "snapshot-gtid", latest_provider);
-  ASSERT_TRUE(snapshot_result) << snapshot_result.error().to_string();
-  EXPECT_EQ(*snapshot_result, "snapshot-gtid");
-
-  auto explicit_result = mygramdb::app::ResolveReplicationStartGtid("gtid=uuid:7", "snapshot-gtid", latest_provider);
+  auto explicit_result = mygramdb::app::ResolveReplicationStartGtid("gtid=uuid:7", latest_provider);
   ASSERT_TRUE(explicit_result) << explicit_result.error().to_string();
   EXPECT_EQ(*explicit_result, "uuid:7");
   EXPECT_FALSE(latest_called);

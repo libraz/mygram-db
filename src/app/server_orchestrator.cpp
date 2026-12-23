@@ -13,10 +13,13 @@
 #include <exception>
 #include <filesystem>
 #include <functional>
+#include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <unordered_map>
 
 #include "app/signal_manager.h"
+#include "app/startup_restore.h"
 #include "cache/cache_manager.h"
 #include "config/runtime_variable_manager.h"
 #include "mysql/connection_validator.h"
@@ -121,47 +124,45 @@ Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const Server
   return first_error;
 }
 
-bool ShouldStartBinlogReaderOnServerStart(const mysql::IBinlogReader* binlog_reader, std::string_view start_gtid) {
-  (void)start_gtid;
-  return binlog_reader != nullptr;
+bool ShouldStartBinlogReaderOnServerStart(const mysql::IBinlogReader* binlog_reader, bool restores_dump) {
+  return binlog_reader != nullptr && !restores_dump;
 }
 
-Expected<bool, mygram::utils::Error> StartBinlogReaderForStartup(mysql::IBinlogReader& binlog_reader,
-                                                                 bool restored_from_dump) {
+bool StartBinlogReaderAfterRestore(mysql::IBinlogReader& binlog_reader, bool restored) {
   auto start_result = binlog_reader.Start();
   if (start_result) {
+    mygram::utils::StructuredLog()
+        .Event("binlog_replication_started")
+        .Field("gtid", binlog_reader.GetCurrentGTID())
+        .Info();
     return true;
-  }
-  if (!restored_from_dump) {
-    return mygram::utils::MakeUnexpected(start_result.error());
   }
   mygram::utils::StructuredLog()
       .Event("binlog_replication_start_failed")
       .Field("after", "startup_dump_restore")
-      .Field("action", "serving_restored_data_with_replication_stopped")
+      .Field("action", restored ? "serving_restored_data_with_replication_stopped"
+                                : "loading_from_mysql_with_replication_stopped")
       .FieldError(start_result.error())
       .Error();
   return false;
 }
 
-Expected<bool, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& binlog_reader, bool restored_from_dump,
+Expected<void, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& binlog_reader,
                                                           std::string_view target_gtid,
                                                           const Expected<void, mygram::utils::Error>& catchup_result) {
   if (catchup_result) {
-    return true;
+    return {};
   }
   binlog_reader.Stop();
-  if (catchup_result.error().code() == mygram::utils::ErrorCode::kCancelled) {
-    return mygram::utils::MakeUnexpected(catchup_result.error());
+  if (catchup_result.error().code() != mygram::utils::ErrorCode::kCancelled) {
+    mygram::utils::StructuredLog()
+        .Event("startup_replication_catchup_failed")
+        .Field("target_gtid", target_gtid)
+        .FieldError(catchup_result.error())
+        .Field("action", "serving_restored_data_with_replication_stopped")
+        .Error();
   }
-  auto log = mygram::utils::StructuredLog();
-  log.Event("startup_replication_catchup_failed").Field("target_gtid", target_gtid).FieldError(catchup_result.error());
-  if (!restored_from_dump) {
-    log.Error();
-    return mygram::utils::MakeUnexpected(catchup_result.error());
-  }
-  log.Field("after", "startup_dump_restore").Field("action", "serving_restored_data_with_replication_stopped").Error();
-  return false;
+  return mygram::utils::MakeUnexpected(catchup_result.error());
 }
 
 std::vector<mysql::ConnectionValidator::RequiredTable> CollectRequiredTables(
@@ -179,21 +180,8 @@ std::vector<mysql::ConnectionValidator::RequiredTable> CollectRequiredTables(
 }
 
 Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::string_view start_from,
-                                                                        std::string_view snapshot_gtid,
                                                                         const LatestGtidProvider& latest_provider) {
-  if (start_from == "snapshot") {
-    if (!snapshot_gtid.empty()) {
-      return std::string(snapshot_gtid);
-    }
-    if (!latest_provider) {
-      return mygram::utils::MakeUnexpected(
-          mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLQueryFailed,
-                                   "latest GTID provider is not configured for missing snapshot position"));
-    }
-    return latest_provider();
-  }
-
-  if (start_from == "latest") {
+  if (start_from == "snapshot" || start_from == "latest") {
     if (!latest_provider) {
       return mygram::utils::MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLQueryFailed,
                                                                     "latest GTID provider is not configured"));
@@ -243,20 +231,14 @@ Expected<void, StartupFailure> ServerOrchestrator::Initialize() {
     return mysql_result;
   }
 
-  // Step 3: Restore the startup dump (if enabled)
-  auto restore_result = RestoreStartupDump();
-  if (!restore_result) {
-    return MakeStartupFailure(restore_result.error(), StartupFailureKind::kRuntime);
-  }
-
-  // Step 4: Initialize BinlogReader
+  // Step 3: Initialize BinlogReader
   auto binlog_result = InitializeBinlogReader();
   if (!binlog_result) {
     return MakeStartupFailure(binlog_result.error(), StartupFailureKind::kRuntime);
   }
 #endif
 
-  // Step 5: Build the startup loader before the servers that report SYNC outcomes to it
+  // Step 4: Build the startup loader before the servers that report SYNC outcomes to it
   std::vector<std::string> startup_tables;
   StartupLoaderDeps loader_deps;
 #ifdef USE_MYSQL
@@ -273,13 +255,16 @@ Expected<void, StartupFailure> ServerOrchestrator::Initialize() {
     }
     return {};
   };
+  if (deps_.config.dump.load_on_startup) {
+    loader_deps.restore_dump = [this](const std::function<bool()>& cancelled) { return RestoreStartupDump(cancelled); };
+  }
 #endif
   loader_deps.is_table_initialized = [this](const std::string& table) {
     return initial_data_readiness_.IsTableInitialized(table);
   };
   startup_loader_ = std::make_unique<StartupLoader>(std::move(startup_tables), std::move(loader_deps));
 
-  // Step 6: Initialize servers
+  // Step 5: Initialize servers
   auto servers_result = InitializeServers();
   if (!servers_result) {
     return MakeStartupFailure(servers_result.error(), StartupFailureKind::kRuntime);
@@ -331,31 +316,28 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::StartInt
     RegisterRuntimeCallbacks();
 
 #ifdef USE_MYSQL
+    if (deps_.config.dump.load_on_startup) {
+      // Taken before any client is accepted, so no command can start replication or fill a table first.
+      auto slot = tcp_server_->GetOperationCoordinator()->Acquire(
+          server::LongOperation::kDumpLoad, "restore the startup dump", deps_.config.dump.default_filename);
+      if (!slot) {
+        return mygram::utils::MakeUnexpected(slot.error());
+      }
+      startup_restore_slot_ = std::move(*slot);
+    }
+
     // Start only after the query cache and runtime callbacks are wired. This
     // closes the window where row events could be applied before invalidation
     // reached the cache, while TCP dispatch is still gated.
-    if (ShouldStartBinlogReaderOnServerStart(binlog_reader_.get(), snapshot_gtid_)) {
-      auto start_result = StartBinlogReaderForStartup(*binlog_reader_, restored_from_dump_);
+    if (ShouldStartBinlogReaderOnServerStart(binlog_reader_.get(), deps_.config.dump.load_on_startup)) {
+      auto start_result = binlog_reader_->Start();
       if (!start_result) {
         return mygram::utils::MakeUnexpected(start_result.error());
       }
-      if (*start_result) {
-        mygram::utils::StructuredLog().Event("binlog_replication_started").Field("gtid", snapshot_gtid_).Info();
-
-        Expected<void, Error> catchup_result;
-        if (snapshot_catchup_target_error_.has_value()) {
-          catchup_result = mygram::utils::MakeUnexpected(*snapshot_catchup_target_error_);
-        } else {
-          catchup_result = mysql::WaitForAppliedPosition(*binlog_reader_, snapshot_catchup_target_gtid_,
-                                                         kSnapshotCatchupTimeout, std::chrono::milliseconds(10),
-                                                         []() { return SignalManager::IsShutdownRequested(); });
-        }
-        auto caught_up =
-            FinishStartupCatchup(*binlog_reader_, restored_from_dump_, snapshot_catchup_target_gtid_, catchup_result);
-        if (!caught_up) {
-          return mygram::utils::MakeUnexpected(caught_up.error());
-        }
-      }
+      mygram::utils::StructuredLog()
+          .Event("binlog_replication_started")
+          .Field("gtid", binlog_reader_->GetCurrentGTID())
+          .Info();
     }
 #endif
     return {};
@@ -412,6 +394,7 @@ void ServerOrchestrator::LogServerReadyOnce() {
 }
 
 void ServerOrchestrator::RollbackPartialStartup() noexcept {
+  startup_restore_slot_.Release();
   ServerShutdownActions actions;
   if (http_server_ && http_server_->IsRunning()) {
     actions.stop_http_server = [this]() { http_server_->Stop(); };
@@ -437,6 +420,8 @@ Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
     startup_loader_->RequestStop();
     startup_loader_->Join();
   }
+  // Still held when the loader stopped before its restore; the TCP server waits for it to drain.
+  startup_restore_slot_.Release();
 
   ServerShutdownActions actions;
   if (http_server_ && http_server_->IsRunning()) {
@@ -667,7 +652,8 @@ Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
 
 Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
-    std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables) {
+    std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables,
+    const std::function<void()>& before_replace) {
   auto filepath = server::ResolveDumpFilepath(config.dump.default_filename, dump_dir);
   if (!filepath) {
     return mygram::utils::MakeUnexpected(filepath.error());
@@ -703,6 +689,9 @@ Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
               mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpReadError,
                                        "startup dump has no GTID from which replication can resume"));
         }
+        if (before_replace) {
+          before_replace();
+        }
         return {};
       },
       storage::dump_v2::RestoreLimits{
@@ -715,73 +704,121 @@ Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
   return dump;
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::RestoreStartupDump() {
 #ifdef USE_MYSQL
-  if (deps_.config.dump.load_on_startup) {
-    const std::string& filename = deps_.config.dump.default_filename;
-    mygram::utils::StructuredLog()
-        .Event("startup_dump_load_starting")
-        .Field("filepath", (std::filesystem::path(deps_.dump_dir) / filename).string())
-        .Info();
+bool ServerOrchestrator::RestoreStartupDump(const std::function<bool()>& cancelled) {
+  const auto stopping = [&cancelled]() { return cancelled() || SignalManager::IsShutdownRequested(); };
 
+  // Released on return, so the load from MySQL that may follow can take the slot.
+  const server::OperationCoordinator::Token slot = std::move(startup_restore_slot_);
+
+  bool restored = false;
+  StartupRestoreSteps steps;
+  steps.read_dump = [this, &restored]() {
+    auto dump = InstallStartupDump();
+    restored = dump.has_value();
+    return dump;
+  };
+  if (binlog_reader_) {
+    steps.set_position = [this](const std::string& gtid) { binlog_reader_->SetCurrentGTID(gtid); };
+    steps.start_reader = [this, &restored]() { return StartBinlogReaderAfterRestore(*binlog_reader_, restored); };
+    steps.catch_up = [this, &stopping]() -> Expected<void, Error> {
+      const auto target = mysql_connection_->GetLatestGTID();
+      if (!target) {
+        return FinishStartupCatchup(*binlog_reader_, "", mygram::utils::MakeUnexpected(target.error()));
+      }
+      return FinishStartupCatchup(*binlog_reader_, *target,
+                                  mysql::WaitForAppliedPosition(*binlog_reader_, *target, kSnapshotCatchupTimeout,
+                                                                std::chrono::milliseconds(10), stopping));
+    };
+  }
+  steps.mark_initialized = [this]() {
+    for (const auto& [table_name, table_ctx] : table_contexts_) {
+      (void)table_ctx;
+      initial_data_readiness_.MarkTableInitialized(table_name);
+    }
+    LogServerReadyOnce();
+  };
+  return RunStartupRestore(steps);
+}
+
+Expected<std::string, mygram::utils::Error> ServerOrchestrator::InstallStartupDump() {
+  const std::string configured_path =
+      (std::filesystem::path(deps_.dump_dir) / deps_.config.dump.default_filename).string();
+  mygram::utils::StructuredLog().Event("startup_dump_load_starting").Field("filepath", configured_path).Info();
+
+  const auto install = [this]() -> Expected<StartupDump, Error> {
+    auto source_uuid = mysql_connection_->GetServerUUID();
+    if (!source_uuid) {
+      return mygram::utils::MakeUnexpected(source_uuid.error());
+    }
     std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>> dump_contexts;
     dump_contexts.reserve(table_contexts_.size());
     for (const auto& [table_name, table_ctx] : table_contexts_) {
       dump_contexts.emplace(table_name, std::make_pair(table_ctx->index.get(), table_ctx->doc_store.get()));
     }
-    auto source_uuid = mysql_connection_->GetServerUUID();
-    auto restored = source_uuid ? ReadStartupDump(deps_.config, deps_.dump_dir, *source_uuid, dump_contexts)
-                                : Expected<StartupDump, Error>(mygram::utils::MakeUnexpected(source_uuid.error()));
-
-    if (restored) {
-      snapshot_gtid_ = restored->gtid;
-      restored_from_dump_ = true;
+    // Held only while the tables are replaced: INFO and /metrics wait on these locks.
+    std::vector<std::unique_lock<std::shared_mutex>> generation_locks;
+    generation_locks.reserve(table_contexts_.size());
+    auto dump = ReadStartupDump(deps_.config, deps_.dump_dir, *source_uuid, dump_contexts, [&]() {
       for (const auto& [table_name, table_ctx] : table_contexts_) {
-        auto all_doc_ids = table_ctx->doc_store->GetAllDocIds();
-        auto all_texts = table_ctx->doc_store->GetNormalizedTextBatch(all_doc_ids);
-        uint64_t total_length = 0;
-        uint64_t doc_count = 0;
-        for (const auto& text : all_texts) {
-          if (text.has_value() && !text->empty()) {
-            total_length += mygram::utils::CountCodePoints(*text);
-            ++doc_count;
-          }
-        }
-        table_ctx->bm25_stats.SetCorpusStats(total_length, doc_count);
-        initial_data_readiness_.MarkTableInitialized(table_name);
+        (void)table_name;
+        generation_locks.emplace_back(*table_ctx->generation_mutex);
       }
-
-      if (deps_.config.replication.enable && !table_contexts_.empty()) {
-        auto catchup_target = mysql_connection_->GetLatestGTID();
-        if (catchup_target) {
-          snapshot_catchup_target_gtid_ = *catchup_target;
-        } else {
-          // Decided by FinishStartupCatchup once the reader exists, like a failed catch-up wait.
-          snapshot_catchup_target_error_ = catchup_target.error();
-        }
-      }
-      mygram::utils::StructuredLog()
-          .Event("startup_dump_load_completed")
-          .Field("filepath", restored->filepath)
-          .Field("gtid", snapshot_gtid_)
-          .Info();
-      return {};
+    });
+    generation_locks.clear();
+    if (!dump) {
+      return dump;
     }
+    for (const auto& [table_name, table_ctx] : table_contexts_) {
+      (void)table_name;
+      auto all_doc_ids = table_ctx->doc_store->GetAllDocIds();
+      auto all_texts = table_ctx->doc_store->GetNormalizedTextBatch(all_doc_ids);
+      uint64_t total_length = 0;
+      uint64_t doc_count = 0;
+      for (const auto& text : all_texts) {
+        if (text.has_value() && !text->empty()) {
+          total_length += mygram::utils::CountCodePoints(*text);
+          ++doc_count;
+        }
+      }
+      table_ctx->bm25_stats.SetCorpusStats(total_length, doc_count);
+    }
+    return dump;
+  };
 
+  // An exception must not leave the loader thread; the load from MySQL replaces whatever was installed.
+  Expected<StartupDump, Error> dump = mygram::utils::MakeUnexpected(Error{});
+  try {
+    dump = install();
+  } catch (const std::exception& e) {
+    dump = mygram::utils::MakeUnexpected(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpReadError, e.what()));
+  }
+
+  if (dump) {
+    mygram::utils::StructuredLog()
+        .Event("startup_dump_load_completed")
+        .Field("filepath", dump->filepath)
+        .Field("gtid", dump->gtid)
+        .Info();
+    return dump->gtid;
+  }
+  if (dump.error().code() == mygram::utils::ErrorCode::kCancelled) {
+    mygram::utils::StructuredLog().Event("startup_dump_load_cancelled").Field("filepath", configured_path).Info();
+  } else {
     mygram::utils::StructuredLog()
         .Event("startup_dump_load_failed")
-        .Field("filepath", (std::filesystem::path(deps_.dump_dir) / filename).string())
-        .FieldError(restored.error())
+        .Field("filepath", configured_path)
+        .FieldError(dump.error())
         .Field("action", "fallback_to_mysql_snapshot")
         .Warn();
   }
-
-#endif
-  return {};
+  return mygram::utils::MakeUnexpected(dump.error());
 }
+#endif
 
 bool ServerOrchestrator::StartupLoadRuns() const {
-  return deps_.config.replication.auto_initial_snapshot || (deps_.config.dump.load_on_startup && !restored_from_dump_);
+  return deps_.config.replication.auto_initial_snapshot || deps_.config.dump.load_on_startup;
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::InitializeBinlogReader() {
@@ -798,9 +835,8 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
 
   std::string start_gtid;
   const std::string& start_from = deps_.config.replication.start_from;
-  const bool snapshot_gtid_available = !snapshot_gtid_.empty();
   auto start_gtid_result =
-      ResolveReplicationStartGtid(start_from, snapshot_gtid_, [this]() { return mysql_connection_->GetLatestGTID(); });
+      ResolveReplicationStartGtid(start_from, [this]() { return mysql_connection_->GetLatestGTID(); });
   if (!start_gtid_result) {
     mygram::utils::StructuredLog()
         .Event("latest_gtid_failed")
@@ -811,26 +847,20 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
   start_gtid = *start_gtid_result;
 
   if (start_from == "snapshot") {
-    if (!snapshot_gtid_available && !StartupLoadRuns()) {
+    if (!StartupLoadRuns()) {
       mygram::utils::StructuredLog()
           .Event("snapshot_gtid_unavailable")
           .Field("action", "replication_from_latest_gtid")
           .Field("gtid", start_gtid)
           .Field("warning", "no snapshot position is available; initial data remains unready until SYNC completes")
           .Warn();
-    } else if (!snapshot_gtid_available) {
+    } else {
       mygram::utils::StructuredLog()
           .Event("replication_starting_before_initial_load")
           .Field("action", "replication_from_latest_gtid")
           .Field("gtid", start_gtid)
           .Field("detail", "each table's initial load sets its own position after the server listens")
           .Info();
-    } else {
-      mygram::utils::StructuredLog()
-          .Event("server_debug")
-          .Field("action", "replication_from_snapshot_gtid")
-          .Field("gtid", start_gtid)
-          .Debug();
     }
   } else if (start_from == "latest") {
     mygram::utils::StructuredLog()
@@ -866,9 +896,6 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
 
   binlog_reader_ =
       std::make_unique<mysql::BinlogReader>(*mysql_connection_, table_contexts_ptrs, deps_.config.mysql, binlog_config);
-
-  // Save GTID for Start() method
-  snapshot_gtid_ = start_gtid;
 
   if (start_gtid.empty()) {
     mygram::utils::StructuredLog().Event("server_debug").Field("action", "binlog_initialized_waiting_gtid").Debug();

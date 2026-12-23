@@ -11,6 +11,7 @@
 #include <string>
 #include <unordered_map>
 #include <utility>
+#include <vector>
 
 #include "app/server_orchestrator.h"
 #include "config/config.h"
@@ -109,6 +110,31 @@ TEST_F(StartupDumpTest, DumpOfAnotherSourceLeavesTheTablesEmpty) {
   ASSERT_FALSE(restored);
   EXPECT_EQ(restored.error().code(), mygram::utils::ErrorCode::kStorageVersionMismatch);
   EXPECT_EQ(live.documents.Size(), 0U);
+}
+
+TEST_F(StartupDumpTest, ReplacementIsAnnouncedOnceWhileTheTablesAreStillUnchanged) {
+  WriteDumpTo(root_ / "dumps" / "default.dmp");
+  Tables live;
+  std::vector<size_t> sizes_at_replacement;
+
+  auto restored = ReadStartupDump(config_, (root_ / "dumps").string(), kSourceUuid, live.contexts,
+                                  [&]() { sizes_at_replacement.push_back(live.documents.Size()); });
+
+  ASSERT_TRUE(restored) << restored.error().to_string();
+  EXPECT_EQ(sizes_at_replacement, std::vector<size_t>{0U});
+  EXPECT_EQ(live.documents.Size(), 1U);
+}
+
+TEST_F(StartupDumpTest, RefusedDumpAnnouncesNoReplacement) {
+  WriteDumpTo(root_ / "dumps" / "default.dmp");
+  Tables live;
+  bool announced = false;
+
+  auto restored = ReadStartupDump(config_, (root_ / "dumps").string(), "00000000-0000-0000-0000-000000000001",
+                                  live.contexts, [&]() { announced = true; });
+
+  ASSERT_FALSE(restored);
+  EXPECT_FALSE(announced);
 }
 
 }  // namespace
