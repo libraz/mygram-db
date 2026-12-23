@@ -57,12 +57,21 @@ FilterOperands BuildFilterOperands(std::string_view literal);
 /**
  * @brief Whether a stored value satisfies an ordering operator against the operands
  *
- * The comparison class follows the stored type: signed integers compare as
- * int64, unsigned integers as uint64, TimeValue seconds as int64, doubles as
- * double, strings by unsigned bytes against the raw literal, bools as
- * false < true. A missing class, NULL, and a NaN on either side never match.
+ * The comparison class follows the stored type: integers and TimeValue seconds
+ * compare by numeric value, doubles as double, strings by unsigned bytes against
+ * the raw literal, bools as false < true. A missing class, NULL, and a NaN on
+ * either side never match.
  */
 bool FilterValueMatchesRange(const FilterValue& stored, RangeOp op, const FilterOperands& operands);
+
+/**
+ * @brief Whether a stored value equals the operands
+ *
+ * Integers and TimeValue seconds compare by numeric value, strings by bytes, and
+ * doubles by object representation, so 0.0 differs from -0.0 and a NaN equals
+ * itself. A missing class and NULL never match.
+ */
+bool FilterValueEquals(const FilterValue& stored, const FilterOperands& operands);
 
 /**
  * @brief Bitmap-based filter index for filter acceleration
@@ -119,6 +128,12 @@ class FilterIndex {
   /// @return kInternalError when @p destination is null or a working bitmap cannot be allocated;
   ///         @p destination may then hold a partial union
   Expected<void, Error> OrRangeBitmapInto(std::string_view column, RangeOp op, std::string_view operand,
+                                          roaring_bitmap_t* destination) const;
+
+  /// OR the documents whose value in @p column equals @p operand under any stored
+  /// type (see FilterValueEquals). An unknown column contributes nothing.
+  /// @return as OrRangeBitmapInto
+  Expected<void, Error> OrEqualBitmapInto(std::string_view column, std::string_view operand,
                                           roaring_bitmap_t* destination) const;
 
   /// @brief Check if a column exists in the filter index

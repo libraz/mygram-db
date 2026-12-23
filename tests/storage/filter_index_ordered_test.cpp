@@ -13,6 +13,7 @@
 #include <random>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <vector>
 
 #include "storage/document_store_internal.h"
@@ -68,6 +69,13 @@ class FilterIndexOrderedTest : public ::testing::Test {
   std::vector<DocId> Range(const std::string& column, RangeOp op, std::string_view operand) {
     auto bitmap = MakeEmptyRoaring();
     const auto result = index_.OrRangeBitmapInto(column, op, operand, bitmap.get());
+    EXPECT_TRUE(result.has_value());
+    return RoaringToVector(*bitmap);
+  }
+
+  std::vector<DocId> Equal(const std::string& column, std::string_view operand) {
+    auto bitmap = MakeEmptyRoaring();
+    const auto result = index_.OrEqualBitmapInto(column, operand, bitmap.get());
     EXPECT_TRUE(result.has_value());
     return RoaringToVector(*bitmap);
   }
@@ -466,7 +474,7 @@ std::optional<FilterValue> MaybeNull(std::mt19937& rng, FilterValue value) {
   return value;
 }
 
-TEST_F(FilterIndexOrderedTest, RangeAgreesWithFilterValueMatchesRangeOnEveryStoredType) {
+TEST_F(FilterIndexOrderedTest, BitmapsAgreeWithThePerDocumentRulesOnEveryStoredType) {
   struct Column {
     std::string name;
     ValueGenerator generate;
@@ -565,6 +573,15 @@ TEST_F(FilterIndexOrderedTest, RangeAgreesWithFilterValueMatchesRangeOnEveryStor
   for (size_t column = 0; column < columns.size(); ++column) {
     for (const auto& operand : operands) {
       const FilterOperands converted = BuildFilterOperands(operand);
+      std::vector<DocId> equal;
+      for (DocId doc_id = 1; doc_id <= kDocs; ++doc_id) {
+        const auto& value = stored[column][doc_id];
+        if (value.has_value() && FilterValueEquals(*value, converted)) {
+          equal.push_back(doc_id);
+        }
+      }
+      EXPECT_EQ(Equal(columns[column].name, operand), equal)
+          << columns[column].name << " operand \"" << operand << "\"";
       for (const RangeOp op : kAllRangeOps) {
         std::vector<DocId> expected;
         for (DocId doc_id = 1; doc_id <= kDocs; ++doc_id) {
@@ -653,7 +670,72 @@ TEST_F(FilterIndexOrderedTest, MalformedAndUnknownTagKeysNeverMatchAndLeaveTheir
     EXPECT_EQ(Range(column, RangeOp::kLessOrEqual, "3"), (std::vector<DocId>{1, 2, 3})) << column;
     EXPECT_EQ(Range(column, RangeOp::kGreater, "0"), (std::vector<DocId>{1, 2, 3})) << column;
     EXPECT_EQ(Range(column, RangeOp::kLess, "zzz"), (std::vector<DocId>{})) << column;
+    EXPECT_EQ(Equal(column, "3"), (std::vector<DocId>{3})) << column;
+    EXPECT_EQ(Equal(column, "4"), (std::vector<DocId>{})) << column;
   }
+}
+
+TEST_F(FilterIndexOrderedTest, EqualityFindsOneNumberUnderEveryStoredType) {
+  AddColumn({int8_t{5}, uint8_t{5}, int16_t{5}, uint16_t{5}, int32_t{5}, uint32_t{5}, int64_t{5}, uint64_t{5},
+             TimeValue{5}, std::string("5"), 5.0, int64_t{6}, uint64_t{4}, true});
+  EXPECT_EQ(Equal("c", "5"), (std::vector<DocId>{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11}));
+  EXPECT_EQ(Equal("c", "1"), (std::vector<DocId>{14}));
+}
+
+TEST_F(FilterIndexOrderedTest, EqualityNeverWrapsBetweenTheIntegerDomains) {
+  AddColumn({int64_t{-1}, std::numeric_limits<uint64_t>::max(), std::numeric_limits<int64_t>::min(), kTwoTo63});
+  EXPECT_EQ(Equal("c", "-1"), (std::vector<DocId>{1}));
+  EXPECT_EQ(Equal("c", "18446744073709551615"), (std::vector<DocId>{2}));
+  EXPECT_EQ(Equal("c", "-9223372036854775808"), (std::vector<DocId>{3}));
+  EXPECT_EQ(Equal("c", "9223372036854775808"), (std::vector<DocId>{4}));
+}
+
+TEST_F(FilterIndexOrderedTest, NegativeZeroIsZeroInBothIntegerDomains) {
+  const FilterOperands negative_zero = BuildFilterOperands("-0");
+  for (const auto& [column, zero, one] :
+       {std::tuple<std::string, FilterValue, FilterValue>{"signed", int64_t{0}, int64_t{1}},
+        {"unsigned", uint64_t{0}, uint64_t{1}}}) {
+    SCOPED_TRACE(column);
+    Add(1, {{column, zero}});
+    Add(2, {{column, one}});
+    EXPECT_EQ(Equal(column, "-0"), (std::vector<DocId>{1}));
+    // != keeps what is not equal, so it drops the zero and keeps the one.
+    EXPECT_TRUE(FilterValueEquals(zero, negative_zero));
+    EXPECT_FALSE(FilterValueEquals(one, negative_zero));
+  }
+}
+
+TEST_F(FilterIndexOrderedTest, DoubleEqualityComparesTheObjectRepresentation) {
+  AddColumn({0.0, -0.0, 1.5});
+  EXPECT_EQ(Equal("c", "0.0"), (std::vector<DocId>{1}));
+  EXPECT_EQ(Equal("c", "-0.0"), (std::vector<DocId>{2}));
+
+  FilterOperands nan;
+  nan.real = DoubleFromBits(kQuietNaNBits);
+  EXPECT_TRUE(FilterValueEquals(FilterValue{DoubleFromBits(kQuietNaNBits)}, nan));
+  EXPECT_FALSE(FilterValueEquals(FilterValue{DoubleFromBits(kQuietNaNWithPayloadBits)}, nan));
+}
+
+TEST_F(FilterIndexOrderedTest, NullAndUninterpretableOperandsEqualNothing) {
+  Add(1, {{"c", std::monostate{}}});
+  Add(2, {{"c", int64_t{0}}});
+  Add(3, {{"c", false}});
+  EXPECT_EQ(Equal("c", "abc"), (std::vector<DocId>{}));
+  EXPECT_EQ(Equal("c", ""), (std::vector<DocId>{}));
+  EXPECT_EQ(Equal("missing", "0"), (std::vector<DocId>{}));
+  EXPECT_FALSE(FilterValueEquals(FilterValue{std::monostate{}}, BuildFilterOperands("")));
+}
+
+TEST_F(FilterIndexOrderedTest, EqualityOrsIntoTheDestinationAndRefusesANullOne) {
+  AddColumn({int64_t{1}, uint64_t{1}, int64_t{2}});
+  auto bitmap = MakeEmptyRoaring();
+  roaring_bitmap_add(bitmap.get(), 100);
+  ASSERT_TRUE(index_.OrEqualBitmapInto("c", "1", bitmap.get()));
+  EXPECT_EQ(RoaringToVector(*bitmap), (std::vector<DocId>{1, 2, 100}));
+
+  const auto refused = index_.OrEqualBitmapInto("c", "1", nullptr);
+  ASSERT_FALSE(refused);
+  EXPECT_EQ(refused.error().code(), mygram::utils::ErrorCode::kInternalError);
 }
 
 TEST_F(FilterIndexOrderedTest, RangeOrsIntoTheDestinationAndLeavesItsBitsAlone) {

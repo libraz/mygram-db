@@ -85,7 +85,9 @@ rule for `FILTER flag = yes`, `FILTER flag != maybe` and `FILTER n != abc`, on e
 An integer column is compared by numeric value, so the ordering operators accept a value that has
 either integer interpretation: `FILTER n > -1` keeps every non-NULL row of an unsigned column and
 `FILTER n < 9223372036854775808` every non-NULL row of a signed one. Under `=` such a value still
-matches nothing, because no stored value of the column can equal it.
+matches nothing, because no stored value of the column can equal it. `-0` is the number zero, so
+`FILTER n = -0` keeps the rows holding 0 and `FILTER n != -0` drops them, whether the column is signed
+or unsigned.
 
 ### 2.3 Comparison rule per stored type
 

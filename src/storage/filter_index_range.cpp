@@ -1,10 +1,11 @@
 /**
  * @file filter_index_range.cpp
- * @brief Ordering-operator evaluation: filter operands, the per-document range rule and the bitmap range solver
+ * @brief Filter comparison: operands, the per-document ordering and equality rules, and their bitmap solvers
  */
 
 #include <cassert>
 #include <cmath>
+#include <cstring>
 #include <iterator>
 #include <mutex>
 #include <new>
@@ -113,6 +114,19 @@ bool NeverRight(const void* /*context*/, std::string_view /*payload*/) {
   return false;
 }
 
+/// The integer a stored integer or TIME compares as.
+template <typename T>
+IntegerValue ComparedInteger(const T& value) {
+  if constexpr (std::is_same_v<T, TimeValue>) {
+    return IntegerValue::From(value.seconds);
+  } else if constexpr (std::is_unsigned_v<T>) {
+    return IntegerValue::From(static_cast<uint64_t>(value));
+  } else {
+    static_assert(std::is_signed_v<T> && std::is_integral_v<T>);
+    return IntegerValue::From(static_cast<int64_t>(value));
+  }
+}
+
 /// Union of @p parts, which is not empty; null when it cannot be allocated.
 /// roaring_bitmap_or_many() dereferences null in that case.
 mygram::utils::RoaringBitmapPtr UnionOf(const std::vector<const roaring_bitmap_t*>& parts) {
@@ -124,6 +138,20 @@ mygram::utils::RoaringBitmapPtr UnionOf(const std::vector<const roaring_bitmap_t
     roaring_bitmap_repair_after_lazy(merged.get());
   }
   return merged;
+}
+
+/// OR the union of @p selected into @p destination; false when it cannot be allocated.
+bool OrUnionInto(const std::vector<const roaring_bitmap_t*>& selected, roaring_bitmap_t* destination) {
+  if (selected.size() == 1) {
+    roaring_bitmap_or_inplace(destination, selected.front());
+  } else if (!selected.empty()) {
+    const auto merged = UnionOf(selected);
+    if (!merged) {
+      return false;
+    }
+    roaring_bitmap_or_inplace(destination, merged.get());
+  }
+  return true;
 }
 
 /// Whether [first, first_end) has no more elements than [second, second_end), walking both in lockstep.
@@ -170,17 +198,27 @@ bool FilterValueMatchesRange(const FilterValue& stored, RangeOp op, const Filter
           return operands.real && !std::isnan(value) && !std::isnan(*operands.real) &&
                  OrderingHolds(ThreeWay(value, *operands.real), op);
         } else {
-          IntegerValue integer;
-          if constexpr (std::is_same_v<T, TimeValue>) {
-            integer = IntegerValue::From(value.seconds);
-          } else if constexpr (std::is_unsigned_v<T>) {
-            integer = IntegerValue::From(static_cast<uint64_t>(value));
-          } else {
-            static_assert(std::is_signed_v<T> && std::is_integral_v<T>);
-            integer = IntegerValue::From(static_cast<int64_t>(value));
-          }
           const auto operand = IntegerOf(operands);
-          return operand && OrderingHolds(ThreeWay(integer, *operand), op);
+          return operand && OrderingHolds(ThreeWay(ComparedInteger(value), *operand), op);
+        }
+      },
+      stored);
+}
+
+bool FilterValueEquals(const FilterValue& stored, const FilterOperands& operands) {
+  return std::visit(
+      [&operands](const auto& value) -> bool {
+        using T = std::decay_t<decltype(value)>;
+        if constexpr (std::is_same_v<T, std::monostate>) {
+          return false;
+        } else if constexpr (std::is_same_v<T, bool>) {
+          return operands.boolean == value;
+        } else if constexpr (std::is_same_v<T, std::string>) {
+          return value == operands.text;
+        } else if constexpr (std::is_same_v<T, double>) {
+          return operands.real && std::memcmp(&value, &*operands.real, sizeof(value)) == 0;
+        } else {
+          return IntegerOf(operands) == ComparedInteger(value);
         }
       },
       stored);
@@ -250,18 +288,65 @@ Expected<void, Error> FilterIndex::OrRangeBitmapInto(std::string_view column, Ra
       section_begin = section_end;
     }
 
-    if (selected.size() == 1) {
-      roaring_bitmap_or_inplace(destination, selected.front());
-    } else if (!selected.empty()) {
-      const auto merged = UnionOf(selected);
-      if (!merged) {
-        return InternalFailure("Failed to allocate a range bitmap");
-      }
-      roaring_bitmap_or_inplace(destination, merged.get());
+    if (!OrUnionInto(selected, destination)) {
+      return InternalFailure("Failed to allocate a range bitmap");
     }
     return {};
   } catch (const std::bad_alloc&) {
     return InternalFailure("Failed to allocate a range bitmap");
+  }
+}
+
+Expected<void, Error> FilterIndex::OrEqualBitmapInto(std::string_view column, std::string_view operand,
+                                                     roaring_bitmap_t* destination) const {
+  if (destination == nullptr) {
+    return InternalFailure("Equality destination bitmap is null");
+  }
+  try {
+    const FilterOperands operands = BuildFilterOperands(operand);
+    std::shared_lock lock(mutex_);
+    const auto column_iter = column_bitmaps_.find(column);
+    if (column_iter == column_bitmaps_.end()) {
+      return {};
+    }
+    const ValueBitmapMap& values = column_iter->second.values;
+
+    // At most one key per stored type equals the operand.
+    std::vector<const roaring_bitmap_t*> selected;
+    const auto select_key = [&](const FilterValue& value) {
+      if (const auto iter = values.find(SerializeFilterValue(value)); iter != values.end()) {
+        selected.push_back(iter->second.get());
+      }
+    };
+    auto section_begin = values.begin();
+    while (section_begin != values.end()) {
+      const uint8_t tag = static_cast<uint8_t>(static_cast<unsigned char>(section_begin->first[0]));
+      if (tag == internal::kTypeIndexString) {
+        select_key(FilterValue{operands.text});
+      } else if (tag == internal::kTypeIndexDouble) {
+        // Looked up by key: the typed order cannot tell 0.0 from -0.0.
+        if (operands.real) {
+          select_key(FilterValue{*operands.real});
+        }
+      } else if (HasComparisonClass(tag, operands)) {
+        const RangeProbe probe{RangeOp::kGreaterOrEqual, tag, &operands};
+        const auto iter = values.lower_bound(ValuePartition{tag, &RangeBoundaryIsRight, &probe});
+        if (iter != values.end() && static_cast<uint8_t>(static_cast<unsigned char>(iter->first[0])) == tag) {
+          const auto value = DecodeFixedWidthValue(tag, std::string_view(iter->first).substr(1));
+          if (value && FilterValueEquals(*value, operands)) {
+            selected.push_back(iter->second.get());
+          }
+        }
+      }
+      section_begin = values.lower_bound(ValuePartition{tag, &NeverRight, nullptr});
+    }
+
+    if (!OrUnionInto(selected, destination)) {
+      return InternalFailure("Failed to allocate an equality bitmap");
+    }
+    return {};
+  } catch (const std::bad_alloc&) {
+    return InternalFailure("Failed to allocate an equality bitmap");
   }
 }
 

@@ -406,6 +406,21 @@ TEST_F(FilterIndexAllocationFailureTest, RangeReadReportsAWorkingBitmapItCannotA
   }
 }
 
+TEST_F(FilterIndexAllocationFailureTest, EqualityReadReportsAWorkingBitmapItCannotAllocate) {
+  FilterIndex index;
+  ASSERT_TRUE(index.AddDocument(1, {{"c", FilterValue{int64_t{5}}}}));
+  ASSERT_TRUE(index.AddDocument(2, {{"c", FilterValue{uint64_t{5}}}}));
+  auto destination = mygram::utils::MakeEmptyRoaring();
+  Expected<void, Error> result;
+  {
+    FailingRoaringAllocations fail_all(0);
+    result = index.OrEqualBitmapInto("c", "5", destination.get());
+  }
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kInternalError);
+  EXPECT_TRUE(roaring_bitmap_is_empty(destination.get()));
+}
+
 TEST_F(FilterIndexAllocationFailureTest, ExistingBitmapHighKeyGrowthIsPreparedBeforeRemoval) {
   const FilterMap old_target{{"category", FilterValue{std::string("old")}}};
   const FilterMap target{{"category", FilterValue{std::string("target")}}};
