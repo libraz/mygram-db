@@ -428,8 +428,10 @@ bool QueryCache::MarkInvalidated(const CacheEntryIdentity& identity) {
   if (iter == cache_map_.end() || iter->second.first.metadata.entry_generation != identity.generation) {
     return false;
   }
-  iter->second.first.invalidated.store(true);
-  stats_.invalidations_immediate++;
+  // Row events keep reaching the entry until its deferred erase; it is invalidated once.
+  if (!iter->second.first.invalidated.exchange(true)) {
+    stats_.invalidations_immediate++;
+  }
   return true;
 }
 

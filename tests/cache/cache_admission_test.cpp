@@ -138,4 +138,20 @@ TEST(CacheAdmissionTest, ExpiredResidentIsReplacedAndCountedOnce) {
   }
 }
 
+TEST(CacheAdmissionTest, EntryInvalidatedAgainBeforeItIsErasedCountsOnce) {
+  QueryCache cache(1024 * 1024, 0.0, /*ttl_seconds=*/0, /*compression_enabled=*/true, 1,
+                   /*start_background_worker=*/false);
+  const auto key = CacheKeyGenerator::Generate("written_twice");
+  ASSERT_TRUE(cache.Insert(key, {1}, PostsMetadata(1), 1.0));
+
+  // Two row events reach the entry before the deferred erase does.
+  EXPECT_TRUE(cache.MarkInvalidated({key, 1}));
+  EXPECT_TRUE(cache.MarkInvalidated({key, 1}));
+  EXPECT_TRUE(cache.EraseWithoutCallback({key, 1}));
+
+  const auto stats = cache.GetStatistics();
+  EXPECT_EQ(stats.invalidations_immediate, 1U);
+  EXPECT_EQ(stats.invalidations_deferred, 1U);
+}
+
 }  // namespace mygramdb::cache

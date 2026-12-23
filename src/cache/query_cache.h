@@ -328,7 +328,7 @@ class QueryCache {
   /**
    * @brief Mark cache entry as invalidated (Step 1: immediate)
    * @param identity Exact entry incarnation
-   * @return true if entry was found and marked
+   * @return true if the entry is resident, including when it was already marked
    */
   bool MarkInvalidated(const CacheEntryIdentity& identity);
 
