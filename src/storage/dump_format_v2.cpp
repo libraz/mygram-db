@@ -899,8 +899,9 @@ Expected<void, Error> WriteDumpV2(
               .Field("operation", "save_documents")
               .Field("filepath", temp_filepath)
               .Field("table", table_name)
+              .Field("error", result.error().message())
               .Error();
-          return result;
+          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, result.error().message()));
         }
         std::string doc_data = doc_stream.str();
         auto doc_len = static_cast<uint64_t>(doc_data.size());
