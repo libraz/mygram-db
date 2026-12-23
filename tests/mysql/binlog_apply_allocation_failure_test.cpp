@@ -97,10 +97,14 @@ void operator delete(void* ptr, size_t) noexcept {
 #include <utility>
 #include <vector>
 
+#include "cache/cache_key.h"
+#include "cache/cache_manager.h"
 #include "fake_mysql_server.h"
 #include "index/posting_list.h"
 #include "mysql/binlog_event_processor.h"
+#include "query/query_normalizer.h"
 #include "server/sync_operation_manager.h"
+#include "support/cache_insert.h"
 
 using namespace binlog_test;
 
@@ -232,10 +236,10 @@ class BinlogApplyReplayTest : public BinlogReaderFixture {
     ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "neighbour", 1, kNeighbourText)));
   }
 
-  bool Apply(const BinlogEvent& event) {
+  bool Apply(const BinlogEvent& event, cache::CacheManager* cache_manager = nullptr) {
     try {
       return BinlogEventProcessor::ProcessEvent(event, index_, doc_store_, table_config_, config::MysqlConfig{},
-                                                nullptr, nullptr, &stats_);
+                                                nullptr, cache_manager, &stats_);
     } catch (const std::bad_alloc&) {
       return false;
     }
@@ -381,6 +385,127 @@ TEST_F(BinlogApplyReplayTest, AnUpdateOfARowWithoutStoredTextIsNotFoundUntilTheR
   EXPECT_EQ(replayed.stored_texts.at("1"), kNewText);
   EXPECT_EQ(index_.SearchAnd(Bigrams(kNewText)), std::vector<DocId>{*doc_store_.GetDocId("1")});
   EXPECT_EQ(replayed.counted_documents, 2U);
+}
+
+/**
+ * @brief A row whose processing throws leaves no cached result behind, whether
+ *        the row was undone or was applied and only its cache invalidation failed
+ */
+class BinlogApplyCacheTest : public BinlogApplyReplayTest {
+ protected:
+  static constexpr const char* kCachedTerm = "xy";
+  static constexpr size_t kLongTextLength = 20000;
+
+  void SetUp() override {
+    BinlogApplyReplayTest::SetUp();
+    config::CacheConfig cache_config;
+    cache_config.enabled = true;
+    cache_config.max_memory_bytes = 10 * 1024 * 1024;
+    cache::NgramConfig ngrams{};
+    ngrams.ngram_size = index_.GetNgramSize();
+    ngrams.kanji_ngram_size = index_.GetKanjiNgramSize();
+    ngrams.cross_boundary_ngrams = index_.GetCrossBoundaryNgrams();
+    cache_ = std::make_unique<cache::CacheManager>(cache_config, cache::NgramConfigMap{{table_config_.name, ngrams}});
+    query_.type = query::QueryType::SEARCH;
+    query_.table = table_config_.name;
+    query_.search_text = kCachedTerm;
+    query_.limit = 100;
+    query_.cache_key_discriminator =
+        cache::QueryNormalizer::Normalize(query_, [this](std::string_view text) { return index_.NormalizeText(text); });
+    const cache::CacheKey key = cache::CacheKeyGenerator::Generate(query_.cache_key_discriminator);
+    query_.cache_key = std::make_pair(key.hash_high, key.hash_low);
+    query_.cache_key_is_canonical = true;
+  }
+
+  void TearDown() override {
+    g_allowance = -1;
+    cache_.reset();
+    BinlogApplyReplayTest::TearDown();
+  }
+
+  /// Found by the cached term, and long enough that only its n-gram lists are as large as LongTextNgrams().
+  static std::string LongText() { return kCachedTerm + std::string(kLongTextLength, 'z'); }
+
+  static SizeRange LongTextNgrams() { return {kLongTextLength * sizeof(std::string) / 2, SIZE_MAX}; }
+
+  std::vector<DocId> Search() { return index_.SearchAnd({kCachedTerm}); }
+
+  void CacheTheSearch() {
+    ASSERT_TRUE(mygramdb::testing::InsertCacheEntry(*cache_, query_, Search(), {kCachedTerm}, 15.0,
+                                                    index_.GetNgramSize(), index_.GetKanjiNgramSize(),
+                                                    index_.GetCrossBoundaryNgrams()));
+    ASSERT_TRUE(cache_->Lookup(query_).has_value());
+  }
+
+  template <typename Prepare>
+  void CutShortEverywhere(const BinlogEvent& event, Prepare prepare) {
+    constexpr int64_t kMaxFailures = 100;
+    int64_t failures = 0;
+    int undone = 0;
+    int applied_without_invalidation = 0;
+    for (; failures < kMaxFailures; ++failures) {
+      SCOPED_TRACE("allocation " + std::to_string(failures));
+      StartOver();
+      cache_->ClearTable(table_config_.name);
+      ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "other", 1, kNewText)));
+      prepare();
+      const std::vector<DocId> before = Search();
+      CacheTheSearch();
+
+      FailAllocation(LongTextNgrams(), failures);
+      const bool applied = Apply(event, cache_.get());
+      const bool reached = g_allowance.exchange(-1) == -1;
+      if (!reached) {
+        EXPECT_TRUE(applied);
+        EXPECT_FALSE(cache_->Lookup(query_).has_value());
+        break;
+      }
+      ASSERT_FALSE(applied);
+      EXPECT_FALSE(cache_->Lookup(query_).has_value()) << "a cached result survived the failure";
+      ++(Search() == before ? undone : applied_without_invalidation);
+
+      // What a search caches before the replay must not outlive the replay either.
+      CacheTheSearch();
+      EXPECT_TRUE(Apply(event, cache_.get())) << "the replay was refused";
+      EXPECT_NE(Search(), before);
+      if (const auto cached = cache_->Lookup(query_); cached.has_value()) {
+        EXPECT_EQ(*cached, Search()) << "a stale result is served after the replay";
+      }
+    }
+    EXPECT_LT(failures, kMaxFailures);
+    EXPECT_GT(undone, 0);
+    EXPECT_GT(applied_without_invalidation, 0);
+  }
+
+  std::unique_ptr<cache::CacheManager> cache_;
+  query::Query query_;
+};
+
+TEST_F(BinlogApplyCacheTest, AnInsertThatThrowsLeavesNoCachedResult) {
+  CutShortEverywhere(MakeEvent(BinlogEventType::INSERT, "1", 1, LongText()), [] {});
+}
+
+TEST_F(BinlogApplyCacheTest, AnUpdateThatThrowsLeavesNoCachedResult) {
+  CutShortEverywhere(MakeEvent(BinlogEventType::UPDATE, "1", 1, LongText()),
+                     [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, kOldText))); });
+}
+
+TEST_F(BinlogApplyCacheTest, ADeleteThatThrowsLeavesNoCachedResult) {
+  CutShortEverywhere(MakeEvent(BinlogEventType::DELETE, "1", 1, LongText()),
+                     [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, LongText()))); });
+}
+
+using BinlogApplyCacheDeathTest = BinlogApplyCacheTest;
+
+TEST_F(BinlogApplyCacheDeathTest, AClearThatFailsEndsTheProcess) {
+  CacheTheSearch();
+  const BinlogEvent insert = MakeEvent(BinlogEventType::INSERT, "1", 1, LongText());
+  const auto apply_with_memory_gone_at_the_invalidation = [&] {
+    g_memory_stays_exhausted = true;
+    FailAllocation(LongTextNgrams(), 1);  // The first list is the index's.
+    static_cast<void>(Apply(insert, cache_.get()));
+  };
+  EXPECT_EXIT(apply_with_memory_gone_at_the_invalidation(), ::testing::KilledBySignal(SIGABRT), "");
 }
 
 using BinlogApplyReplayDeathTest = BinlogApplyReplayTest;

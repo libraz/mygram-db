@@ -32,7 +32,8 @@ namespace mygramdb::mysql {
 // never observes the midpoint between the DocumentStore and Index updates.
 // A step that throws or is refused leaves the row as it was before the event or
 // wholly applied, so that replaying the transaction ends where applying it once
-// does. An undo that itself fails ends the process: it runs in a destructor.
+// does. A throw also clears the table's cached results. An undo or a clear that
+// itself fails ends the process: both run in destructors.
 
 namespace {
 
@@ -660,8 +661,16 @@ bool BinlogEventProcessor::ProcessEvent(const BinlogEvent& event, index::Index& 
   if (error_out != nullptr) {
     *error_out = mygram::utils::Error{};
   }
-  return ProcessEventInternal(event, index, doc_store, table_config, mysql_config, stats, cache_manager, bm25_stats,
-                              error_out, nullptr);
+  // A throw can follow the row and precede its invalidation, and the replay then finds nothing left to invalidate.
+  mygram::utils::ScopeGuard clear_cache([&] {
+    if (cache_manager != nullptr) {
+      cache_manager->ClearTable(event.table_name);
+    }
+  });
+  const bool processed = ProcessEventInternal(event, index, doc_store, table_config, mysql_config, stats, cache_manager,
+                                              bm25_stats, error_out, nullptr);
+  clear_cache.Release();
+  return processed;
 }
 
 }  // namespace mygramdb::mysql
