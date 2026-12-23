@@ -1162,6 +1162,18 @@ std::vector<std::string> GenerateHighlightSnippets(const query::HighlightOptions
   return snippets;
 }
 
+std::vector<std::string> GenerateHighlightSnippets(const query::Query& query,
+                                                   const std::vector<std::string>& all_search_terms,
+                                                   const std::vector<storage::DocId>& page, index::Index* index,
+                                                   storage::DocumentStore* doc_store,
+                                                   const query::SynonymDictionary* synonym_dict) {
+  if (!query.highlight.has_value()) {
+    return {};
+  }
+  return GenerateHighlightSnippets(*query.highlight, all_search_terms, page, index, doc_store,
+                                   TermExpansionSynonyms(synonym_dict, query.fuzzy_max_distance.has_value()));
+}
+
 std::vector<std::string> BuildHighlightTerms(const std::vector<std::string>& search_terms, index::Index* current_index,
                                              const query::SynonymDictionary* synonym_dict) {
   std::vector<std::string> terms;

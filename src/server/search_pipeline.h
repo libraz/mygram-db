@@ -494,6 +494,17 @@ std::vector<std::string> GenerateHighlightSnippets(const query::HighlightOptions
                                                    storage::DocumentStore* doc_store,
                                                    const query::SynonymDictionary* synonym_dict);
 
+/// @brief Generate the snippets a query's HIGHLIGHT clause asks for; empty without one.
+///
+/// Synonyms are highlighted only where the query was expanded with them, which FUZZY is not.
+///
+/// @param synonym_dict The table's dictionary, or nullptr
+std::vector<std::string> GenerateHighlightSnippets(const query::Query& query,
+                                                   const std::vector<std::string>& all_search_terms,
+                                                   const std::vector<storage::DocId>& page, index::Index* index,
+                                                   storage::DocumentStore* doc_store,
+                                                   const query::SynonymDictionary* synonym_dict);
+
 /// @brief Execute the full search pipeline: cache lookup, synonym/fuzzy expansion, search, cache insert
 ///
 /// This is the unified entry point for both TCP and HTTP search handlers.

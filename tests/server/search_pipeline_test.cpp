@@ -3556,6 +3556,25 @@ TEST_F(RelevanceSortTermPairingTest, ReorderedTermInfosKeepEachTermWithItsOwnDoc
   EXPECT_EQ((*ordered)[0], *beta_doc) << "the rare term's document frequency must stay with the rare term";
 }
 
+TEST(GenerateHighlightSnippetsTest, FuzzyQueryDoesNotHighlightSynonymsItDidNotMatch) {
+  index::Index index(2);
+  storage::DocumentStore doc_store;
+  const auto doc = doc_store.AddDocument("1", {}, "car automobile");
+  ASSERT_TRUE(doc.has_value());
+  const auto synonyms = MakeSynonymDictionary({{"car", "automobile"}});
+  ASSERT_NE(synonyms, nullptr);
+
+  query::Query query;
+  query.search_text = "car";
+  query.highlight.emplace();
+  EXPECT_EQ(GenerateHighlightSnippets(query, {"car"}, {*doc}, &index, &doc_store, synonyms.get()),
+            (std::vector<std::string>{"<em>car</em> <em>automobile</em>"}));
+
+  query.fuzzy_max_distance = 1;
+  EXPECT_EQ(GenerateHighlightSnippets(query, {"car"}, {*doc}, &index, &doc_store, synonyms.get()),
+            (std::vector<std::string>{"<em>car</em> automobile"}));
+}
+
 // GetOriginalTextBatch and GetNormalizedTextBatch both copy full text
 // upfront; normalized text is only read below when a page document's
 // original text is absent. This test pins the three per-document branches

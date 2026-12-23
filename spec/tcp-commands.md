@@ -738,6 +738,10 @@ not a recognized sub-option, leaving it for the outer clause loop
 
 Defaults are declared at `src/query/query_parser.h`.
 
+`HIGHLIGHT` marks exact occurrences of the terms that were searched, including synonyms when the
+query expanded them. A `FUZZY` query does not expand synonyms, so it marks none, and a document it
+matched only by edit distance may carry no mark (`src/server/search_pipeline.cpp`).
+
 ### 9.7 `FUZZY`
 
 ```

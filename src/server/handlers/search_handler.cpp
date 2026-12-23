@@ -257,9 +257,8 @@ std::vector<std::string> SearchHandler::GenerateHighlightSnippets(
   }
 
   const auto* synonym_dict = output.table_context != nullptr ? output.table_context->synonym_dict.get() : nullptr;
-  return search_pipeline::GenerateHighlightSnippets(query.highlight.value(), output.pipeline.all_search_terms,
-                                                    paginated_results, output.current_index, output.current_doc_store,
-                                                    synonym_dict);
+  return search_pipeline::GenerateHighlightSnippets(query, output.pipeline.all_search_terms, paginated_results,
+                                                    output.current_index, output.current_doc_store, synonym_dict);
 }
 
 std::string SearchHandler::HandleSearch(const query::Query& query, ConnectionContext& conn_ctx) {
