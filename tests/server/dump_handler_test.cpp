@@ -6,6 +6,8 @@
 #include "server/handlers/dump_handler.h"
 
 #include <gtest/gtest.h>
+#include <spdlog/details/null_mutex.h>
+#include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
@@ -26,12 +28,15 @@
 #include "cache/cache_types.h"
 #include "index/index.h"
 #include "query/query_parser.h"
+#include "server/handlers/search_handler.h"
 #include "server/operation_coordinator.h"
 #include "server/response_formatter.h"
+#include "server/statistics_service.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v2.h"
+#include "support/deterministic_gate.h"
 
 #ifdef USE_MYSQL
 #include "mysql/binlog_reader_interface.h"
@@ -336,6 +341,100 @@ TEST_F(DumpHandlerTest, DumpLoadWaitsForExistingGenerationReadersBeforeReplacing
   EXPECT_TRUE(response.find("OK LOADED") == 0) << "Response: " << response;
   EXPECT_EQ(table_ctx_->doc_store->Size(), 3U);
   EXPECT_FALSE(table_ctx_->doc_store->GetDocId("live").has_value());
+}
+
+/** Holds the first thread that logs a message containing the marker. */
+class BlockingLogSink : public spdlog::sinks::base_sink<spdlog::details::null_mutex> {
+ public:
+  explicit BlockingLogSink(std::string marker) : marker_(std::move(marker)) {}
+  mygramdb::testing::DeterministicGate gate;
+
+ protected:
+  void sink_it_(const spdlog::details::log_msg& msg) override {
+    const std::string_view text(msg.payload.data(), msg.payload.size());
+    if (text.find(marker_) != std::string_view::npos && !blocked_.exchange(true)) {
+      gate.ArriveAndWait();
+    }
+  }
+  void flush_() override {}
+
+ private:
+  std::string marker_;
+  std::atomic<bool> blocked_{false};
+};
+
+/** A load stopped between a table's index and its documents. */
+class DumpLoadStoppedMidReadTest : public DumpHandlerTest {
+ protected:
+  void SetUp() override {
+    DumpHandlerTest::SetUp();
+    ASSERT_TRUE(storage::dump_v2::WriteDump((test_dump_dir_ / test_filepath_).string(), "", *config_,
+                                            {{"test_table", {table_ctx_->index.get(), table_ctx_->doc_store.get()}}}));
+    ASSERT_TRUE(table_ctx_->doc_store->AddDocument("added after the save"));
+
+    previous_logger_ = spdlog::default_logger();
+    auto logger = std::make_shared<spdlog::logger>("dump_load_mid_read", sink_);
+    logger->set_level(spdlog::level::debug);
+    spdlog::set_default_logger(logger);
+    load_ = std::async(std::launch::async, [this] {
+      query::Query query;
+      query.type = query::QueryType::DUMP_LOAD;
+      query.filepath = test_filepath_;
+      return handler_->Handle(query, conn_ctx_);
+    });
+    ASSERT_TRUE(sink_->gate.WaitUntilArrived(std::chrono::seconds(10)));
+  }
+
+  void TearDown() override {
+    sink_->gate.Release();
+    if (load_.valid()) {
+      load_.wait();
+    }
+    if (previous_logger_ != nullptr) {
+      spdlog::set_default_logger(previous_logger_);
+    }
+    DumpHandlerTest::TearDown();
+  }
+
+  std::string FinishLoad() {
+    sink_->gate.Release();
+    return load_.get();
+  }
+
+  std::shared_ptr<BlockingLogSink> sink_ = std::make_shared<BlockingLogSink>("index_loaded_from_stream");
+  std::shared_ptr<spdlog::logger> previous_logger_;
+  std::future<std::string> load_;
+};
+
+TEST_F(DumpLoadStoppedMidReadTest, StatisticsAnswerAndSearchesAreRefused) {
+  auto metrics = std::async(std::launch::async,
+                            [this] { return StatisticsService::AggregateMetrics(table_catalog_->GetTables()); });
+  const bool answered = metrics.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+  EXPECT_TRUE(answered) << "statistics waited for the dump to be read";
+
+  query::Query search;
+  search.type = query::QueryType::SEARCH;
+  search.table = "test_table";
+  search.search_text = "hello";
+  search.limit = 10;
+  const std::string refused = SearchHandler(*handler_ctx_).Handle(search, conn_ctx_);
+  EXPECT_EQ(refused.rfind("ERROR 6028 ", 0), 0U) << refused;
+
+  const std::string response = FinishLoad();
+  EXPECT_EQ(response.rfind("OK LOADED ", 0), 0U) << response;
+  EXPECT_EQ(metrics.get().total_documents, answered ? 4U : 3U);
+  EXPECT_EQ(table_ctx_->doc_store->Size(), 3U);
+}
+
+TEST_F(DumpLoadStoppedMidReadTest, ShutdownLeavesTheLiveTablesInPlace) {
+  std::atomic<bool> shutting_down{true};
+  handler_ctx_->shutdown_flag = &shutting_down;
+  const std::string response = FinishLoad();
+  handler_ctx_->shutdown_flag = nullptr;
+  EXPECT_EQ(response.rfind("ERROR 6027 ", 0), 0U) << response;
+  EXPECT_EQ(table_ctx_->doc_store->Size(), 4U);
+  std::unique_lock<std::shared_mutex> released(*table_ctx_->generation_mutex, std::try_to_lock);
+  EXPECT_TRUE(released.owns_lock());
 }
 
 TEST_F(DumpHandlerTest, DumpLoadStatusReplacesPreviousCompletedSaveWhileWaitingForReaders) {

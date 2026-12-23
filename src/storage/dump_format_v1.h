@@ -129,6 +129,14 @@ class DumpConfigValidationCallback {
  */
 using DumpCancellationCallback = std::function<bool()>;
 
+/**
+ * @brief Runs once nothing can refuse the dump any more, right before the live tables are replaced.
+ *
+ * The place to take the locks that hold readers off the tables: everything
+ * slow is over by then.
+ */
+using DumpInstallCallback = std::function<void()>;
+
 /// @name Field-type-specific maximum string lengths for dump deserialization
 /// These limits prevent OOM attacks from malicious dump files that specify
 /// excessively large string lengths for individual fields.
@@ -375,6 +383,7 @@ Expected<void, Error> WriteDumpV1(
  * @param config_validator Optional callback to validate loaded config and GTID before applying table data
  * @param restore_limits Resource limits applied before decoding any length-prefixed section
  * @param cancelled Optional callback that makes the restore give up with kCancelled
+ * @param before_install Optional callback run right before the live tables are replaced
  * @return Expected<void, Error> Success or error with details (context: filepath, section)
  *
  * @note table_contexts MUST contain pre-allocated Index and DocumentStore objects
@@ -387,7 +396,8 @@ Expected<void, Error> ReadDumpV1(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts,
     DumpStatistics* stats = nullptr, std::unordered_map<std::string, TableStatistics>* table_stats = nullptr,
     dump_format::IntegrityError* integrity_error = nullptr, const DumpConfigValidationCallback& config_validator = {},
-    const RestoreLimits& restore_limits = {}, const DumpCancellationCallback& cancelled = {});
+    const RestoreLimits& restore_limits = {}, const DumpCancellationCallback& cancelled = {},
+    const DumpInstallCallback& before_install = {});
 
 /**
  * @brief Verify dump file integrity without loading

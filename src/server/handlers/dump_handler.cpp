@@ -513,16 +513,11 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
   // Convert table contexts to format expected by dump API
   auto converted_contexts = ctx_.table_catalog->GetDumpableContexts();
 
-  // Block pre-existing requests and publish the complete restored table set
-  // as one generation. New requests are already rejected by the loading
-  // flag. Keep these locks through state replacement, replay-fence reset,
-  // cache invalidation, and BM25 rebuild.
+  // Taken right before the live tables are replaced, so that statistics answer
+  // while the dump is read, and held through state replacement, replay-fence reset,
+  // cache invalidation, and BM25 rebuild. The loading flag refuses requests.
   std::vector<std::unique_lock<std::shared_mutex>> generation_locks;
   generation_locks.reserve(ctx_.table_catalog->GetTables().size());
-  for (const auto& [table_name, table_ctx] : ctx_.table_catalog->GetTables()) {
-    (void)table_name;
-    generation_locks.emplace_back(*table_ctx->generation_mutex);
-  }
 
   storage::DumpSourceIdentity loaded_source_identity;
   std::string expected_source_server_uuid;
@@ -604,7 +599,13 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
                                             static_cast<uint64_t>(ctx_.full_config->dump.restore_max_section_mb) *
                                                 1024ULL * 1024ULL},
       &loaded_source_identity,
-      [this] { return ctx_.shutdown_flag != nullptr && ctx_.shutdown_flag->load(std::memory_order_acquire); });
+      [this] { return ctx_.shutdown_flag != nullptr && ctx_.shutdown_flag->load(std::memory_order_acquire); },
+      [this, &generation_locks] {
+        for (const auto& [table_name, table_ctx] : ctx_.table_catalog->GetTables()) {
+          (void)table_name;
+          generation_locks.emplace_back(*table_ctx->generation_mutex);
+        }
+      });
   if (!result && result.error().code() == mygram::utils::ErrorCode::kCancelled) {
     // Only a shutdown cancels a load.
     result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(

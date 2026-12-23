@@ -117,6 +117,43 @@ TEST_P(DumpRestoreCancellationTest, StopsAtEveryCheckWithoutTouchingLiveTables) 
   }
 }
 
+TEST_P(DumpRestoreCancellationTest, InstallCallbackRunsOnceAfterValidationWithTheLiveTablesStillInPlace) {
+  Tables live;
+  live.Fill("live", "live text");
+  auto contexts = live.Contexts();
+  std::string gtid;
+  config::Config loaded_config;
+  bool accept = false;
+  bool validated = false;
+  int installs = 0;
+  const auto read = [&] {
+    return dump_v2::ReadDump(
+        path_, gtid, loaded_config, contexts, nullptr, nullptr, nullptr,
+        [&](const config::Config&) -> mygram::utils::Expected<void, mygram::utils::Error> {
+          validated = true;
+          if (!accept) {
+            return mygram::utils::MakeUnexpected(
+                mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageVersionMismatch, "refused"));
+          }
+          return {};
+        },
+        {}, nullptr, {},
+        [&] {
+          ++installs;
+          EXPECT_TRUE(validated);
+          EXPECT_TRUE(live.first_store.GetDocId("live").has_value());
+          EXPECT_TRUE(live.second_store.GetDocId("live").has_value());
+        });
+  };
+  EXPECT_FALSE(read().has_value());
+  EXPECT_EQ(installs, 0) << "a refused dump must not reach the install step";
+
+  accept = true;
+  ASSERT_TRUE(read().has_value());
+  EXPECT_EQ(installs, 1);
+  EXPECT_TRUE(live.first_store.GetDocId("dumped").has_value());
+}
+
 INSTANTIATE_TEST_SUITE_P(Containers, DumpRestoreCancellationTest, ::testing::Bool(),
                          [](const auto& info) { return info.param ? "V1" : "V2"; });
 

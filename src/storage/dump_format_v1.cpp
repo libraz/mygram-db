@@ -690,7 +690,7 @@ Expected<void, Error> ReadDumpV1(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts, DumpStatistics* stats,
     std::unordered_map<std::string, TableStatistics>* table_stats, dump_format::IntegrityError* integrity_error,
     const DumpConfigValidationCallback& config_validator, const RestoreLimits& restore_limits,
-    const DumpCancellationCallback& cancelled) {
+    const DumpCancellationCallback& cancelled, const DumpInstallCallback& before_install) {
   try {
     if (restore_limits.memory_budget_bytes == 0 || restore_limits.max_section_bytes == 0) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "V1 restore limits must be greater than zero"));
@@ -1107,6 +1107,9 @@ Expected<void, Error> ReadDumpV1(
       }
     }
 
+    if (before_install) {
+      before_install();
+    }
     if (auto result = ApplyPendingTableLoads(pending_table_loads); !result) {
       return result;
     }

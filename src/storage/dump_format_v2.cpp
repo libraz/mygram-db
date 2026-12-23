@@ -1064,7 +1064,8 @@ Expected<void, Error> ReadDumpV2(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts, DumpStatistics* stats,
     std::unordered_map<std::string, TableStatistics>* table_stats, dump_format::IntegrityError* integrity_error,
     const DumpConfigValidationCallback& config_validator, const RestoreLimits& restore_limits,
-    DumpSourceIdentity* source_identity, const DumpCancellationCallback& cancelled) {
+    DumpSourceIdentity* source_identity, const DumpCancellationCallback& cancelled,
+    const DumpInstallCallback& before_install) {
   try {
     if (source_identity != nullptr) {
       *source_identity = {};
@@ -1510,6 +1511,9 @@ Expected<void, Error> ReadDumpV2(
     }
 
     std::string loaded_gtid = std::move(header.gtid);
+    if (before_install) {
+      before_install();
+    }
     if (auto result = ApplyPendingTableLoads(pending_table_loads); !result) {
       return result;
     }
@@ -1556,7 +1560,8 @@ Expected<void, Error> ReadDump(
     std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts, DumpStatistics* stats,
     std::unordered_map<std::string, TableStatistics>* table_stats, dump_format::IntegrityError* integrity_error,
     const DumpConfigValidationCallback& config_validator, const RestoreLimits& restore_limits,
-    DumpSourceIdentity* source_identity, const DumpCancellationCallback& cancelled) {
+    DumpSourceIdentity* source_identity, const DumpCancellationCallback& cancelled,
+    const DumpInstallCallback& before_install) {
   if (source_identity != nullptr) {
     // A V1 container has no field for the MySQL source, so its source stays
     // unknown unless the V2 reader below records one.
@@ -1593,11 +1598,11 @@ Expected<void, Error> ReadDump(
 
   if (version == static_cast<uint32_t>(dump_format::FormatVersion::V1)) {
     return dump_v1::ReadDumpV1(filepath, gtid, config, table_contexts, stats, table_stats, integrity_error,
-                               config_validator, restore_limits, cancelled);
+                               config_validator, restore_limits, cancelled, before_install);
   }
 
   return ReadDumpV2(filepath, gtid, config, table_contexts, stats, table_stats, integrity_error, config_validator,
-                    restore_limits, source_identity, cancelled);
+                    restore_limits, source_identity, cancelled, before_install);
 }
 
 Expected<void, Error> VerifyDumpIntegrity(const std::string& filepath, dump_format::IntegrityError& integrity_error,
