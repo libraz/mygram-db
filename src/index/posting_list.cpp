@@ -602,10 +602,8 @@ void PostingList::UpdateCountsAndVersion(std::optional<uint64_t> known_doc_count
         roaring_bitmap_ != nullptr ? roaring_bitmap_portable_size_in_bytes(roaring_bitmap_.get()) : 0,
         std::memory_order_release);
   } else if (*known_doc_count > previous_doc_count) {
-    // One more document costs at most one uint16 slot in the portable
-    // encoding — array containers grow by exactly that, and bitset and run
-    // containers do not grow at all — so the throttled estimate stays an
-    // upper bound rather than under-reporting memory between refreshes.
+    // One uint16 slot is what an array container grows by. A new container or
+    // run costs a few bytes more, which the next refresh accounts for.
     cached_memory_size_.fetch_add(sizeof(uint16_t), std::memory_order_release);
   }
   version_.fetch_add(1, std::memory_order_release);
@@ -845,9 +843,11 @@ std::shared_ptr<PostingList> PostingList::Clone(uint64_t total_docs) const {
 
   // Get all document IDs from current posting list under lock
   std::vector<DocId> docs;
+  bool source_is_roaring = false;
   {
     std::shared_lock lock(mutex_);  // Protect read access to internal state
-    if (strategy_.load(std::memory_order_relaxed) == PostingStrategy::kFixedWidthDelta) {
+    source_is_roaring = strategy_.load(std::memory_order_relaxed) == PostingStrategy::kRoaringBitmap;
+    if (!source_is_roaring) {
       docs = DecodeDelta(delta_encoded_);
     } else {
       uint64_t size = roaring_bitmap_get_cardinality(roaring_bitmap_.get());
@@ -860,6 +860,11 @@ std::shared_ptr<PostingList> PostingList::Clone(uint64_t total_docs) const {
   // Build the cloned posting list (no longer needs lock on original)
   if (!docs.empty()) {
     cloned->AddBatch(docs);
+  }
+  // Optimize() keeps a roaring list down to a lower density than it creates one
+  // at, so it has to see the representation this list has.
+  if (source_is_roaring) {
+    cloned->ConvertToRoaring();
   }
 
   // Optimize the cloned posting list based on density

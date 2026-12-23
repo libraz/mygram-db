@@ -1632,7 +1632,7 @@ TEST_F(PostingListTest, MemoryUsageApproxCachedRoaring) {
  * adds and absent removes, and the throttled size estimate must remain an
  * upper bound.
  */
-TEST_F(PostingListTest, RoaringPointMutationsKeepCountExactAndMemoryAnUpperBound) {
+TEST_F(PostingListTest, RoaringPointMutationsKeepCountExactAndMemoryRefreshed) {
   PostingList posting(0.01);
   for (DocId id = 1; id <= 5000; ++id) {
     posting.Add(id);
@@ -1662,11 +1662,44 @@ TEST_F(PostingListTest, RoaringPointMutationsKeepCountExactAndMemoryAnUpperBound
   EXPECT_TRUE(posting.Contains(100200));
 
   // A list holding the identical documents but built in one bulk operation
-  // reports the exact size; the point-mutated list must not report less.
+  // reports the exact size; past a refresh the point-mutated list does not report less.
   PostingList rebuilt(0.01);
   rebuilt.AddBatch(posting.GetAll());
   ASSERT_EQ(rebuilt.GetStrategy(), PostingStrategy::kRoaringBitmap);
   EXPECT_GE(posting.MemoryUsageApprox(), rebuilt.MemoryUsageApprox());
+}
+
+/**
+ * @brief Clone() applies the density hysteresis to the source's representation
+ */
+TEST_F(PostingListTest, CloneKeepsRoaringInsideTheHysteresisBand) {
+  constexpr double kThreshold = 0.18;
+  constexpr uint64_t kTotalDocs = 10000;
+  std::vector<DocId> ids;
+  for (DocId id = 1; id <= 1850; ++id) {
+    ids.push_back(id * 5);
+  }
+  PostingList delta(kThreshold);
+  delta.AddBatch(ids);
+  ASSERT_EQ(delta.GetStrategy(), PostingStrategy::kFixedWidthDelta);
+  const auto roaring = delta.Clone(kTotalDocs);
+  ASSERT_EQ(roaring->GetStrategy(), PostingStrategy::kRoaringBitmap);
+
+  // Density 0.175: below the threshold that creates a bitmap, above the one that drops it.
+  for (size_t i = 0; i < 100; ++i) {
+    roaring->Remove(ids[i]);
+  }
+  const auto kept = roaring->Clone(kTotalDocs);
+  EXPECT_EQ(kept->GetStrategy(), PostingStrategy::kRoaringBitmap);
+  EXPECT_EQ(kept->GetAll(), roaring->GetAll());
+
+  // The same density does not turn a delta list into a bitmap.
+  PostingList sparse(kThreshold);
+  sparse.AddBatch(roaring->GetAll());
+  EXPECT_EQ(sparse.Clone(kTotalDocs)->GetStrategy(), PostingStrategy::kFixedWidthDelta);
+
+  // Below half the threshold the clone is a delta list again.
+  EXPECT_EQ(roaring->Clone(kTotalDocs * 10)->GetStrategy(), PostingStrategy::kFixedWidthDelta);
 }
 
 /**
