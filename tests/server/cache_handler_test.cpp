@@ -233,13 +233,34 @@ TEST_F(CacheHandlerTest, ClearRejectsUnknownTableAndCanonicalizesKnownTable) {
   unknown.type = query::QueryType::CACHE_CLEAR;
   unknown.table = "missing";
   EXPECT_EQ(handler_->Handle(unknown, conn_ctx_),
-            ResponseFormatter::FormatError("Table not found or ambiguous: missing",
-                                           mygram::utils::ErrorCode::kTableNotFound));
+            ResponseFormatter::FormatError("Table not found: missing", mygram::utils::ErrorCode::kTableNotFound));
 
   query::Query known;
   known.type = query::QueryType::CACHE_CLEAR;
   known.table = "articles";
   EXPECT_EQ(handler_->Handle(known, conn_ctx_), ResponseFormatter::FormatStatus("CACHE_CLEARED table=app_db.articles"));
+}
+
+TEST_F(CacheHandlerTest, ClearRequiresQualifiedNameWithSeveralDatabases) {
+  config_->tables.resize(2);
+  config_->tables[0].name = "articles";
+  config_->tables[0].database = "app_db";
+  config_->tables[1].name = "users";
+  config_->tables[1].database = "other_db";
+
+  const auto clear = [this](const std::string& table) {
+    query::Query query;
+    query.type = query::QueryType::CACHE_CLEAR;
+    query.table = table;
+    return handler_->Handle(query, conn_ctx_);
+  };
+  // The bare name is unique in the catalog and is refused all the same.
+  EXPECT_EQ(clear("articles"),
+            ResponseFormatter::FormatError("Bare table names are not supported; use <database>.<table>: articles",
+                                           mygram::utils::ErrorCode::kTableNotFound));
+  EXPECT_EQ(clear("app_db.articles"), ResponseFormatter::FormatStatus("CACHE_CLEARED table=app_db.articles"));
+  EXPECT_EQ(clear("app_db.missing"), ResponseFormatter::FormatError("Table not found: app_db.missing",
+                                                                    mygram::utils::ErrorCode::kTableNotFound));
 }
 
 TEST_F(CacheHandlerTest, ClearRejectsRequestsWhileCacheIsDisabled) {

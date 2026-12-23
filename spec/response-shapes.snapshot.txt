@@ -1266,7 +1266,7 @@
 < OK CACHE_CLEARED\r
 ### 104 TCP CACHE CLEAR unknown table
 > CACHE CLEAR app.missing
-< ERROR 4007 Table not found or ambiguous: app.missing\r
+< ERROR 4007 Table not found: app.missing\r
 ### 105 TCP OPTIMIZE all tables
 > OPTIMIZE
 < OK OPTIMIZED tables=1 terms=79 delta=49 roaring=30 memory=<BYTES_HUMAN>\r

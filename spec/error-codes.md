@@ -147,7 +147,7 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 | 4005 | `kIndexInvalidDocID` | Invalid document ID | `unreferenced` | — |
 | 4006 | `kIndexFull` | Index full | `unreferenced` | — |
 | 4007 | `kTableNotFound` | Table not found in catalog | `TCP+`, `HTTP` (404) | `src/server/handlers/command_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` (8 sites total) |
-| 4008 | `kCatalogNotInitialized` | Table catalog not initialized | `TCP+` | `src/server/handlers/command_handler.cpp`, `src/server/handlers/admin_handler.cpp`, `src/server/handlers/cache_handler.cpp` (4 sites total) |
+| 4008 | `kCatalogNotInitialized` | Table catalog not initialized | `TCP+` | `src/server/handlers/command_handler.cpp`, `src/server/handlers/admin_handler.cpp`, `src/server/handlers/debug_handler.cpp` (3 sites total) |
 | 4010 | `kSyncTableNotFound` | Table not found for SYNC | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |
 | 4011 | `kSyncAlreadyInProgress` | SYNC already in progress | `TCP+` (`SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START`) | `src/server/operation_coordinator.cpp`: a `SYNC` refused because another long operation, including a `SYNC` of any table, is running, or another command refused by a `SYNC`; `src/server/sync_operation_manager.cpp`: `CheckNoSyncInProgress` when another command meets an in-flight `SYNC`. `REPLICATION STOP` answers 6030 instead |
 | 4012 | `kSyncMemoryCritical` | Memory critically low for SYNC | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |

@@ -1148,7 +1148,7 @@ Every citation in the table below is `src/server/handlers/cache_handler.cpp`.
 | Command | Success response | Errors |
 |---|---|---|
 | `CACHE CLEAR` | `OK CACHE_CLEARED` | `ERROR 8001 Cache not configured`; `ERROR 8001 Cache is disabled` |
-| `CACHE CLEAR <table>` | `OK CACHE_CLEARED table=<resolved>` | `ERROR 4008 Table catalog is not available`; `ERROR 4007 Table not found or ambiguous: <name>` |
+| `CACHE CLEAR <table>` | `OK CACHE_CLEARED table=<resolved>` | `ERROR 4008 Table catalog not initialized`; `ERROR 4007 Table not found: <name>`; `ERROR 4007 Bare table names are not supported; use <database>.<table>: <name>` under a multi-database configuration (all three from `src/server/handlers/command_handler.cpp`) |
 | `CACHE STATS` | multi-line, see below | `ERROR 8001 Cache not configured` |
 | `CACHE ENABLE` | `OK CACHE_ENABLED` | `ERROR 8001 Cache not configured`; `ERROR 8001 Cache cannot be enabled` (runtime-variable manager); `ERROR 8001 Cache cannot be enabled: the invalidation worker could not be started.` (fallback without a runtime-variable manager) |
 | `CACHE DISABLE` | `OK CACHE_DISABLED` | `ERROR 8001 Cache not configured` |

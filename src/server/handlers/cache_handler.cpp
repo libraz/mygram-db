@@ -12,7 +12,6 @@
 #include "config/runtime_variable_manager.h"
 #include "server/protocol_constants.h"
 #include "server/response_formatter.h"
-#include "server/table_catalog.h"
 
 namespace mygramdb::server {
 
@@ -75,14 +74,9 @@ std::string CacheHandler::HandleClear(const query::Query& query) {
   }
 
   // CACHE CLEAR <table> - clear table-specific cache
-  if (ctx_.table_catalog == nullptr) {
-    return ResponseFormatter::FormatError("Table catalog is not available",
-                                          mygram::utils::ErrorCode::kCatalogNotInitialized);
-  }
-  const auto resolved_table = ctx_.table_catalog->ResolveName(query.table);
-  if (!resolved_table.has_value()) {
-    return ResponseFormatter::FormatError("Table not found or ambiguous: " + query.table,
-                                          mygram::utils::ErrorCode::kTableNotFound);
+  const auto resolved_table = ResolveTableName(query.table);
+  if (!resolved_table) {
+    return ResponseFormatter::FormatError(resolved_table.error());
   }
   ctx_.cache_manager->ClearTable(*resolved_table);
   return ResponseFormatter::FormatStatus("CACHE_CLEARED table=" + *resolved_table);
