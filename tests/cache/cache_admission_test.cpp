@@ -12,11 +12,36 @@
 #include <vector>
 
 #include "cache/cache_key.h"
+#include "cache/cache_manager.h"
 #include "cache/query_cache.h"
 #include "config/config.h"
+#include "query/query_normalizer.h"
+#include "query/query_parser.h"
 
 namespace mygramdb::cache {
 namespace {
+
+query::Query CanonicalQuery(const std::string& search_text) {
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = "posts";
+  query.search_text = search_text;
+  query.limit = 100;
+  const std::string normalized = QueryNormalizer::Normalize(query);
+  const CacheKey key = CacheKeyGenerator::Generate(normalized);
+  query.cache_key = std::make_pair(key.hash_high, key.hash_low);
+  query.cache_key_discriminator = normalized;
+  query.cache_key_is_canonical = true;
+  return query;
+}
+
+std::vector<std::string> LongNgrams(int query_id) {
+  std::vector<std::string> ngrams;
+  for (int n = 0; n < 64; ++n) {
+    ngrams.push_back("q" + std::to_string(query_id) + "_" + std::to_string(n) + std::string(64, 'x'));
+  }
+  return ngrams;
+}
 
 CacheMetadata PostsMetadata(uint64_t generation) {
   CacheMetadata metadata;
@@ -27,6 +52,33 @@ CacheMetadata PostsMetadata(uint64_t generation) {
 }
 
 }  // namespace
+
+TEST(CacheAdmissionTest, FullCacheKeepsAdmittingThroughPendingInserts) {
+  // The space left when the cache fills depends on the budget; sweeping it covers
+  // gaps too small for a pending registration as well as larger ones.
+  for (size_t budget = 256 * 1024; budget < 288 * 1024; budget += 1024) {
+    SCOPED_TRACE(budget);
+    config::CacheConfig config;
+    config.enabled = true;
+    config.max_memory_bytes = budget;
+    config.min_query_cost_ms = 0.0;
+    config.ttl_seconds = 0;
+    CacheManager manager(config, {{"posts", NgramConfig{3, 2, true}}});
+
+    for (int id = 0; id < 60; ++id) {
+      const auto query = CanonicalQuery("query " + std::to_string(id));
+      auto pending = manager.BeginInsert(query, LongNgrams(id), 3, 2, true);
+      ASSERT_TRUE(pending.has_value()) << "query " << id << " was refused instead of evicting the oldest entries";
+      ASSERT_TRUE(manager.InsertIfPending(std::move(*pending), query, {1, 2, 3}, 1.0)) << "query " << id;
+      ASSERT_TRUE(manager.Lookup(query).has_value()) << "query " << id;
+    }
+
+    const auto stats = manager.GetStatistics();
+    EXPECT_GT(stats.evictions, 0U);
+    EXPECT_EQ(stats.rejection_memory_budget, 0U);
+    EXPECT_LE(stats.accounted_memory_bytes, stats.max_memory_bytes);
+  }
+}
 
 TEST(CacheAdmissionTest, InvalidatedResidentIsReplaced) {
   QueryCache cache(1024 * 1024, /*min_query_cost_ms=*/0.0, /*ttl_seconds=*/0, /*compression_enabled=*/true);

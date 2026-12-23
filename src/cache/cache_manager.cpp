@@ -261,15 +261,22 @@ std::optional<CacheManager::PendingInsert> CacheManager::BeginInsert(const query
                               : std::max(last_global_clear_version_, table_version_it->second);
   metadata.entry_generation = next_entry_generation_.fetch_add(1, std::memory_order_relaxed) + 1;
   const CacheEntryIdentity identity{resolved_key->key, metadata.entry_generation};
+  const size_t index_bytes_before = invalidation_mgr_->MemoryUsage();
   if (!invalidation_mgr_->RegisterPendingCacheEntry(identity, std::move(metadata))) {
     return std::nullopt;
   }
+  const size_t index_bytes_after = invalidation_mgr_->MemoryUsage();
+  const size_t pending_bytes = index_bytes_after > index_bytes_before ? index_bytes_after - index_bytes_before : 0;
 
-  if (query_cache_->MemoryUsage() + invalidation_mgr_->MemoryUsage() + invalidation_queue_->MemoryUsage() >
-      max_memory_bytes_) {
-    invalidation_mgr_->CancelPendingCacheEntry(identity);
-    query_cache_->IncrementMemoryBudgetRejection();
-    return std::nullopt;
+  // A registration too large for an empty cache must not flush the residents first.
+  const bool can_fit = pending_bytes + invalidation_queue_->MemoryUsage() <= max_memory_bytes_;
+  while (query_cache_->MemoryUsage() + invalidation_mgr_->MemoryUsage() + invalidation_queue_->MemoryUsage() >
+         max_memory_bytes_) {
+    if (!can_fit || query_cache_->EvictBatch(std::nullopt) == 0) {
+      invalidation_mgr_->CancelPendingCacheEntry(identity);
+      query_cache_->IncrementMemoryBudgetRejection();
+      return std::nullopt;
+    }
   }
 
   return PendingInsert(identity, invalidation_mgr_);
