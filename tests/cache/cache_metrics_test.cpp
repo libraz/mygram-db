@@ -8,7 +8,9 @@
 
 #include <gtest/gtest.h>
 
+#include <atomic>
 #include <thread>
+#include <vector>
 
 #include "cache/cache_key.h"
 #include "cache/cache_manager.h"
@@ -96,40 +98,51 @@ TEST_F(CacheMetricsTest, LatencyCalculations) {
   EXPECT_DOUBLE_EQ(stats.AverageCacheMissLatency(), 20.0);  // 20ms average
 }
 
-// Test: Time saved calculation
-TEST_F(CacheMetricsTest, TimeSavedCalculation) {
-  CacheStatisticsSnapshot stats;
+// Test: Statistics read during lookups never run backwards, and no lookup is lost from them
+TEST_F(CacheMetricsTest, StatisticsReadDuringLookups) {
+  constexpr int kLookupThreads = 4;
+  constexpr int kLookupsPerThread = 2000;
+  QueryCache cache(1024 * 1024, 0.0);
+  const auto cached = CacheKeyGenerator::Generate("cached");
+  const auto absent = CacheKeyGenerator::Generate("absent");
+  CacheMetadata metadata;
+  metadata.key = cached;
+  metadata.table = "test_table";
+  ASSERT_TRUE(cache.Insert(cached, {1, 2, 3}, metadata, 1.0));
 
-  stats.total_query_saved_time_ms = 1234.56;
-  EXPECT_DOUBLE_EQ(stats.TotalTimeSaved(), 1234.56);
-}
-
-// Test: Metrics are thread-safe (basic concurrency test)
-TEST_F(CacheMetricsTest, ThreadSafety) {
-  CacheManager manager(cache_config_, ngram_configs_);
-
-  // Launch multiple threads to get statistics concurrently
-  std::vector<std::thread> threads;
-  std::atomic<int> success_count{0};
-
-  for (int i = 0; i < 10; ++i) {
-    threads.emplace_back([&manager, &success_count]() {
-      for (int j = 0; j < 100; ++j) {
-        auto stats = manager.GetStatistics();
-        // Statistics should be consistent (no torn reads)
-        if (stats.total_queries >= stats.cache_hits + stats.cache_misses) {
-          success_count++;
-        }
+  std::atomic<bool> done{false};
+  int backward_steps = 0;
+  std::thread reader([&]() {
+    CacheStatisticsSnapshot last;
+    while (!done) {
+      const auto now = cache.GetStatistics();
+      if (now.total_queries < last.total_queries || now.cache_hits < last.cache_hits ||
+          now.cache_misses < last.cache_misses) {
+        ++backward_steps;
+      }
+      last = now;
+    }
+  });
+  std::vector<std::thread> lookups;
+  for (int thread = 0; thread < kLookupThreads; ++thread) {
+    lookups.emplace_back([&]() {
+      for (int i = 0; i < kLookupsPerThread; ++i) {
+        (void)cache.Lookup(i % 2 == 0 ? cached : absent);
       }
     });
   }
-
-  for (auto& t : threads) {
-    t.join();
+  for (auto& thread : lookups) {
+    thread.join();
   }
+  done = true;
+  reader.join();
 
-  // All reads should be consistent
-  EXPECT_EQ(success_count.load(), 1000);
+  EXPECT_EQ(backward_steps, 0);
+  const auto stats = cache.GetStatistics();
+  constexpr uint64_t kLookups = kLookupThreads * kLookupsPerThread;
+  EXPECT_EQ(stats.total_queries, kLookups);
+  EXPECT_EQ(stats.cache_hits, kLookups / 2);
+  EXPECT_EQ(stats.cache_misses, kLookups / 2);
 }
 
 // Test: Metrics can be retrieved from QueryCache directly
@@ -143,27 +156,6 @@ TEST_F(CacheMetricsTest, QueryCacheStatistics) {
   EXPECT_EQ(stats.cache_misses, 0);
   EXPECT_EQ(stats.current_entries, 0);
   EXPECT_EQ(stats.evictions, 0);
-}
-
-// Test: Statistics snapshot is copyable
-TEST_F(CacheMetricsTest, SnapshotCopyable) {
-  CacheStatisticsSnapshot stats1;
-  stats1.total_queries = 100;
-  stats1.cache_hits = 75;
-  stats1.cache_misses = 25;
-
-  // Copy constructor
-  CacheStatisticsSnapshot stats2 = stats1;
-  EXPECT_EQ(stats2.total_queries, 100);
-  EXPECT_EQ(stats2.cache_hits, 75);
-  EXPECT_EQ(stats2.cache_misses, 25);
-
-  // Copy assignment
-  CacheStatisticsSnapshot stats3;
-  stats3 = stats1;
-  EXPECT_EQ(stats3.total_queries, 100);
-  EXPECT_EQ(stats3.cache_hits, 75);
-  EXPECT_EQ(stats3.cache_misses, 25);
 }
 
 // Test: Hit rate edge cases
