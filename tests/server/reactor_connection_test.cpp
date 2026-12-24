@@ -525,7 +525,7 @@ TEST_F(ReactorConnectionNoDispatcherTest, OnReadableRespectsMaxReadBuffer) {
   const size_t chunk = 4096;
   std::atomic<bool> writer_done{false};
 
-  std::thread writer([this, total, chunk, &writer_done]() {
+  std::thread writer([this, chunk, &writer_done]() {
     std::string buf(chunk, 'X');
     int flags = ::fcntl(peer_fd_, F_GETFL, 0);
     (void)::fcntl(peer_fd_, F_SETFL, flags | O_NONBLOCK);

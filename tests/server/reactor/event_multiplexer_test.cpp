@@ -20,7 +20,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <string>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 #include "mock_event_multiplexer.h"
@@ -93,7 +95,15 @@ class EventMultiplexerTest : public ::testing::Test {
   std::vector<int> open_fds_;
 };
 
-TYPED_TEST_SUITE(EventMultiplexerTest, BackendTypes);
+/// Names each instantiation after the kind of backend it runs against.
+struct BackendNames {
+  template <typename MuxT>
+  static std::string GetName(int /*index*/) {
+    return std::is_same_v<MuxT, MockEventMultiplexer> ? "Mock" : "Kernel";
+  }
+};
+
+TYPED_TEST_SUITE(EventMultiplexerTest, BackendTypes, BackendNames);
 
 // ---------------------------------------------------------------------------
 // 1. OpenReturnsAlreadyOpenOnSecondCall

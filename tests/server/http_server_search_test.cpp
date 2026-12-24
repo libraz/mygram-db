@@ -1490,8 +1490,6 @@ TEST_F(HttpServerTest, SearchUsesCacheManager) {
 TEST_F(HttpServerTest, ConcurrentSearchRequestsNoDataRace) {
   ASSERT_TRUE(http_server_->Start());
 
-  httplib::Client client("127.0.0.1", port_);
-
   // Launch multiple threads making concurrent search requests
   const int num_threads = 10;
   const int requests_per_thread = 5;
@@ -1500,7 +1498,7 @@ TEST_F(HttpServerTest, ConcurrentSearchRequestsNoDataRace) {
   std::atomic<int> failure_count{0};
 
   for (int i = 0; i < num_threads; i++) {
-    threads.emplace_back([this, &client, &success_count, &failure_count, requests_per_thread]() {
+    threads.emplace_back([this, &success_count, &failure_count]() {
       httplib::Client thread_client("127.0.0.1", port_);
       for (int j = 0; j < requests_per_thread; j++) {
         json request_body;

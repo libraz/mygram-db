@@ -193,7 +193,7 @@ TEST_F(RequestDispatcherTest, ConcurrentParsingWithErrors) {
 
   // Launch multiple threads that send invalid queries
   for (int i = 0; i < kNumThreads; ++i) {
-    threads.emplace_back([this, i, &error_count]() {
+    threads.emplace_back([this, &error_count]() {
       ConnectionContext conn_ctx;
       conn_ctx.debug_mode = false;
 
