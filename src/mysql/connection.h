@@ -126,37 +126,6 @@ bool HasSingleColumnUniqueIndex(const std::vector<UniqueIndexPart>& parts, const
 }  // namespace internal
 
 /**
- * @brief MySQL GTID representation
- */
-struct GTID {
-  std::string server_uuid;      // MySQL server UUID
-  uint64_t transaction_id = 0;  // Transaction sequence number
-
-  /**
-   * @brief Parse GTID from string format (UUID:transaction_id)
-   *
-   * The text must be a MySQL GTID set holding one untagged interval: the UUID
-   * is validated and stored in lowercase, and a range "UUID:start-end" yields
-   * its end.
-   *
-   * @param gtid_str GTID string in format "UUID:transaction_id"
-   * @return Expected<GTID, Error> with parsed GTID or kMySQLInvalidGTID
-   */
-  static mygram::utils::Expected<GTID, mygram::utils::Error> Parse(const std::string& gtid_str);
-
-  /**
-   * @brief Convert GTID to string format
-   */
-  [[nodiscard]] std::string ToString() const;
-
-  bool operator==(const GTID& other) const {
-    return server_uuid == other.server_uuid && transaction_id == other.transaction_id;
-  }
-
-  bool operator!=(const GTID& other) const { return !(*this == other); }
-};
-
-/**
  * @brief RAII wrapper for MYSQL_RES* to prevent memory leaks
  *
  * Custom deleter for std::unique_ptr that calls mysql_free_result
@@ -326,20 +295,6 @@ class Connection {
       const std::function<void()>& before_snapshot_hook = {});
 
   /**
-   * @brief Get purged GTID set (GTIDs no longer in binlog)
-   * @return GTID string, empty string if not applicable (e.g., MariaDB),
-   *         or Error on query failure
-   */
-  mygram::utils::Expected<std::string, mygram::utils::Error> GetPurgedGTID();
-
-  /**
-   * @brief Set session GTID_NEXT for testing
-   * @param gtid GTID to set (e.g., "AUTOMATIC" or specific GTID)
-   * @return Expected<void, Error> - success or error
-   */
-  mygram::utils::Expected<void, mygram::utils::Error> SetGTIDNext(const std::string& gtid);
-
-  /**
    * @brief Get server UUID
    * @return Server UUID string, or Error on query failure / malformed result
    */
@@ -385,7 +340,6 @@ class Connection {
                                                                            const std::string& column);
 
   [[nodiscard]] ServerFlavor GetFlavor() const { return flavor_; }
-  [[nodiscard]] const std::string& GetServerVersion() const { return server_version_; }
 
   /**
    * @brief Get connection configuration

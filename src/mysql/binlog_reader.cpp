@@ -2,7 +2,7 @@
  * @file binlog_reader.cpp
  * @brief Binlog reader implementation - lifecycle management
  *
- * Contains constructors, destructor, Start, StartFromGtid, Stop,
+ * Contains constructors, destructor, Start, Stop,
  * GetCurrentGTID, SetCurrentGTID, and GetQueueSize.
  *
  * Note: This file contains MySQL binlog protocol parsing code.
@@ -372,14 +372,6 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     // StartupGuard destructor will clean up all resources automatically
     return MakeUnexpected(GetLastErrorObject());
   }
-}
-
-mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::StartFromGtid(const std::string& gtid) {
-  // Set the GTID position first
-  SetCurrentGTID(gtid);
-
-  // Then start the binlog reader (which will use the set GTID)
-  return Start();
 }
 
 void BinlogReader::Stop() {

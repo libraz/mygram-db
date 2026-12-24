@@ -294,16 +294,6 @@ class BinlogReader final : public IBinlogReader {
   mygram::utils::Expected<void, mygram::utils::Error> Start() override;
 
   /**
-   * @brief Start reading binlog events from specific GTID
-   * @param gtid GTID position to start from
-   * @return Expected<void, Error> - success or start error
-   *
-   * This is used for MySQL reconnection/failover to resume replication
-   * from a saved GTID position.
-   */
-  mygram::utils::Expected<void, mygram::utils::Error> StartFromGtid(const std::string& gtid);
-
-  /**
    * @brief Stop reading binlog events
    */
   void Stop() override;
@@ -706,12 +696,10 @@ class BinlogReader final : public IBinlogReader {
   mygram::utils::Expected<bool, mygram::utils::Error> ShouldSuppressTableReplay(const std::string& table_name,
                                                                                 const std::string& event_gtid) const;
 
-  /**
-   * @brief Return true when an empty parse result means a monitored row event failed to decode.
-   */
   /** Configured table a rows event belongs to, or nullopt when it is not monitored. */
   [[nodiscard]] std::optional<std::string> MonitoredRowsEventTable(const unsigned char* buffer) const;
 
+  /** Whether an empty parse result means a monitored row event failed to decode. */
   [[nodiscard]] bool IsMonitoredRowsEventParseFailure(mybinlog::EventType event_type, const unsigned char* buffer,
                                                       unsigned long length) const;
 

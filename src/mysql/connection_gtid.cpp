@@ -110,35 +110,6 @@ mygram::utils::Expected<bool, mygram::utils::Error> GtidPositionCovers(std::stri
   return required_set.IsSubsetOf(available_set);
 }
 
-mygram::utils::Expected<GTID, mygram::utils::Error> GTID::Parse(const std::string& gtid_str) {
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
-  // Format: "UUID:transaction_id" or "UUID:start-end"; a range yields its end.
-  mybinlog::GtidSet parsed;
-  const mybinlog::Status status = mybinlog::GtidSet::Parse(gtid_str, &parsed);
-  if (status != mybinlog::Status::kOk) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidGTID,
-                                    std::string("Invalid GTID format (") + mybinlog::StatusName(status) + ")",
-                                    gtid_str));
-  }
-  const auto& sources = parsed.sources();
-  if (sources.size() != 1 || !sources.begin()->first.tag.empty() || sources.begin()->second.size() != 1) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidGTID,
-                                    "Invalid GTID format: expected a single untagged UUID:transaction_id", gtid_str));
-  }
-
-  GTID gtid;
-  gtid.server_uuid = mybinlog::FormatUuid(sources.begin()->first.uuid);
-  gtid.transaction_id = sources.begin()->second.front().end - 1;
-  return gtid;
-}
-
-std::string GTID::ToString() const {
-  return server_uuid + ":" + std::to_string(transaction_id);
-}
-
 mygram::utils::Expected<std::string, mygram::utils::Error> Connection::GetExecutedGTID() {
   using mygram::utils::MakeUnexpected;
 
@@ -204,60 +175,6 @@ mygram::utils::Expected<std::string, mygram::utils::Error> Connection::CaptureMa
   std::string gtid(gtid_row[0]);
   gtid.erase(std::remove_if(gtid.begin(), gtid.end(), [](unsigned char chr) { return std::isspace(chr); }), gtid.end());
   return gtid;
-}
-
-mygram::utils::Expected<std::string, mygram::utils::Error> Connection::GetPurgedGTID() {
-  using mygram::utils::MakeUnexpected;
-
-  if (flavor_ == ServerFlavor::kMariaDB) {
-    return std::string{};  // MariaDB doesn't have gtid_purged — not an error
-  }
-
-  auto result = Execute("SELECT @@GLOBAL.gtid_purged");
-  if (!result) {
-    return MakeUnexpected(result.error());
-  }
-
-  MYSQL_ROW row = mysql_fetch_row(result->get());
-  if ((row == nullptr) || (row[0] == nullptr)) {
-    return std::string{};
-  }
-
-  std::string gtid(row[0]);
-  gtid.erase(std::remove(gtid.begin(), gtid.end(), '\n'), gtid.end());
-  gtid.erase(std::remove(gtid.begin(), gtid.end(), '\r'), gtid.end());
-  // result is automatically freed by MySQLResult destructor
-
-  mygram::utils::StructuredLog().Event("mysql_debug").Field("action", "get_purged_gtid").Field("gtid", gtid).Debug();
-  return gtid;
-}
-
-mygram::utils::Expected<void, mygram::utils::Error> Connection::SetGTIDNext(const std::string& gtid) {
-  using mygram::utils::Error;
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
-  if (gtid == "AUTOMATIC") {
-    std::string query = "SET GTID_NEXT = 'AUTOMATIC'";
-    return ExecuteUpdate(query);
-  }
-
-  // Only a canonical lowercase UUID and a number reach the statement.
-  auto parsed = GTID::Parse(gtid);
-  if (!parsed) {
-    mygram::utils::StructuredLog()
-        .Event("mysql_error")
-        .Field("operation", "set_gtid_next")
-        .Field("gtid", gtid)
-        .Field("error", "Invalid GTID format")
-        .Error();
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidGTID, "Invalid GTID format", gtid));
-  }
-
-  std::string normalized = parsed->ToString();
-  std::string query = "SET GTID_NEXT = '" + normalized + "'";
-  return ExecuteUpdate(query);
 }
 
 mygram::utils::Expected<std::string, mygram::utils::Error> Connection::GetLatestGTID() {

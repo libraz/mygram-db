@@ -189,18 +189,19 @@ TEST(ReplicationPositionStateTest, ReceivedAppliedAndCommittedPositionsRemainDis
 
   EXPECT_EQ(state.received_gtid(), "ffffffff-0000-0000-0000-000000000001:41");
   EXPECT_TRUE(state.reader_transaction_open());
-  EXPECT_TRUE(state.TakeCommitGTID("").empty())
+  EXPECT_TRUE(state.ResolveCommitGTID("").empty())
       << "A received GTID must never become committed before a mutation or explicit commit";
 
   state.RecordAppliedMutation("ffffffff-0000-0000-0000-000000000001:41");
-  EXPECT_EQ(state.TakeCommitGTID(""), "ffffffff-0000-0000-0000-000000000001:41");
-  EXPECT_TRUE(state.TakeCommitGTID("").empty());
+  EXPECT_EQ(state.ResolveCommitGTID(""), "ffffffff-0000-0000-0000-000000000001:41");
+  state.ClearPendingAppliedGTID();
+  EXPECT_TRUE(state.ResolveCommitGTID("").empty());
 
   state.ObserveReceivedGTID("1-2-9", false, true);
   EXPECT_TRUE(state.mariadb_standalone_group_open());
   state.CloseMariaDBStandaloneGroup();
   EXPECT_FALSE(state.mariadb_standalone_group_open());
-  EXPECT_EQ(state.TakeCommitGTID("1-2-9"), "1-2-9");
+  EXPECT_EQ(state.ResolveCommitGTID("1-2-9"), "1-2-9");
 }
 
 TEST_F(BinlogReaderFixture, StreamStartClearsReceivedGtidWithoutReplacingMultiUuidPosition) {
@@ -1654,7 +1655,7 @@ TEST_F(BinlogReaderFixture, MidTransactionFailureDoesNotAdvanceGtidToFailedTrans
   EXPECT_EQ(reader_->GetQueueSize(), 0U) << "commit marker and later rows must be discarded after failure";
   {
     std::scoped_lock lock(ReaderAccess::GtidMutex(*reader_));
-    EXPECT_TRUE(ReaderAccess::PositionState(*reader_).TakeCommitGTID("").empty())
+    EXPECT_TRUE(ReaderAccess::PositionState(*reader_).ResolveCommitGTID("").empty())
         << "a partially applied transaction must not leave a commit candidate across reconnect";
   }
 

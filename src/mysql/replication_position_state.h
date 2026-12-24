@@ -51,12 +51,6 @@ class ReplicationPositionState {
 
   void RecordAppliedMutation(std::string gtid) { pending_applied_gtid_ = std::move(gtid); }
 
-  [[nodiscard]] std::string TakeCommitGTID(const std::string& event_gtid) {
-    std::string commit_gtid = event_gtid.empty() ? pending_applied_gtid_ : event_gtid;
-    pending_applied_gtid_.clear();
-    return commit_gtid;
-  }
-
   [[nodiscard]] bool CommitGTIDMatchesPending(const std::string& event_gtid) const {
     return event_gtid.empty() || pending_applied_gtid_.empty() || event_gtid == pending_applied_gtid_;
   }
