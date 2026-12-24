@@ -565,6 +565,23 @@ gtest_discover_tests(dump_handler_test
   PROPERTIES RESOURCE_LOCK storage_io
 )
 
+# DUMP SAVE and DUMP LOAD around replication
+
+add_executable(dump_handler_replication_test
+  dump_handler_replication_test.cpp
+)
+
+target_link_libraries(dump_handler_replication_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(dump_handler_replication_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK storage_io
+)
+
 # Dump Auto-Save tests
 
 add_executable(dump_auto_save_test
