@@ -136,6 +136,10 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   /// Conservative charge for deque node/string bookkeeping, including empty frames.
   static constexpr size_t kQueueEntryOverheadBytes = 64;
 
+  /// Limits of the replies held for one gathered send while pipelined lookups run.
+  static constexpr size_t kMaxHeldReplies = 16;
+  static constexpr size_t kMaxHeldReplyBytes = 16 * 1024;
+
   /**
    * @brief Factory. Must be used instead of a bare constructor because
    *        `std::enable_shared_from_this` requires the object to live inside
@@ -351,9 +355,13 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
    *   - Called with `reactor_` null AND the inline drain could not fully
    *     drain the queue (unit-test corner case)
    *
+   * With @p lookup_follows the response may be held, unsent, to leave in one
+   * send with the reply to the primary-key lookup that runs next. The caller
+   * must then enqueue that reply or send the held ones itself.
+   *
    * Called exclusively from worker threads; never from the event loop.
    */
-  bool EnqueueResponse(std::string response);
+  bool EnqueueResponse(std::string response, bool lookup_follows = false);
 
  private:
   ReadAppendStatus AppendReadBytes(const char* data, size_t len, size_t& enqueued);
@@ -388,7 +396,14 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   /// Queue a response while `write_mutex_` is held. Terminal responses are
   /// accepted after publishing `closing_`; ordinary responses are rejected
   /// once closing has started.
-  bool EnqueueResponseLocked(std::string response, bool terminal);
+  bool EnqueueResponseLocked(std::string response, bool terminal, bool lookup_follows = false);
+  /// Send the queue inline and arm `kWritable` for what the socket does not take. Returns false after
+  /// publishing an immediate close. Must be called with `write_mutex_` held and the queue unarmed.
+  bool SendOrArmLocked();
+  /// Send replies held for a lookup that will not add its own. Must be called with `write_mutex_` held.
+  void SendHeldRepliesLocked();
+  /// Whether another reply fits every limit on top of the held ones. Must be called with `write_mutex_` held.
+  [[nodiscard]] bool HeldRepliesLeaveRoomLocked(size_t payload_bytes) const;
   void MarkClosingImmediately();
   void MarkClosingImmediatelyLocked();
   /// Publish the close once the peer has sent EOF and no frame, drain task or
@@ -430,7 +445,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   void DrainTask();
 
   /**
-   * @brief Drain the write queue via non-blocking `send()` until the queue
+   * @brief Drain the write queue via non-blocking gathered sends until the queue
    *        is empty or the socket reports EAGAIN. Must be called with
    *        `write_mutex_` held.
    *
@@ -499,6 +514,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   size_t write_queue_bytes_ = 0;  ///< Sum of byte lengths in write_queue_.
   size_t write_queue_overhead_bytes_ = 0;
   size_t front_offset_ = 0;               ///< Bytes of write_queue_.front() already sent.
+  bool replies_held_ = false;             ///< Queue holds replies no send was attempted for; implies !write_armed_.
   bool write_armed_ = false;              ///< Whether reactor_->ArmWrite was called for this fd.
   bool close_after_write_drain_ = false;  ///< Protected by write_mutex_; retain accepted writes before terminal close.
 

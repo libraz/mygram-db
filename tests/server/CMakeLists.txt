@@ -1396,6 +1396,27 @@ set_tests_properties(${reactor_connection_backpressure_registered_tests}
   PROPERTIES RESOURCE_LOCK thread_resources
 )
 
+# Replies to pipelined requests
+add_executable(reactor_connection_pipeline_test
+  reactor_connection_pipeline_test.cpp
+)
+
+target_link_libraries(reactor_connection_pipeline_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+target_compile_definitions(reactor_connection_pipeline_test PRIVATE MYGRAMDB_REACTOR_CONNECTION_TEST_HOOKS)
+
+gtest_add_tests(
+  TARGET reactor_connection_pipeline_test
+  SOURCES reactor_connection_pipeline_test.cpp
+  TEST_LIST reactor_connection_pipeline_registered_tests
+)
+set_tests_properties(${reactor_connection_pipeline_registered_tests}
+  PROPERTIES RESOURCE_LOCK thread_resources
+)
+
 # SearchPipeline mixed CJK/ASCII exact-text tests
 
 add_executable(search_pipeline_hybrid_exact_test

@@ -8,6 +8,7 @@
 #include <netinet/in.h>
 #include <sys/socket.h>
 #include <sys/types.h>
+#include <sys/uio.h>
 #include <unistd.h>
 
 #include <array>
@@ -28,6 +29,7 @@
 #include "server/thread_pool.h"
 #include "utils/fd_guard.h"
 #include "utils/network_utils.h"
+#include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::server {
@@ -44,6 +46,12 @@ constexpr int kSendFlags = MSG_NOSIGNAL;
 #else
 constexpr int kSendFlags = 0;
 #endif
+
+/// Whether @p frame is a primary-key lookup, whose run time is too short to matter to a reply waiting for it.
+bool IsPointLookup(std::string_view frame) {
+  constexpr std::string_view kGetPrefix = "GET ";
+  return mygram::utils::EqualsAsciiCaseInsensitive(frame.substr(0, kGetPrefix.size()), kGetPrefix);
+}
 
 void BestEffortSendError(int fd, std::string_view message, mygram::utils::ErrorCode code) {
   std::string response = ResponseFormatter::FormatError(message, code);
@@ -485,6 +493,8 @@ bool ReactorConnection::CloseWithError(std::string_view message, mygram::utils::
     under_lock_hook();
   }
 
+  SendHeldRepliesLocked();
+
   // Frame construction can allocate. closing_ is already published, so an
   // exception cannot let a later handler response through or trigger a
   // second error from DrainTask's catch path.
@@ -740,6 +750,7 @@ void ReactorConnection::DrainTask() {
       std::string frame;
       size_t frame_budget_bytes = 0;
       ReadAppendStatus resume_status = ReadAppendStatus::kOk;
+      bool lookup_follows = false;
       {
         std::lock_guard<std::mutex> lock(frame_mutex_);
         if (pending_frames_.empty()) {
@@ -750,6 +761,7 @@ void ReactorConnection::DrainTask() {
         if (!MaybeResumeReadsLocked()) {
           resume_status = frame_reject_status_;
         }
+        lookup_follows = !pending_frames_.empty() && IsPointLookup(pending_frames_.front());
       }
       auto frame_budget_guard =
           mygram::utils::ScopeGuard([this, frame_budget_bytes]() { ReleaseBudget(frame_budget_bytes); });
@@ -767,7 +779,7 @@ void ReactorConnection::DrainTask() {
       // Enqueue the response for non-blocking send. The fast path in
       // EnqueueResponse attempts an inline drain before returning; only on
       // EAGAIN does it hand off to the event loop via ArmWrite.
-      if (!EnqueueResponse(std::move(response))) {
+      if (!EnqueueResponse(std::move(response), lookup_follows)) {
         // EnqueueResponse either observed an already-published terminal close
         // or published an immediate hard failure itself. Do not overwrite a
         // graceful terminal-drain decision here.
@@ -787,6 +799,12 @@ void ReactorConnection::DrainTask() {
         .Field("fd", static_cast<int64_t>(fd_))
         .Error();
     (void)CloseWithError("internal server error", mygram::utils::ErrorCode::kInternalError);
+  }
+
+  {
+    // A close published by another thread can end the loop with replies held.
+    std::lock_guard<std::mutex> lock(write_mutex_);
+    SendHeldRepliesLocked();
   }
 
   // The empty check and the clear of drain_scheduled_ share frame_mutex_, so a
@@ -831,12 +849,26 @@ void ReactorConnection::DrainTask() {
   }
 }
 
-bool ReactorConnection::EnqueueResponse(std::string response) {
+bool ReactorConnection::EnqueueResponse(std::string response, bool lookup_follows) {
   std::unique_lock<std::mutex> lock(write_mutex_);
-  return EnqueueResponseLocked(std::move(response), /*terminal=*/false);
+  return EnqueueResponseLocked(std::move(response), /*terminal=*/false, lookup_follows);
 }
 
-bool ReactorConnection::EnqueueResponseLocked(std::string response, bool terminal) {
+void ReactorConnection::SendHeldRepliesLocked() {
+  if (replies_held_) {
+    replies_held_ = false;
+    (void)DrainWriteQueueLocked();
+  }
+}
+
+bool ReactorConnection::HeldRepliesLeaveRoomLocked(size_t payload_bytes) const {
+  return payload_bytes <= kMaxHeldReplyBytes && write_queue_bytes_ <= kMaxHeldReplyBytes - payload_bytes &&
+         write_queue_bytes_ + payload_bytes <= max_write_queue_bytes_ &&
+         (memory_budget_ == nullptr ||
+          memory_budget_->UsedBytes() + payload_bytes + kQueueEntryOverheadBytes <= memory_budget_->LimitBytes());
+}
+
+bool ReactorConnection::EnqueueResponseLocked(std::string response, bool terminal, bool lookup_follows) {
   // Payload + CRLF terminator. We hold write_mutex_ across the entire
   // enqueue + optional inline drain + optional ArmWrite sequence so that
   // the event loop's OnWritable cannot race and pop frames out from under
@@ -857,6 +889,14 @@ bool ReactorConnection::EnqueueResponseLocked(std::string response, bool termina
     close_after_write_drain_ = false;
   } else if (closing_.load(std::memory_order_acquire)) {
     return false;
+  }
+
+  // Held replies must not count against a limit they would have left by now.
+  if (replies_held_ && !HeldRepliesLeaveRoomLocked(payload_bytes)) {
+    replies_held_ = false;
+    if (!SendOrArmLocked()) {
+      return false;
+    }
   }
 
   // Slow-reader backpressure: cap the per-connection unsent byte budget.
@@ -892,49 +932,65 @@ bool ReactorConnection::EnqueueResponseLocked(std::string response, bool termina
   reservation_guard.Release();
   pending_write_bytes_.store(write_queue_bytes_, std::memory_order_relaxed);
 
-  // An unarmed queue has no event-loop drain coming, so send inline first and
-  // arm kWritable only for what the socket does not take.
-  if (!write_armed_) {
-    if (!DrainWriteQueueLocked()) {
-      MarkClosingImmediatelyLocked();
-      return false;  // fatal send error
-    }
-    if (write_queue_.empty()) {
-      close_after_write_drain_ = false;
-      return true;  // fully drained inline — no arming required
-    }
-    // Residue remains → ask the reactor to arm kWritable so the event
-    // loop takes over.
-    if (reactor_ == nullptr) {
-      // Unit-test harness with no reactor and residue we cannot arm on.
-      MarkClosingImmediatelyLocked();
-      return false;
-    }
-    auto arm_result = reactor_->ArmWrite(fd_, this);
-    if (!arm_result) {
-      mygram::utils::StructuredLog()
-          .Event("reactor_arm_write_failed")
-          .Field("fd", static_cast<int64_t>(fd_))
-          .Field("error", arm_result.error().to_string())
-          .Warn();
-      MarkClosingImmediatelyLocked();
-      return false;
-    }
-    write_armed_ = true;
+  if (lookup_follows && !terminal && !write_armed_ && write_queue_.size() < kMaxHeldReplies &&
+      write_queue_bytes_ < kMaxHeldReplyBytes) {
+    replies_held_ = true;
+    return true;
   }
-  // Queue was already armed — event loop's OnWritable will pick up the
-  // new entries when it next fires.
+  replies_held_ = false;
+
+  // An unarmed queue has no event-loop drain coming, so send inline first. An
+  // armed one is picked up by the event loop's OnWritable when it next fires.
+  if (!write_armed_ && !SendOrArmLocked()) {
+    return false;
+  }
   close_after_write_drain_ = terminal && !write_queue_.empty();
+  return true;
+}
+
+bool ReactorConnection::SendOrArmLocked() {
+  if (!DrainWriteQueueLocked()) {
+    MarkClosingImmediatelyLocked();
+    return false;  // fatal send error
+  }
+  if (write_queue_.empty()) {
+    return true;  // fully drained inline — no arming required
+  }
+  // Residue remains → ask the reactor to arm kWritable so the event
+  // loop takes over.
+  if (reactor_ == nullptr) {
+    // Unit-test harness with no reactor and residue we cannot arm on.
+    MarkClosingImmediatelyLocked();
+    return false;
+  }
+  auto arm_result = reactor_->ArmWrite(fd_, this);
+  if (!arm_result) {
+    mygram::utils::StructuredLog()
+        .Event("reactor_arm_write_failed")
+        .Field("fd", static_cast<int64_t>(fd_))
+        .Field("error", arm_result.error().to_string())
+        .Warn();
+    MarkClosingImmediatelyLocked();
+    return false;
+  }
+  write_armed_ = true;
   return true;
 }
 
 bool ReactorConnection::DrainWriteQueueLocked() {
   while (!write_queue_.empty()) {
-    const std::string& front = write_queue_.front();
-    const char* data = front.data() + front_offset_;
-    const size_t remaining = front.size() - front_offset_;
+    std::array<iovec, kMaxHeldReplies> chunks;
+    size_t chunk_count = 0;
+    size_t skip = front_offset_;
+    for (auto entry = write_queue_.begin(); entry != write_queue_.end() && chunk_count < chunks.size(); ++entry) {
+      chunks[chunk_count++] = {entry->data() + skip, entry->size() - skip};
+      skip = 0;
+    }
+    msghdr message{};
+    message.msg_iov = chunks.data();
+    message.msg_iovlen = static_cast<decltype(message.msg_iovlen)>(chunk_count);
 
-    ssize_t n = ::send(fd_, data, remaining, kSendFlags);
+    ssize_t n = ::sendmsg(fd_, &message, kSendFlags);
     if (n > 0) {
       // Outbound progress resets the idle timer on whichever thread sends.
       last_active_.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);
@@ -959,11 +1015,11 @@ bool ReactorConnection::DrainWriteQueueLocked() {
       write_queue_bytes_ -= sent_bytes;
       ReleaseBudget(sent_bytes);
       pending_write_bytes_.store(write_queue_bytes_, std::memory_order_relaxed);
-      if (front_offset_ == front.size()) {
+      while (!write_queue_.empty() && front_offset_ >= write_queue_.front().size()) {
+        front_offset_ -= write_queue_.front().size();
         write_queue_.pop_front();
         write_queue_overhead_bytes_ -= kQueueEntryOverheadBytes;
         ReleaseBudget(kQueueEntryOverheadBytes);
-        front_offset_ = 0;
       }
       continue;
     }
