@@ -1396,6 +1396,21 @@ set_tests_properties(${reactor_connection_backpressure_registered_tests}
   PROPERTIES RESOURCE_LOCK thread_resources
 )
 
+# Separate binary: it replaces the global operator new
+add_executable(server_allocation_failure_test
+  server_allocation_failure_test.cpp
+)
+
+target_link_libraries(server_allocation_failure_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(server_allocation_failure_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Replies to pipelined requests
 add_executable(reactor_connection_pipeline_test
   reactor_connection_pipeline_test.cpp

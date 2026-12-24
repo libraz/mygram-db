@@ -132,8 +132,13 @@ bool RateLimiter::AllowRequest(const std::string& client_ip) {
     }
 
     // Create new bucket for this client
-    bucket_iter = client_buckets_.try_emplace(client_ip, capacity_, refill_rate_).first;
     lru_order_.push_front(client_ip);
+    try {
+      bucket_iter = client_buckets_.try_emplace(client_ip, capacity_, refill_rate_).first;
+    } catch (...) {
+      lru_order_.pop_front();
+      throw;
+    }
     bucket_iter->second.lru_position = lru_order_.begin();
   } else {
     lru_order_.splice(lru_order_.begin(), lru_order_, bucket_iter->second.lru_position);
