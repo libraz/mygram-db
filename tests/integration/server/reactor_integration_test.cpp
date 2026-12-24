@@ -43,6 +43,7 @@ TEST(ReactorIntegrationTest, PlatformNotSupported) {
 #include <cstring>
 #include <filesystem>
 #include <iostream>
+#include <map>
 #include <memory>
 #include <string>
 #include <thread>
@@ -54,15 +55,16 @@ TEST(ReactorIntegrationTest, PlatformNotSupported) {
 #include "server/server_types.h"
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
+#include "support/fd_table.h"
 
 namespace mygramdb::server {
 
 namespace {
 // Test clients send to a server that may already have reset the connection
 // (over-cap frames, slow-reader eviction), so an unguarded send() can raise
-// SIGPIPE and kill the test binary. Linux: MSG_NOSIGNAL suppresses it
-// per-call; macOS lacks MSG_NOSIGNAL, so SO_NOSIGPIPE is set on the socket
-// in Connect() instead (mirrors src/server/connection_acceptor.cpp).
+// SIGPIPE and kill the test binary. MSG_NOSIGNAL suppresses it per-call;
+// where the SDK does not define it, SO_NOSIGPIPE is set on the socket in
+// Connect() instead (mirrors src/server/connection_acceptor.cpp).
 #ifdef MSG_NOSIGNAL
 constexpr int kSendFlags = MSG_NOSIGNAL;
 #else
@@ -234,6 +236,7 @@ class ReactorIntegrationTest : public ::testing::Test {
    *
    * @return the full response bytes (including internal CRLFs and the
    *         trailing `\r\nEND\r\n`), or empty string on timeout/error.
+   *         errno then says why: EAGAIN for a timeout, 0 when the peer closed.
    */
   std::string RecvMultilineResponse(int sock, int timeout_ms = 5000) {
     struct timeval io {};
@@ -261,33 +264,20 @@ class ReactorIntegrationTest : public ::testing::Test {
         }
       }
       ssize_t n = recv(sock, buf.data(), buf.size(), 0);
+      if (n == 0)
+        errno = 0;
       if (n <= 0)
         return "";
       out.append(buf.data(), static_cast<size_t>(n));
     }
+    errno = EMSGSIZE;
     return "";
-  }
-
-  /**
-   * @brief Raise RLIMIT_NOFILE to at least `desired`.
-   * @return the effective soft limit after the attempt.
-   */
-  static rlim_t RaiseFdLimit(rlim_t desired) {
-    struct rlimit rl {};
-    if (getrlimit(RLIMIT_NOFILE, &rl) != 0)
-      return 0;
-    rlim_t target = std::min<rlim_t>(desired, rl.rlim_max);
-    if (rl.rlim_cur < target) {
-      rl.rlim_cur = target;
-      setrlimit(RLIMIT_NOFILE, &rl);  // best-effort
-      getrlimit(RLIMIT_NOFILE, &rl);
-    }
-    return rl.rlim_cur;
   }
 
   std::unique_ptr<TableContext> table_ctx_;
   std::unordered_map<std::string, TableContext*> table_contexts_;
-  std::string recv_leftover_;  ///< Leftover data from previous RecvMultilineResponse calls
+  /// Leftover data from previous RecvMultilineResponse calls; every client thread reads its own socket.
+  static inline thread_local std::string recv_leftover_;
 };
 
 // ============================================================================
@@ -380,6 +370,7 @@ TEST_F(ReactorIntegrationTest, PersistentConnectionPipelining) {
  * SERVER_BUSY, no timeouts, no connection refused.
  */
 TEST_F(ReactorIntegrationTest, ConcurrentClients100) {
+  mygramdb::testing::ReserveFds(512);
   auto server = StartServer(/*worker_threads=*/8);
   uint16_t port = server->GetPort();
 
@@ -444,16 +435,13 @@ TEST_F(ReactorIntegrationTest, ConcurrentClients100) {
  * commands.  All requests must succeed.
  */
 TEST_F(ReactorIntegrationTest, ConcurrentClientsMany) {
-  auto server = StartServer(/*worker_threads=*/16);
-  uint16_t port = server->GetPort();
-
   // Each client needs ~2 fds (client-side sock + server-side sock) plus
   // headroom for the server's listen fd, test binary fds, etc.
   constexpr rlim_t kDesiredFds = 2048;
   constexpr int kMaxClients = 500;
   constexpr int kMinClientsToRun = 50;  // skip if budget is tiny
 
-  rlim_t effective = RaiseFdLimit(kDesiredFds);
+  rlim_t effective = mygramdb::testing::ReserveFds(kDesiredFds);
   // Reserve ~64 fds for the test process itself
   int max_clients = std::min<int>(kMaxClients, static_cast<int>((effective - 64) / 2));
 #ifdef __APPLE__
@@ -471,10 +459,18 @@ TEST_F(ReactorIntegrationTest, ConcurrentClientsMany) {
                  << "re-run with ulimit -n 2048";
   }
 
+  auto server = StartServer(/*worker_threads=*/16);
+  uint16_t port = server->GetPort();
+
   std::cout << "[ConcurrentClientsMany] using " << max_clients << " clients (rlimit=" << effective << ")" << std::endl;
 
   constexpr int kCmdsPerClient = 5;
-  std::atomic<int> failures{0};
+  std::mutex failures_mu;
+  std::map<std::string, int> failures;
+  const auto fail = [&](const std::string& cause) {
+    std::lock_guard<std::mutex> lock(failures_mu);
+    ++failures[cause];
+  };
   // C++17 manual barrier
   std::mutex barrier_mu2;
   std::condition_variable barrier_cv2;
@@ -492,18 +488,23 @@ TEST_F(ReactorIntegrationTest, ConcurrentClientsMany) {
 
     int s = Connect(port, 3000);
     if (s < 0) {
-      failures.fetch_add(1, std::memory_order_relaxed);
+      fail("connect");
       return;
     }
     for (int i = 0; i < kCmdsPerClient; ++i) {
       if (!SendLine(s, "INFO")) {
-        failures.fetch_add(1, std::memory_order_relaxed);
+        fail("send");
         close(s);
         return;
       }
       std::string resp = RecvMultilineResponse(s, 5000);
       if (resp.empty() || resp.substr(0, 7) != "OK INFO") {
-        failures.fetch_add(1, std::memory_order_relaxed);
+        const int error = errno;
+        fail("reply " + std::to_string(i + 1) + ": " +
+             (!resp.empty()     ? "unexpected answer"
+              : error == EAGAIN ? "timeout"
+              : error == 0      ? "closed by the server"
+                                : std::strerror(error)));
         close(s);
         return;
       }
@@ -518,7 +519,7 @@ TEST_F(ReactorIntegrationTest, ConcurrentClientsMany) {
   for (auto& t : threads)
     t.join();
 
-  EXPECT_EQ(failures.load(), 0) << failures.load() << " out of " << max_clients << " clients failed";
+  EXPECT_TRUE(failures.empty()) << "failed of " << max_clients << " clients: " << ::testing::PrintToString(failures);
   EXPECT_TRUE(server->Stop());
 }
 
@@ -1031,7 +1032,7 @@ TEST_F(ReactorIntegrationTest, ManyIdleConnectionsDoNotBlockActiveClient) {
   constexpr int kTargetIdleClients = 2048;
   constexpr int kMinIdleClientsToRun = 256;
 
-  rlim_t effective = RaiseFdLimit(kDesiredFds);
+  rlim_t effective = mygramdb::testing::ReserveFds(kDesiredFds);
   // Reserve ~128 fds for the test process / server / leak headroom, and
   // each idle client needs ~2 fds (client side + server side).
   int idle_count = std::min<int>(kTargetIdleClients, static_cast<int>((effective - 128) / 2));

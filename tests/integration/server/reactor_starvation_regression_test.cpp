@@ -41,6 +41,7 @@
 #include "server/server_types.h"
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
+#include "support/fd_table.h"
 
 namespace mygramdb::server {
 
@@ -51,7 +52,7 @@ class ReactorStarvationRegressionTest : public ::testing::Test {
  protected:
   void SetUp() override {
     // Raise fd limit to accommodate 256+ client sockets plus server-side fds.
-    effective_fd_limit_ = RaiseFdLimit(4096);
+    effective_fd_limit_ = mygramdb::testing::ReserveFds(4096);
 
     auto index = std::make_unique<index::Index>(2, 1);
     auto doc_store = std::make_unique<storage::DocumentStore>();
@@ -186,23 +187,6 @@ class ReactorStarvationRegressionTest : public ::testing::Test {
     // Give the accept loop a moment to reach its main select/epoll/kqueue call.
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
     return s;
-  }
-
-  // -------------------------------------------------------------------------
-  // FD limit helper
-  // -------------------------------------------------------------------------
-  static rlim_t RaiseFdLimit(rlim_t desired) {
-    struct rlimit rl {};
-    if (getrlimit(RLIMIT_NOFILE, &rl) != 0) {
-      return 0;
-    }
-    rlim_t target = std::min<rlim_t>(desired, rl.rlim_max);
-    if (rl.rlim_cur < target) {
-      rl.rlim_cur = target;
-      setrlimit(RLIMIT_NOFILE, &rl);  // Best-effort
-      getrlimit(RLIMIT_NOFILE, &rl);
-    }
-    return rl.rlim_cur;
   }
 
   // -------------------------------------------------------------------------
