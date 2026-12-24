@@ -219,6 +219,58 @@ TEST_F(DumpAllocationFailureTest, SaveThatFailsForAnotherReasonIsPublishedWithou
   });
 }
 
+TEST_F(DumpAllocationFailureTest, SaveWhoseThreadCannotStartIsPublishedWithoutMemoryToo) {
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    progress_.worker_thread_factory = [position, count](std::function<void()> /*work*/) -> std::thread {
+      RefuseAllocations(position, count);
+      throw std::bad_alloc();
+    };
+    const uint64_t failures_before = stats_->GetDumpFailuresManual();
+    query::Query query;
+    query.type = query::QueryType::DUMP_SAVE;
+    query.filepath = test_filepath_;
+    try {
+      handler_->Handle(query, conn_ctx_);
+    } catch (const std::bad_alloc&) {
+      // The answer itself could not be built.
+    }
+    const int64_t refused = AllowAllocations();
+
+    const auto outcome = progress_.GetSnapshot();
+    EXPECT_EQ(outcome.status, DumpStatus::FAILED);
+    EXPECT_FALSE(outcome.error_message.empty());
+    EXPECT_EQ(stats_->GetDumpFailuresManual(), failures_before + 1);
+    ExpectSlotsFree();
+    return refused;
+  });
+}
+
+TEST_F(DumpAllocationFailureTest, LoadThatFailsIsAlwaysPublished) {
+  query::Query query;
+  query.type = query::QueryType::DUMP_LOAD;
+  query.filepath = "missing_" + test_filepath_;
+  int failed = 0;
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    progress_.Reset(DumpStatus::IDLE, "", 0);
+    RefuseAllocations(position, count);
+    try {
+      handler_->Handle(query, conn_ctx_);
+    } catch (const std::bad_alloc&) {
+      // Refused before the load began, or the answer itself could not be built.
+    }
+    const int64_t refused = AllowAllocations();
+
+    const auto outcome = progress_.GetSnapshot();
+    EXPECT_TRUE(outcome.status == DumpStatus::IDLE || outcome.status == DumpStatus::FAILED);
+    failed += outcome.status == DumpStatus::FAILED ? 1 : 0;
+    EXPECT_EQ(outcome.status == DumpStatus::FAILED, !outcome.error_message.empty());
+    EXPECT_FALSE(dump_load_in_progress_.load());
+    ExpectSlotsFree();
+    return refused;
+  });
+  EXPECT_GT(failed, 0);
+}
+
 TEST_F(DumpAllocationFailureTest, ProgressIsUnchangedWhenItsTextCannotBeCopied) {
   const std::string text(1000, 'x');
   bool freed = false;
@@ -311,6 +363,46 @@ TEST_F(SnapshotAllocationFailureTest, SnapshotNeverLeavesASaveInProgress) {
 }
 
 #ifdef USE_MYSQL
+// From the restart of replication on: before it, absl maps grow, and they do not survive a failed allocation.
+TEST_F(DumpAllocationFailureTest, LoadIsPublishedAsWhatTheReaderDoes) {
+  MockBinlogReader reader;
+  reader.SetGtidForTest("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5");
+  handler_ctx_->binlog_reader = &reader;
+  query::Query query;
+  query.type = query::QueryType::DUMP_SAVE;
+  query.filepath = test_filepath_;
+  handler_->Handle(query, conn_ctx_);
+  progress_.JoinWorker();
+  ASSERT_EQ(progress_.GetSnapshot().status, DumpStatus::COMPLETED);
+
+  query.type = query::QueryType::DUMP_LOAD;
+  int loaded = 0;
+  int failed = 0;
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    reader.SetRunningForTest(true);
+    reader.SetOnStart([position, count] {
+      RefuseAllocations(position, count);
+      ::operator delete(::operator new(1));
+    });
+    try {
+      handler_->Handle(query, conn_ctx_);
+    } catch (const std::bad_alloc&) {
+      // The answer itself could not be built.
+    }
+    const int64_t refused = AllowAllocations();
+
+    const auto outcome = progress_.GetSnapshot();
+    EXPECT_EQ(outcome.status, reader.IsRunning() ? DumpStatus::COMPLETED : DumpStatus::FAILED) << outcome.error_message;
+    ++(reader.IsRunning() ? loaded : failed);
+    EXPECT_EQ(outcome.status == DumpStatus::FAILED, !outcome.error_message.empty());
+    EXPECT_FALSE(dump_load_in_progress_.load());
+    ExpectSlotsFree();
+    return refused;
+  });
+  EXPECT_GT(loaded, 0);
+  EXPECT_GT(failed, 0);
+}
+
 TEST_F(DumpAllocationFailureTest, EndOfAPauseReportsWhatTheReaderDoes) {
   enum class Case { kResumes, kStillPausedByAnother, kShutsDown };
   for (const Case which : {Case::kResumes, Case::kStillPausedByAnother, Case::kShutsDown}) {

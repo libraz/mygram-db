@@ -12,7 +12,6 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
-#include <new>
 #include <optional>
 #include <sstream>
 
@@ -24,6 +23,7 @@
 #include "server/operation_coordinator.h"
 #include "server/operation_names.h"
 #include "server/protocol_constants.h"
+#include "server/raised_failure.h"
 #include "server/replication_pause_counter.h"
 #include "server/replication_pause_guard.h"
 #include "server/sync_operation_manager.h"
@@ -210,15 +210,14 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
       ctx_.dump_progress->StartWorker(
           [this, filepath, operation_token]() { DumpSaveWorker(filepath, operation_token); });
     } catch (const std::exception& e) {
-      const auto error = mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpWriteError,
-                                                  std::string("Dump save raised an exception: ") + e.what());
-      PublishSaveFailure(filepath, started_gtid, error, [&flag_guard, &operation_token] {
+      const auto failure = RaisedFailure(mygram::utils::ErrorCode::kStorageDumpWriteError, "Dump save", e);
+      PublishSaveFailure(filepath, started_gtid, failure.error(), [&flag_guard, &operation_token] {
         flag_guard.Release();
         if (operation_token != nullptr) {
           operation_token->Release();
         }
       });
-      return ResponseFormatter::FormatError("Dump save failed", error.code());
+      return ResponseFormatter::FormatError("Dump save failed", failure.error().code());
     }
 
     // Thread created successfully — ownership of the dump_save_in_progress
@@ -254,18 +253,10 @@ bool DumpHandler::DumpSaveWorker(const std::string& filepath,
   // The worker thread has no caller to propagate to, so nothing may leave this function.
   std::string gtid;
   mygram::utils::Expected<void, mygram::utils::Error> result;
-  const auto fail = [&result](const std::string& cause) {
-    result = mygram::utils::MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpWriteError, cause));
-  };
   try {
     result = WriteSaveDump(filepath, gtid);
   } catch (const std::exception& e) {
-    try {
-      fail(std::string("Dump save raised an exception: ") + e.what());
-    } catch (const std::bad_alloc&) {
-      fail(mygram::utils::kOutOfMemoryCause);
-    }
+    result = RaisedFailure(mygram::utils::ErrorCode::kStorageDumpWriteError, "Dump save", e);
   }
 
   const auto free_slots = [this, &operation_token] {
@@ -492,8 +483,7 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
   try {
     result = InstallDump(filepath, gtid, integrity_error, installed);
   } catch (const std::exception& e) {
-    result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-        mygram::utils::ErrorCode::kStorageDumpReadError, std::string("Dump load raised an exception: ") + e.what()));
+    result = RaisedFailure(mygram::utils::ErrorCode::kStorageDumpReadError, "Dump load", e);
   }
 
   const auto free_slots = [&loading_guard, &operation_token] {
@@ -501,28 +491,35 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
     operation_token.Release();
   };
   if (result) {
-    mygram::utils::StructuredLog()
-        .Event("dump_load_completed")
-        .Field(log_fields::kFieldFilepath, filepath)
-        .Field(log_fields::kFieldGtid, gtid)
-        .Info();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("dump_load_completed")
+          .Field(log_fields::kFieldFilepath, filepath)
+          .Field(log_fields::kFieldGtid, gtid)
+          .Info();
+    });
     PublishOutcome(filepath, nullptr, free_slots);
     return ResponseFormatter::FormatLoadResponse(ResponseFormatter::SanitizeDelimitedField(filepath));
   }
 
-  std::string error_msg = installed ? "Loaded dump from " + filepath + ", but replication could not be restarted: "
-                                    : "Failed to load dump from " + filepath + ": ";
-  error_msg += result.error().message();
-  if (!integrity_error.message.empty()) {
-    error_msg += " (" + integrity_error.message + ")";
-  }
+  const std::string error_msg = mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [&] {
+    std::string text = installed ? "Loaded dump from " + filepath + ", but replication could not be restarted: "
+                                 : "Failed to load dump from " + filepath + ": ";
+    text += result.error().message();
+    if (!integrity_error.message.empty()) {
+      text += " (" + integrity_error.message + ")";
+    }
+    return text;
+  });
   // Dedicated event name (formerly server_error + operation=dump_load) so log
   // pipelines can filter dump_load failures without parsing a sub-field.
-  mygram::utils::StructuredLog()
-      .Event("dump_load_failed")
-      .Field("filepath", filepath)
-      .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
-      .Error();
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog()
+        .Event("dump_load_failed")
+        .Field("filepath", filepath)
+        .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
+        .Error();
+  });
   PublishOutcome(filepath, &error_msg, free_slots);
   return ResponseFormatter::FormatError(mygram::utils::MakeError(result.error().code(), error_msg));
 }
