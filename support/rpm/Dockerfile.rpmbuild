@@ -99,8 +99,8 @@ if [ $? -eq 0 ]; then
 
     # Copy packages to output directory
     mkdir -p /workspace/dist/rpm
-    cp /root/rpmbuild/RPMS/*/*.rpm /workspace/dist/rpm/ 2>/dev/null || true
-    cp /root/rpmbuild/SRPMS/*.rpm /workspace/dist/rpm/ 2>/dev/null || true
+    cp /root/rpmbuild/RPMS/*/*.rpm /workspace/dist/rpm/
+    cp /root/rpmbuild/SRPMS/*.rpm /workspace/dist/rpm/
 
     echo -e "\n${GREEN}Packages copied to dist/rpm/${NC}"
     ls -lh /workspace/dist/rpm/
