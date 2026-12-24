@@ -176,7 +176,7 @@ bool ReactorConnection::OnReadable() {
     }
   }
 
-  // 1. Drain the socket until EAGAIN / EWOULDBLOCK.
+  // 1. Drain the socket until a read does not fill the chunk.
   std::array<char, kRecvChunkBytes> chunk{};
   size_t enqueued = 0;
   size_t received_bytes = 0;
@@ -200,9 +200,11 @@ bool ReactorConnection::OnReadable() {
         }
       }
       // epoll and kqueue are level-triggered, so yielding here cannot lose
-      // unread socket data. This prevents a single hot fd from monopolizing
-      // the event loop even when it continuously streams valid frames.
-      if (received_bytes >= kReadEventByteBudget || enqueued >= kReadEventFrameBudget) {
+      // unread socket data or an EOF. A short read has most likely emptied the
+      // socket, and the budgets keep a single hot fd that continuously streams
+      // valid frames from monopolizing the event loop.
+      if (static_cast<size_t>(n) < chunk.size() || received_bytes >= kReadEventByteBudget ||
+          enqueued >= kReadEventFrameBudget) {
         break;
       }
       continue;

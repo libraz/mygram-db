@@ -23,20 +23,22 @@ struct SendCall {
   ssize_t bytes;
 };
 
-/// The sends this program makes on one descriptor, recorded by the definitions below.
-struct SendLog {
+/// The sends and reads this program makes on one descriptor, recorded by the definitions below.
+struct SocketLog {
   std::atomic<int> fd{-1};
+  std::atomic<int> reads{0};
   std::mutex mutex;
   std::vector<SendCall> calls;
 
-  static SendLog& Instance() {
-    static SendLog log;
+  static SocketLog& Instance() {
+    static SocketLog log;
     return log;
   }
 
   void Watch(int watched_fd) {
     std::lock_guard<std::mutex> lock(mutex);
     calls.clear();
+    reads = 0;
     fd = watched_fd;
   }
 
@@ -64,14 +66,24 @@ struct SendLog {
 extern "C" ssize_t send(int fd, const void* data, size_t size, int flags) {
   static const auto next = reinterpret_cast<decltype(&::send)>(::dlsym(RTLD_NEXT, "send"));
   const ssize_t sent = next(fd, data, size, flags);
-  SendLog::Instance().Record(fd, /*gathered=*/false, sent);
+  SocketLog::Instance().Record(fd, /*gathered=*/false, sent);
   return sent;
+}
+
+extern "C" ssize_t recv(int fd, void* data, size_t size, int flags) {
+  static const auto next = reinterpret_cast<decltype(&::recv)>(::dlsym(RTLD_NEXT, "recv"));
+  const ssize_t received = next(fd, data, size, flags);
+  // Counted after the read: a test that has seen the count may send what the next read is to find.
+  if (fd == SocketLog::Instance().fd) {
+    ++SocketLog::Instance().reads;
+  }
+  return received;
 }
 
 extern "C" ssize_t sendmsg(int fd, const msghdr* message, int flags) {
   static const auto next = reinterpret_cast<decltype(&::sendmsg)>(::dlsym(RTLD_NEXT, "sendmsg"));
   const ssize_t sent = next(fd, message, flags);
-  SendLog::Instance().Record(fd, /*gathered=*/true, sent);
+  SocketLog::Instance().Record(fd, /*gathered=*/true, sent);
   return sent;
 }
 
@@ -149,19 +161,19 @@ class ReactorConnectionPipelineTest : public ReactorConnectionTest {
   std::vector<SendCall> SendsForLookups(int count, size_t padding) {
     Reconnect();
     HandleLookups(padding);
-    SendLog::Instance().Watch(rc_fd_);
+    SocketLog::Instance().Watch(rc_fd_);
     WriteAll(peer_fd_, Requests(count));
     EXPECT_TRUE(conn_->OnReadable());
     EXPECT_TRUE(WaitForDrainTaskToFinish(*conn_));
     EXPECT_EQ(ReceiveAvailable(peer_fd_), Replies(count, padding));
-    return SendLog::Instance().Calls();
+    return SocketLog::Instance().Calls();
   }
 
   void TearDown() override {
     while (conn_ != nullptr && conn_->HasInFlightRequest()) {
       std::this_thread::yield();
     }
-    SendLog::Instance().Watch(-1);
+    SocketLog::Instance().Watch(-1);
     ReactorConnectionTest::TearDown();
   }
 
@@ -195,6 +207,40 @@ TEST_F(ReactorConnectionPipelineTest, LargeRepliesAreNotAccumulated) {
   for (const auto& send : sends) {
     EXPECT_LE(send.bytes, static_cast<ssize_t>(ReactorConnection::kMaxHeldReplyBytes + kPadding));
   }
+}
+
+/// The read event is level-triggered, so whatever a short read leaves behind raises the next one.
+TEST_F(ReactorConnectionPipelineTest, RequestInTwoSegmentsTakesOneReadEach) {
+  IoReactor reactor(ReactorConfig{});
+  ASSERT_TRUE(reactor.Start());
+  Reconnect(&reactor);
+  HandleLookups(0);
+  SocketLog& log = SocketLog::Instance();
+  log.Watch(rc_fd_);
+  ASSERT_TRUE(reactor.Register(conn_));
+
+  WriteAll(peer_fd_, "GET test k0\r\nGET te");
+  ASSERT_TRUE(WaitReadable(peer_fd_, 5000));
+  EXPECT_EQ(ReceiveAvailable(peer_fd_), Replies(1, 0));
+  EXPECT_EQ(log.reads, 1);
+
+  WriteAll(peer_fd_, "st k1\r");
+  while (log.reads < 2) {
+    std::this_thread::yield();
+  }
+  WriteAll(peer_fd_, "\n");
+  ASSERT_TRUE(WaitReadable(peer_fd_, 5000));
+  EXPECT_EQ(ReceiveAvailable(peer_fd_), LookupHandler::Reply("k1", 0) + "\r\n");
+  EXPECT_EQ(log.reads, 3);
+
+  // The end of the stream raises an event of its own.
+  ASSERT_EQ(::shutdown(peer_fd_, SHUT_WR), 0);
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (reactor.ConnectionCount() != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
+  EXPECT_EQ(reactor.ConnectionCount(), 0U);
+  reactor.Stop();
 }
 
 TEST_F(ReactorConnectionPipelineTest, ReplyIsNotHeldBehindAnotherCommand) {
@@ -262,7 +308,9 @@ TEST_F(ReactorConnectionPipelineTest, HalfCloseBehindTheBatchDeliversEveryReply)
   HandleLookups(0);
   WriteAll(peer_fd_, Requests(20));
   ASSERT_EQ(::shutdown(peer_fd_, SHUT_WR), 0);
-  (void)conn_->OnReadable();
+  while (!conn_->HasReadEof()) {
+    (void)conn_->OnReadable();
+  }
   ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
   EXPECT_EQ(ReceiveAvailable(peer_fd_), Replies(20, 0));
 }
