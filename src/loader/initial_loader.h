@@ -10,6 +10,7 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -24,6 +25,7 @@
 #include "storage/document_store.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/fd_guard.h"
 
 namespace mygramdb::loader {
 
@@ -112,8 +114,11 @@ class InitialLoader {
 
   /**
    * @brief Cancel ongoing load
+   *
+   * Callable from any thread. It also cuts the connection of a running Load(),
+   * which may be waiting for the source for as long as its read timeout.
    */
-  void Cancel() { cancelled_ = true; }
+  void Cancel();
 
   /**
    * @brief Check if load was cancelled
@@ -144,6 +149,14 @@ class InitialLoader {
   std::atomic<bool> snapshot_query_sent_{false};
   std::string start_gtid_;  // GTID captured at load time
   std::function<void()> before_snapshot_hook_for_test_;
+  std::mutex transport_mutex_;
+  mygram::utils::FDGuard transport_;  ///< Socket of the running Load(); guarded by transport_mutex_
+
+  /// Load() without the registration that lets Cancel() interrupt it.
+  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> LoadSnapshot(
+      const ProgressCallback& progress_callback);
+
+  void SetTransport(mygram::utils::FDGuard transport);
 
   /**
    * @brief Flush accumulated document and index batches to storage

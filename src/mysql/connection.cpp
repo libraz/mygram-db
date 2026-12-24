@@ -20,6 +20,7 @@
 #ifdef _WIN32
 #include <winsock2.h>
 #else
+#include <fcntl.h>
 #include <sys/socket.h>
 #endif
 
@@ -594,6 +595,13 @@ void Connection::ShutdownTransport() {
   ::shutdown(mysql_->net.fd, SHUT_RDWR);
 #endif
   mygram::utils::StructuredLog().Event("mysql_debug").Field("action", "transport_shutdown").Debug();
+}
+
+mygram::utils::FDGuard Connection::DuplicateTransport() const {
+  if (mysql_ == nullptr || mysql_->net.vio == nullptr) {
+    return mygram::utils::FDGuard();
+  }
+  return mygram::utils::FDGuard(::fcntl(mysql_->net.fd, F_DUPFD_CLOEXEC, 0));
 }
 
 void Connection::Close() {

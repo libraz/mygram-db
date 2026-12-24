@@ -9,6 +9,14 @@ if(USE_MYSQL AND MYSQL_FOUND)
   target_include_directories(initial_loader_query_test PRIVATE ${CMAKE_SOURCE_DIR}/tests/mysql)
   gtest_discover_tests(initial_loader_query_test DISCOVERY_TIMEOUT 30)
 
+  # Cancelling a load whose source does not answer (scripted loopback server)
+  add_executable(initial_loader_cancel_test initial_loader_cancel_test.cpp)
+  target_link_libraries(
+    initial_loader_cancel_test PRIVATE GTest::gtest_main mygramdb_loader
+  )
+  target_include_directories(initial_loader_cancel_test PRIVATE ${CMAKE_SOURCE_DIR}/tests/mysql)
+  gtest_discover_tests(initial_loader_cancel_test DISCOVERY_TIMEOUT 30)
+
   # Agreement between the snapshot rendering and the binlog row image
   add_executable(column_value_agreement_test column_value_agreement_test.cpp)
   target_link_libraries(

@@ -21,6 +21,7 @@
 #include "mybinlog/server_flavor.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/fd_guard.h"
 
 namespace mygramdb::mysql {
 
@@ -279,6 +280,14 @@ class Connection {
    * connection is unusable afterwards and must be closed once the result is freed.
    */
   void ShutdownTransport();
+
+  /**
+   * @brief A second descriptor of the connected socket, invalid without one
+   *
+   * shutdown() on it ends a call blocked on this connection in another thread.
+   * It stays valid after the client library has closed its own descriptor.
+   */
+  [[nodiscard]] mygram::utils::FDGuard DuplicateTransport() const;
 
   /**
    * @brief Execute SQL query without result set (INSERT/UPDATE/DELETE)

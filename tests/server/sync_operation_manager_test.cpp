@@ -9,12 +9,15 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <future>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <string>
 #include <thread>
 #include <unordered_map>
 #include <vector>
@@ -23,6 +26,8 @@
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
 #include "index/index.h"
+#include "mysql/fake_mysql_server.h"
+#include "server/operation_coordinator.h"
 #include "server/server_types.h"
 #include "storage/document_store.h"
 #include "support/network_test_utils.h"
@@ -497,6 +502,76 @@ TEST_F(SyncOutcomeHeldWorkerTest, ShutdownReportsCancelledByShutdown) {
   ASSERT_EQ(observed.size(), 1U);
   EXPECT_EQ(observed.front().outcome.kind, SyncOutcomeKind::kCancelledByShutdown);
   EXPECT_EQ(observed.front().outcome.code, mygram::utils::ErrorCode::kSuccess);
+}
+
+/// A SYNC of a table served by a scripted loopback source.
+class SyncScriptedSourceTest : public SyncOperationManagerApiTest {
+ protected:
+  using Server = mysql::testing::FakeMysqlServer;
+  using Row = std::vector<std::optional<std::string>>;
+
+  static constexpr int kReadTimeoutMs = 10000;
+
+  static Server::Session TwoRowTable() {
+    Server::Session session;
+    session.answers = {{"gtid_mode", {Row{"ON"}}},
+                       {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                       {"IS_NULLABLE", {Row{"NO"}}},
+                       {"gtid_executed", {Row{"3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5"}}},
+                       {"FROM `app`.`users`", {Row{"1", "first"}, Row{"2", "second"}}, {"id", "content"}}};
+    return session;
+  }
+
+  void Start(Server::Session session) {
+    server_ = std::make_unique<Server>(std::vector<Server::Session>{std::move(session)});
+    auto& table = table_owners_["users"]->config;
+    table.database = "app";
+    table.text_source.column = "content";
+    config_->replication.enable = false;
+    config_->mysql.host = "127.0.0.1";
+    config_->mysql.port = server_->port();
+    config_->mysql.password.clear();
+    config_->mysql.read_timeout_ms = kReadTimeoutMs;
+    manager_ =
+        std::make_unique<SyncOperationManager>(table_ptrs_, config_.get(), nullptr, nullptr, nullptr, &coordinator_);
+    ASSERT_TRUE(manager_->StartSync("users"));
+  }
+
+  bool SourceReceived(const std::string& fragment) const {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const auto statements = server_->statements();
+      if (std::any_of(statements.begin(), statements.end(),
+                      [&](const std::string& statement) { return statement.find(fragment) != std::string::npos; })) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+  }
+
+  void TearDown() override {
+    SyncOperationManagerApiTest::TearDown();
+    server_.reset();
+  }
+
+  OperationCoordinator coordinator_;
+  std::unique_ptr<Server> server_;
+};
+
+TEST_F(SyncScriptedSourceTest, StopReleasesTheLongOperationSlotWhileTheSourceIsSilent) {
+  auto session = TwoRowTable();
+  session.unanswered = "FROM `app`.`users`";
+  Start(std::move(session));
+  ASSERT_TRUE(SourceReceived("FROM `app`.`users`"));
+  ASSERT_TRUE(coordinator_.GetActive().has_value());
+
+  manager_->StopSync("users");
+
+  EXPECT_TRUE(coordinator_.WaitForIdle(std::chrono::milliseconds(kReadTimeoutMs / 2)));
+  EXPECT_TRUE(coordinator_.Acquire(LongOperation::kDumpSave, "start DUMP SAVE", ""));
+  EXPECT_NE(manager_->GetSyncStatus().find("table=users status=CANCELLED"), std::string::npos)
+      << manager_->GetSyncStatus();
 }
 
 }  // namespace

@@ -19,6 +19,7 @@
 // NOLINTBEGIN(cppcoreguidelines-pro-bounds-pointer-arithmetic)
 
 #include <spdlog/spdlog.h>
+#include <sys/socket.h>
 
 #include <algorithm>
 #include <cctype>
@@ -68,16 +69,44 @@ InitialLoader::InitialLoader(mysql::Connection& connection, index::Index& index,
       mysql_config_(std::move(mysql_config)),
       build_config_(std::move(build_config)) {}
 
+void InitialLoader::SetTransport(mygram::utils::FDGuard transport) {
+  std::lock_guard<std::mutex> lock(transport_mutex_);
+  transport_ = std::move(transport);
+}
+
+void InitialLoader::Cancel() {
+  cancelled_.store(true, std::memory_order_release);
+  std::lock_guard<std::mutex> lock(transport_mutex_);
+  if (transport_.Get() >= 0) {
+    ::shutdown(transport_.Get(), SHUT_RDWR);
+  }
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::Load(const ProgressCallback& progress_callback) {
-  using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
   snapshot_query_sent_.store(false, std::memory_order_release);
-  if (cancelled_.load(std::memory_order_acquire)) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
+  // Published before the flag is read, so a concurrent Cancel() either finds the socket or is seen here.
+  SetTransport(connection_.DuplicateTransport());
+  auto release_transport = mygram::utils::ScopeGuard([this]() { SetTransport(mygram::utils::FDGuard()); });
+  if (!cancelled_.load(std::memory_order_acquire)) {
+    auto loaded = LoadSnapshot(progress_callback);
+    // A cancelled load fails wherever the cut connection was in use; the cause is the cancellation.
+    if (loaded || !cancelled_.load(std::memory_order_acquire)) {
+      return loaded;
+    }
   }
+  return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
+}
+
+mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
+    const ProgressCallback& progress_callback) {
+  using mygram::utils::Error;
+  using mygram::utils::ErrorCode;
+  using mygram::utils::MakeError;
+  using mygram::utils::MakeUnexpected;
 
   auto rollback = [&]() {
     auto rollback_result = connection_.ExecuteUpdate("ROLLBACK");

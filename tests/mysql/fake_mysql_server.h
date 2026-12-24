@@ -42,6 +42,7 @@ class FakeMysqlServer {
     std::string match;                 ///< Empty = no statement is treated specially
     uint16_t error_code = 0;           ///< Error to answer with; 0 = close the socket instead of answering
     std::vector<Answer> answers = {};  ///< Result sets for other statements; the first match wins
+    std::string unanswered = {};       ///< Statements containing this are received and never answered
   };
 
   /// Connections beyond the end of @p sessions behave like the last one.
@@ -241,6 +242,9 @@ class FakeMysqlServer {
         {
           std::lock_guard<std::mutex> lock(mutex_);
           statements_.push_back(statement);
+        }
+        if (!session.unanswered.empty() && statement.find(session.unanswered) != std::string::npos) {
+          continue;
         }
         if (!session.match.empty() && statement.find(session.match) != std::string::npos) {
           if (session.error_code == 0) {
