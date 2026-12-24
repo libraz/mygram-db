@@ -80,19 +80,21 @@ char ToUpperAsciiChar(char character) {
   return upper_byte == byte ? character : static_cast<char>(upper_byte);
 }
 
-/// Whether every byte is ASCII, read a machine word at a time.
-bool IsAsciiText(std::string_view text) {
+/// Number of ASCII bytes text starts with, read a machine word at a time.
+size_t AsciiPrefixLength(std::string_view text) {
   constexpr uint64_t kHighBits = 0x8080808080808080ULL;
   size_t i = 0;
   for (; i + sizeof(uint64_t) <= text.size(); i += sizeof(uint64_t)) {
     uint64_t word = 0;
     std::memcpy(&word, text.data() + i, sizeof(word));
     if ((word & kHighBits) != 0) {
-      return false;
+      break;
     }
   }
-  return std::all_of(text.begin() + static_cast<std::ptrdiff_t>(i), text.end(),
-                     [](char character) { return (static_cast<unsigned char>(character) & kUtf8OneByteMask) == 0; });
+  while (i < text.size() && (static_cast<unsigned char>(text[i]) & kUtf8OneByteMask) == 0) {
+    ++i;
+  }
+  return i;
 }
 
 std::atomic<uint64_t> g_text_normalization_failures{0};
@@ -477,7 +479,7 @@ std::string NormalizeTextICU(std::string_view text, bool nfkc, std::string_view 
 
 std::string NormalizeText(std::string_view text, [[maybe_unused]] bool nfkc, std::string_view width, bool lower) {
   // Normalization and "narrow" leave ASCII alone; only "wide" maps it to other characters.
-  if (width != "wide" && IsAsciiText(text)) {
+  if (width != "wide" && AsciiPrefixLength(text) == text.size()) {
     return lower ? ToLower(text) : std::string(text);
   }
   if (!IsValidUtf8(text)) {
@@ -622,6 +624,16 @@ bool IsValidUtf8(std::string_view text) {
   const auto* data = reinterpret_cast<const unsigned char*>(text.data());
   size_t i = 0;
   while (i < text.size()) {
+    if ((data[i] & kUtf8OneByteMask) == 0) {
+      i += AsciiPrefixLength(text.substr(i));
+      continue;
+    }
+    // Kana and kanji: every lead byte in E1-EC takes any two continuation bytes.
+    if (data[i] >= 0xE1 && data[i] <= 0xEC && text.size() - i >= 3 &&
+        ((data[i + 1] & data[i + 2]) & kUtf8OneByteMask) != 0 && ((data[i + 1] | data[i + 2]) & 0x40) == 0) {
+      i += 3;
+      continue;
+    }
     uint32_t codepoint = 0;
     int char_len = TryParseUtf8Char(data + i, text.size() - i, &codepoint);
     if (char_len < 0) {

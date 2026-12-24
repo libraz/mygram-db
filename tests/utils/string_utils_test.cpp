@@ -282,6 +282,27 @@ TEST(StringUtilsTest, AsciiTextIsNormalizedLikeAnyOtherText) {
 }
 #endif
 
+TEST(StringUtilsTest, ValidityAgreesWithTheCharacterByCharacterReader) {
+  // SanitizeUtf8 reads one character at a time and changes a text only where it is malformed.
+  const auto expect_agreement = [](const std::string& text) {
+    ASSERT_EQ(IsValidUtf8(text), SanitizeUtf8(text) == text) << ::testing::PrintToString(text);
+  };
+  for (int lead = 0x80; lead < 0x100; ++lead) {
+    for (int second = 0; second < 0x100; ++second) {
+      for (const int third : {0x00, 0x41, 0x7F, 0x80, 0x9F, 0xA0, 0xBF, 0xC0, 0xE3, 0xFF}) {
+        const std::string sequence = {static_cast<char>(lead), static_cast<char>(second), static_cast<char>(third)};
+        expect_agreement(sequence);
+        expect_agreement("nine text" + sequence + "\xBF");
+      }
+    }
+  }
+  const std::string mixed = "plain text あ漢字é😀 and more";
+  for (size_t length = 0; length <= mixed.size(); ++length) {
+    expect_agreement(mixed.substr(0, length));
+    expect_agreement(mixed.substr(length));
+  }
+}
+
 #ifdef USE_ICU
 /**
  * @brief Test NFKC normalization with ICU
