@@ -484,6 +484,8 @@ bench-logs:
 
 # Image name for development container
 DOCKER_DEV_IMAGE := mygramdb-dev:latest
+# As the calling user: the server refuses to start as root, and build/ stays writable outside the container
+DOCKER_DEV_RUN := docker run --rm --user "$$(id -u):$$(id -g)" -v "$$(pwd)":/workspace -w /workspace
 
 # Build the Linux development Docker image
 docker-dev-build:
@@ -499,12 +501,12 @@ docker-dev-build:
 docker-dev-shell: docker-dev-build
 	@echo "Starting interactive shell in Linux development container..."
 	@echo "Type 'exit' to leave the container"
-	docker run --rm -it -v $$(pwd):/workspace -w /workspace $(DOCKER_DEV_IMAGE) bash
+	$(DOCKER_DEV_RUN) -it $(DOCKER_DEV_IMAGE) bash
 
 # Build the project in Linux container (mimics CI environment)
 docker-build-linux: docker-dev-build
 	@echo "Building project in Linux container..."
-	docker run --rm -v $$(pwd):/workspace -w /workspace $(DOCKER_DEV_IMAGE) \
+	$(DOCKER_DEV_RUN) $(DOCKER_DEV_IMAGE) \
 		bash -c "mkdir -p build && cd build && \
 		cmake -DCMAKE_BUILD_TYPE=Debug \
 		      -DBUILD_TESTS=ON \
@@ -518,35 +520,35 @@ docker-build-linux: docker-dev-build
 # Run tests in Linux container
 docker-test-linux: docker-build-linux
 	@echo "Running tests in Linux container..."
-	docker run --rm -v $$(pwd):/workspace -w /workspace $(DOCKER_DEV_IMAGE) \
+	$(DOCKER_DEV_RUN) $(DOCKER_DEV_IMAGE) \
 		bash -c "cd build && ctest --output-on-failure --parallel \$$(nproc) --label-exclude 'SLOW|LOAD'"
 	@echo "Linux tests completed successfully!"
 
 # Run clang-tidy in Linux container
 docker-lint-linux: docker-build-linux
 	@echo "Running clang-tidy in Linux container..."
-	docker run --rm -v $$(pwd):/workspace -w /workspace $(DOCKER_DEV_IMAGE) \
+	$(DOCKER_DEV_RUN) $(DOCKER_DEV_IMAGE) \
 		bash -c "bash support/dev/run-clang-tidy.sh"
 	@echo "Linux lint completed successfully!"
 
 # Run clang-tidy on changed files only in Linux container (fast)
 docker-lint-diff-linux: docker-build-linux
 	@echo "Running clang-tidy (diff mode) in Linux container..."
-	docker run --rm -v $$(pwd):/workspace -w /workspace $(DOCKER_DEV_IMAGE) \
+	$(DOCKER_DEV_RUN) $(DOCKER_DEV_IMAGE) \
 		bash -c "bash support/dev/run-clang-tidy.sh --diff main"
 	@echo "Linux lint (diff) completed successfully!"
 
 # Check code formatting in Linux container
 docker-format-check-linux: docker-dev-build
 	@echo "Checking code formatting in Linux container..."
-	docker run --rm -v $$(pwd):/workspace -w /workspace $(DOCKER_DEV_IMAGE) \
+	$(DOCKER_DEV_RUN) $(DOCKER_DEV_IMAGE) \
 		bash -c "find src tests -type f \( -name '*.cpp' -o -name '*.h' \) ! -path '*/build/*' | xargs clang-format --dry-run --Werror"
 	@echo "Format check passed!"
 
 # Clean build directory in Linux container
 docker-clean-linux:
 	@echo "Cleaning build directory in Linux container..."
-	docker run --rm -v $$(pwd):/workspace -w /workspace $(DOCKER_DEV_IMAGE) \
+	$(DOCKER_DEV_RUN) $(DOCKER_DEV_IMAGE) \
 		bash -c "rm -rf build"
 	@echo "Clean completed!"
 
