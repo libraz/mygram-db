@@ -299,7 +299,7 @@ The rule those two paths then apply:
 
 ### 4.4 Text normalization form
 
-The text an index holds depends on the normalization settings and on the normalizer itself. `kTextNormalizationForm` (`src/utils/string_utils.h`) numbers what the normalizer produces, and a dump records it whatever its settings are. A dump that records none has form 1. The current form is 2: under `memory.normalize.width = narrow` it keeps a voiced kana as one character, where form 1 split it into two halfwidth characters. The two forms are identical under `keep` and `wide`.
+The text an index holds depends on the normalization settings and on the normalizer itself. `kTextNormalizationForm` (`src/utils/string_utils.h`) numbers what the normalizer produces, and a dump records it whatever its settings are. A dump that records none has form 1. The current form is 2: under `memory.normalize.width = narrow` it keeps katakana and Japanese punctuation (among others, standalone Hangul jamo and a few symbols) as ordinary characters, where form 1 made them halfwidth and split a voiced or semi-voiced katakana in two. The two forms are identical under `keep` and `wide`.
 
 A dump with an older form is converted while it loads, for every table whose width is `narrow` (`src/storage/dump_text_conversion.cpp`). The conversion runs after the validation of §4.3 and before any live table is replaced, so a dump refused there does not pay for it. The text of each document comes from the first of these that applies:
 
