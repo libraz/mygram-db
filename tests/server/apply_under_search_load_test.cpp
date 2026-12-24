@@ -13,10 +13,12 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <filesystem>
 #include <future>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <vector>
 
@@ -84,7 +86,21 @@ class SearchLoad {
   bool connected_ = false;
 };
 
-TEST(ApplyUnderSearchLoadTest, RowsAreAppliedWhileSearchesNeverPause) {
+class ApplyUnderSearchLoadTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dump_dir_ = std::filesystem::temp_directory_path() / ("apply_under_search_load_test_" + std::to_string(getpid()));
+    std::filesystem::create_directories(dump_dir_);
+  }
+  void TearDown() override {
+    std::error_code error;
+    std::filesystem::remove_all(dump_dir_, error);
+  }
+
+  std::filesystem::path dump_dir_;
+};
+
+TEST_F(ApplyUnderSearchLoadTest, RowsAreAppliedWhileSearchesNeverPause) {
   TableContext table;
   table.name = "articles";
   table.config.name = "articles";
@@ -111,7 +127,7 @@ TEST(ApplyUnderSearchLoadTest, RowsAreAppliedWhileSearchesNeverPause) {
   server_config.port = 0;
   server_config.worker_threads = kWorkers;
   server_config.allow_cidrs = {"127.0.0.1/32"};
-  TcpServer server(server_config, {{"articles", &table}}, "/tmp", &config);
+  TcpServer server(server_config, {{"articles", &table}}, dump_dir_.string(), &config);
   ASSERT_TRUE(server.Start().has_value());
 
   std::atomic<bool> stop{false};
