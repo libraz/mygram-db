@@ -62,6 +62,16 @@ std::string_view FilterOpToWire(FilterOp op) {
   return "=";
 }
 
+/// BY, ASC and DESC are SORT keywords unless quoted; every other identifier goes bare.
+std::string SortColumnToWire(const std::string& column) {
+  for (const std::string_view keyword : {"BY", "ASC", "DESC"}) {
+    if (mygram::utils::EqualsAsciiCaseInsensitive(column, keyword)) {
+      return '"' + column + '"';
+    }
+  }
+  return column;
+}
+
 /// The search expression after the table name; nothing in match-all mode.
 void AppendSearchExpression(std::ostringstream& cmd, const std::string& query, QueryMode mode) {
   if (mode == QueryMode::kMatchAll) {
@@ -287,7 +297,7 @@ class __attribute__((visibility("hidden"))) MygramClient::Impl {
           MakeError(ErrorCode::kClientInvalidArgument, "HIGHLIGHT, FUZZY and SORT _score require search text"));
     }
     if (!options.sort_column.empty()) {
-      // sort_column is an identifier sent unquoted on the wire.
+      // sort_column is an identifier sent without escaping on the wire.
       if (auto err = ValidateIdentifier(options.sort_column, "sort column")) {
         return MakeUnexpected(MakeError(ErrorCode::kClientInvalidArgument, *err));
       }
@@ -317,7 +327,7 @@ class __attribute__((visibility("hidden"))) MygramClient::Impl {
 
     // SORT clause (replaces ORDER BY)
     if (!options.sort_column.empty()) {
-      cmd << " SORT " << options.sort_column << (options.sort_desc ? " DESC" : " ASC");
+      cmd << " SORT " << SortColumnToWire(options.sort_column) << (options.sort_desc ? " DESC" : " ASC");
     } else if (!options.sort_desc) {
       // Only add SORT ASC if explicitly requesting ascending order for primary key
       cmd << " SORT ASC";

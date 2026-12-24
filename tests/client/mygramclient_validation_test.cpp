@@ -224,6 +224,24 @@ TEST_F(MygramClientTest, MatchAllRejectsClausesThatNeedSearchTextBeforeSend) {
   EXPECT_EQ(recorder.Commands(), (std::vector<std::string>{"SEARCH t SORT created_at DESC"}));
 }
 
+TEST_F(MygramClientTest, SortColumnNamedLikeASortKeywordIsQuoted) {
+  WireRecorder recorder(
+      {std::string(kEmptyResults), std::string(kEmptyResults), std::string(kEmptyResults), std::string(kEmptyResults)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+
+  for (const char* column : {"by", "Asc", "DESC", "bytes"}) {
+    SearchOptions options;
+    options.sort_column = column;
+    EXPECT_TRUE(client.Search("t", "q", options)) << column;
+  }
+  client.Disconnect();
+  EXPECT_EQ(recorder.Commands(),
+            (std::vector<std::string>{"SEARCH t q SORT \"by\" DESC", "SEARCH t q SORT \"Asc\" DESC",
+                                      "SEARCH t q SORT \"DESC\" DESC", "SEARCH t q SORT bytes DESC"}));
+}
+
 TEST_F(MygramClientTest, EmptyQueryRejectedBeforeSendInLiteralAndBooleanModes) {
   WireRecorder recorder({"OK FACET 0 0\r\n\r\n\r\n", std::string(kCountSeven)});
   ASSERT_NE(recorder.port(), 0);

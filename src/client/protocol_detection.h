@@ -310,12 +310,14 @@ inline size_t SkipFilterOperands(const std::vector<RequestToken>& tokens, size_t
 /**
  * @brief Skip the operands of a SORT clause: `[BY] col [ASC|DESC]` or `[BY] ASC|DESC`
  *
+ * A quoted BY, ASC or DESC names a column.
+ *
  * @param pos Index just after SORT
  * @return Index just after the clause's operands
  */
 inline size_t SkipSortOperands(const std::vector<RequestToken>& tokens, size_t pos) {
   const auto token_is = [&tokens](size_t index, std::string_view word) {
-    return index < tokens.size() && EqualsIgnoreAsciiCase(DecodeRequestToken(tokens[index]), word);
+    return index < tokens.size() && !tokens[index].quoted && EqualsIgnoreAsciiCase(tokens[index].text, word);
   };
   const auto is_order = [&token_is](size_t index) { return token_is(index, "ASC") || token_is(index, "DESC"); };
   if (token_is(pos, "BY")) {

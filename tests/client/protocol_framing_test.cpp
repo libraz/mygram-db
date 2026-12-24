@@ -121,6 +121,12 @@ TEST(ResponseFrameTest, HighlightClauseAfterOtherClauses) {
   ExpectExactFrame("SEARCH t foo OR bar HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
 }
 
+TEST(ResponseFrameTest, QuotedSortOperandIsAColumnAndNotAKeyword) {
+  ExpectExactFrame("SEARCH t foo SORT \"by\" DESC HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
+  ExpectExactFrame("SEARCH t foo SORT \"asc\" DESC HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
+  ExpectExactFrame("SEARCH t foo SORT BY \"desc\" ASC HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
+}
+
 TEST(ResponseFrameTest, EveryFilterFormLeavesTheNextClauseInPosition) {
   const std::vector<std::string> filters = {
       "cid IS NULL", "cid is null",  "cid IS NOT NULL", "cid is not null", "cid = 1",        "cid != 1",  "cid >= 1",
