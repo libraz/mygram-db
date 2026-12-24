@@ -545,6 +545,22 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_TIMEOUT 30
   )
 
+  # Start and stop of a reader whose source stops answering (scripted loopback server)
+  add_executable(binlog_reader_start_test
+    binlog_reader_start_test.cpp
+  )
+
+  target_link_libraries(binlog_reader_start_test
+    mygramdb_server
+    GTest::gtest_main
+  )
+
+  gtest_discover_tests(binlog_reader_start_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES LABELS "SLOW"
+  )
+
   # Column type support table (no MySQL connection required)
   add_executable(column_type_support_test
     column_type_support_test.cpp

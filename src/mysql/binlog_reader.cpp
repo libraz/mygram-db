@@ -272,7 +272,8 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
 
   // Create dedicated metadata connection for column name queries (thread-safe)
   // This avoids using the main connection_ from the reader thread
-  metadata_connection_ = std::make_unique<Connection>(internal::MakeSubConfig(connection_.GetConfig()));
+  metadata_connection_ =
+      std::make_unique<Connection>(internal::MakeSubConfig(connection_.GetConfig(), internal::kBinlogReadTimeoutSec));
   auto metadata_connect_result = metadata_connection_->Connect("metadata");
   if (!metadata_connect_result) {
     SetLastError(MakeError(ErrorCode::kMySQLConnectionFailed,

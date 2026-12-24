@@ -22,8 +22,8 @@ constexpr unsigned int kMySQLErrBinlogPurged = 1236;
 
 namespace internal {
 
-/// Read timeout of the binlog connection, in place of mysql.read_timeout_ms. The reader thread checks for a stop
-/// after each fetch returns, so this bounds how long Stop() waits for it.
+/// Read timeout of the binlog and the metadata connection, in place of mysql.read_timeout_ms. The reader and the
+/// worker check for a stop after each read returns, so this bounds how long Stop() waits for them.
 constexpr uint32_t kBinlogReadTimeoutSec = 5;
 
 /// Create a sub-config from a source, optionally overriding the read timeout.
