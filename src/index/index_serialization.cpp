@@ -176,6 +176,9 @@ Expected<void, Error> Index::SaveToStream(std::ostream& output_stream) const {
     // Write each term and its posting list (lock-free). A term or posting list
     // LoadFromStream would refuse fails the save instead.
     for (const auto& [term, posting] : snapshot) {
+      if (!output_stream.good()) {
+        break;  // Reported below; the remaining terms could not be written either.
+      }
       if (term.size() > kMaxTermLength) {
         return MakeUnexpected(MakeError(ErrorCode::kIndexSerializationFailed,
                                         "Term length " + std::to_string(term.size()) + " exceeds maximum allowed " +

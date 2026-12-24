@@ -558,3 +558,18 @@ TEST(IndexSerializationTest, UnconsumedBytesAfterTheLastTermAreRejected) {
   EXPECT_EQ(result.error().code(), ErrorCode::kStorageCorrupted);
   EXPECT_EQ(target.TermCount(), 0U);
 }
+
+TEST(IndexSerializationTest, SaveToStreamStopsAtTheFirstFailedWrite) {
+  // A term too long to save is reported only by a save that still visits the terms.
+  constexpr int kOverlongTerm = 10001;
+  Index index(kOverlongTerm, kOverlongTerm);
+  ASSERT_TRUE(index.AddDocument(1, std::string(kOverlongTerm, 'a')));
+  ASSERT_EQ(index.TermCount(), 1U);
+
+  std::ostringstream full_disk;
+  full_disk.setstate(std::ios::badbit);
+  const auto result = index.SaveToStream(full_disk);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), ErrorCode::kIndexSerializationFailed);
+  EXPECT_NE(result.error().message().find("Stream write error"), std::string::npos) << result.error().message();
+}
