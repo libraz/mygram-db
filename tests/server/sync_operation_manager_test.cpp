@@ -223,9 +223,8 @@ TEST_F(SyncOperationManagerApiTest, RunningSyncStatusReportsRowsAndRate) {
 }
 
 TEST_F(SyncOperationManagerApiTest, StopSyncSignalsCancellationWithoutJoiningWorker) {
-  constexpr auto kWorkerDuration = std::chrono::milliseconds(500);
-  manager_->InstallSyncThreadForTest("users",
-                                     std::thread([] { std::this_thread::sleep_for(std::chrono::milliseconds(500)); }));
+  static constexpr auto kWorkerDuration = std::chrono::milliseconds(500);
+  manager_->InstallSyncThreadForTest("users", std::thread([] { std::this_thread::sleep_for(kWorkerDuration); }));
 
   const auto start = std::chrono::steady_clock::now();
   const std::string response = manager_->StopSync("users");
@@ -272,7 +271,7 @@ TEST_F(SyncOperationManagerApiTest, ConcurrentStartSyncIsRaceFree) {
   std::atomic<int> already_running_count{0};
   std::mutex loser_messages_mutex;
   std::vector<std::string> loser_messages;
-  std::vector<std::future<bool>> futures;
+  std::vector<std::future<void>> futures;
   futures.reserve(kThreadCount);
 
   for (int i = 0; i < kThreadCount; ++i) {
@@ -290,7 +289,6 @@ TEST_F(SyncOperationManagerApiTest, ConcurrentStartSyncIsRaceFree) {
         std::lock_guard<std::mutex> lock(loser_messages_mutex);
         loser_messages.push_back(r.error().message());
       }
-      return r.has_value();
     }));
   }
 
