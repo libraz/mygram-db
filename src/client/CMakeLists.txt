@@ -10,6 +10,7 @@ add_library(mygramclient_static STATIC
   mygramclient_response.cpp
   mygramclient_validation.cpp
   mygramclient_c.cpp
+  mygramclient_c_search.cpp
   search_expression.cpp
 )
 
@@ -43,6 +44,7 @@ add_library(mygramclient_shared SHARED
   mygramclient_response.cpp
   mygramclient_validation.cpp
   mygramclient_c.cpp
+  mygramclient_c_search.cpp
   search_expression.cpp
 )
 
