@@ -10,13 +10,17 @@
 #include <httplib.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <future>
 #include <map>
 #include <nlohmann/json.hpp>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -88,6 +92,67 @@ bool BreakListener(int listener, int port) {
   ::close(client);
   return replaced;
 }
+
+/// A client that sends a request body one byte at a time.
+class SlowBodyClient {
+ public:
+  explicit SlowBodyClient(int port) : fd_(::socket(AF_INET, SOCK_STREAM, 0)) {
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_port = htons(static_cast<uint16_t>(port));
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    connected_ = ::connect(fd_, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) == 0;
+  }
+  ~SlowBodyClient() { ::close(fd_); }
+  SlowBodyClient(const SlowBodyClient&) = delete;
+  SlowBodyClient& operator=(const SlowBodyClient&) = delete;
+
+  bool Connected() const { return connected_; }
+
+  bool Send(std::string_view data) const {
+#ifdef MSG_NOSIGNAL
+    constexpr int kFlags = MSG_NOSIGNAL;
+#else
+    constexpr int kFlags = 0;
+#endif
+    return ::send(fd_, data.data(), data.size(), kFlags) == static_cast<ssize_t>(data.size());
+  }
+
+  bool SendHeaders(size_t content_length) const {
+    return Send(
+        "POST /tables/test/count HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: " +
+        std::to_string(content_length) + "\r\n\r\n");
+  }
+
+  /// Send @p body a byte every @p gap until the server answers. Returns the bytes sent.
+  size_t Drip(std::string_view body, std::chrono::milliseconds gap) const {
+    for (size_t sent = 0; sent < body.size(); ++sent) {
+      if (Answered(gap) || !Send(body.substr(sent, 1))) {
+        return sent;
+      }
+    }
+    return body.size();
+  }
+
+  bool Answered(std::chrono::milliseconds wait) const {
+    pollfd poll_fd{fd_, POLLIN, 0};
+    return ::poll(&poll_fd, 1, static_cast<int>(wait.count())) > 0;
+  }
+
+  std::string Receive() const {
+    char buffer[1024];
+    const ssize_t received = Answered(std::chrono::seconds(5)) ? ::recv(fd_, buffer, sizeof(buffer), 0) : 0;
+    return received > 0 ? std::string(buffer, static_cast<size_t>(received)) : std::string();
+  }
+
+ private:
+  int fd_;
+  bool connected_ = false;
+};
+
+// 200 bytes at this gap take 2 s, and no single gap comes near the read timeout.
+constexpr size_t kSlowBodyBytes = 200;
+constexpr std::chrono::milliseconds kSlowBodyGap{10};
 
 }  // namespace
 
@@ -648,6 +713,95 @@ TEST_F(HttpServerStartupTest, UnlimitedBodySentinelAcceptsOversizedPayload) {
   auto res = client.Post("/tables/test/search", body, "application/json");
   ASSERT_TRUE(res) << "POST failed at the network layer";
   EXPECT_NE(res->status, 413) << "no-limit sentinel still enforced a payload cap";
+
+  server.Stop();
+}
+
+TEST_F(HttpServerStartupTest, SlowBodyIsEndedAtItsTotalLimit) {
+  auto cfg = MakeConfig();
+  ASSERT_GT(cfg.port, 0);
+  HttpServer server(cfg, table_contexts_, config_.get());
+  server.SetBodyReadLimitForTesting(std::chrono::milliseconds(100));
+  ASSERT_TRUE(server.Start().has_value());
+
+  const SlowBodyClient client(cfg.port);
+  ASSERT_TRUE(client.Connected());
+  ASSERT_TRUE(client.SendHeaders(kSlowBodyBytes));
+  EXPECT_LT(client.Drip(std::string(kSlowBodyBytes, ' '), kSlowBodyGap), kSlowBodyBytes);
+  const std::string response = client.Receive();
+  EXPECT_EQ(response.rfind("HTTP/1.1 400", 0), 0U) << response;
+  EXPECT_NE(response.find("Connection: close"), std::string::npos) << response;
+
+  server.Stop();
+}
+
+TEST_F(HttpServerStartupTest, StopDoesNotWaitForASlowBody) {
+  auto cfg = MakeConfig();
+  ASSERT_GT(cfg.port, 0);
+  HttpServer server(cfg, table_contexts_, config_.get());
+  ASSERT_TRUE(server.Start().has_value());
+
+  const SlowBodyClient client(cfg.port);
+  ASSERT_TRUE(client.Connected());
+  ASSERT_TRUE(client.SendHeaders(kSlowBodyBytes));
+  // The first bytes put the worker into the body before the stop.
+  ASSERT_EQ(client.Drip("     ", kSlowBodyGap), 5U);
+  auto sent = std::async(std::launch::async,
+                         [&client]() { return client.Drip(std::string(kSlowBodyBytes - 5, ' '), kSlowBodyGap); });
+  server.Stop();
+  EXPECT_LT(sent.get(), kSlowBodyBytes - 5);
+}
+
+TEST_F(HttpServerStartupTest, BodyInPiecesWithinItsTotalLimitIsServed) {
+  auto cfg = MakeConfig();
+  ASSERT_GT(cfg.port, 0);
+  HttpServer server(cfg, table_contexts_, config_.get());
+  server.SetBodyReadLimitForTesting(std::chrono::seconds(5));
+  ASSERT_TRUE(server.Start().has_value());
+
+  constexpr std::string_view kBody = R"({"q":"test"})";
+  const SlowBodyClient plain(cfg.port);
+  ASSERT_TRUE(plain.Connected());
+  ASSERT_TRUE(plain.SendHeaders(kBody.size()));
+  ASSERT_EQ(plain.Drip(kBody, kSlowBodyGap), kBody.size());
+  const std::string response = plain.Receive();
+  EXPECT_EQ(response.rfind("HTTP/1.1 200", 0), 0U) << response;
+
+  const SlowBodyClient chunked(cfg.port);
+  ASSERT_TRUE(chunked.Connected());
+  ASSERT_TRUE(
+      chunked.Send("POST /tables/test/count HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\n"
+                   "Transfer-Encoding: chunked\r\n\r\n"));
+  constexpr std::string_view kChunks = "5\r\n{\"q\":\r\n7\r\n\"test\"}\r\n0\r\n\r\n";
+  ASSERT_EQ(chunked.Drip(kChunks, kSlowBodyGap), kChunks.size());
+  const std::string chunked_response = chunked.Receive();
+  EXPECT_EQ(chunked_response.rfind("HTTP/1.1 200", 0), 0U) << chunked_response;
+
+  server.Stop();
+}
+
+TEST_F(HttpServerStartupTest, FormBodiesGetTheContentTypeError) {
+  auto cfg = MakeConfig();
+  ASSERT_GT(cfg.port, 0);
+  HttpServer server(cfg, table_contexts_, config_.get());
+  ASSERT_TRUE(server.Start().has_value());
+
+  httplib::Client client("127.0.0.1", cfg.port);
+  const std::string multipart = "--edge\r\nContent-Disposition: form-data; name=\"q\"\r\n\r\ntest\r\n--edge--\r\n";
+  const std::vector<std::pair<std::string, std::string>> forms = {
+      {"multipart/form-data; boundary=edge", multipart},
+      {"application/x-www-form-urlencoded", "q=test"},
+      {"application/x-www-form-urlencoded", "q=" + std::string(10000, 'x')},
+  };
+  for (const auto& [content_type, body] : forms) {
+    SCOPED_TRACE(content_type + " " + std::to_string(body.size()));
+    const auto response = client.Post("/tables/test/count", body, content_type);
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, 415);
+    const auto reply = nlohmann::json::parse(response->body, nullptr, /*allow_exceptions=*/false);
+    ASSERT_TRUE(reply.is_object()) << response->body;
+    EXPECT_EQ(reply.value("error_code", 0), static_cast<int>(mygram::utils::ErrorCode::kNetworkInvalidRequest));
+  }
 
   server.Stop();
 }

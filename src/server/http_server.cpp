@@ -415,6 +415,26 @@ void HttpServer::InvokeRoute(const RouteDescriptor& route, const httplib::Reques
   }
 }
 
+bool HttpServer::ReadRequestBody(const httplib::Request& req, const httplib::ContentReader& reader,
+                                 std::string& body) const {
+  const auto deadline = std::chrono::steady_clock::now() + body_read_limit_;
+  const auto may_continue = [this, deadline]() {
+    return !stopping_.load(std::memory_order_acquire) && std::chrono::steady_clock::now() < deadline;
+  };
+  if (req.is_multipart_form_data()) {
+    // No route accepts a form: read past it, so the handler can refuse its type.
+    return reader([&](const httplib::FormData& /*part*/) { return may_continue(); },
+                  [&](const char* /*data*/, size_t /*size*/) { return may_continue(); });
+  }
+  return reader([&](const char* data, size_t size) {
+    if (!may_continue()) {
+      return false;
+    }
+    body.append(data, size);
+    return true;
+  });
+}
+
 void HttpServer::SetupRoutes() {
   for (const auto& route : Routes()) {
     if (route.manually_routed) {
@@ -422,12 +442,19 @@ void HttpServer::SetupRoutes() {
       // RouteDescriptor::manually_routed.
       continue;
     }
-    auto invoke = [this, route](const httplib::Request& req, httplib::Response& res) { InvokeRoute(route, req, res); };
     const std::string pattern(route.pattern);
     if (route.method == RouteMethod::kGet) {
-      server_->Get(pattern, invoke);
+      server_->Get(pattern, [this, route](const httplib::Request& req, httplib::Response& res) {
+        InvokeRoute(route, req, res);
+      });
     } else {
-      server_->Post(pattern, invoke);
+      server_->Post(pattern, [this, route](const httplib::Request& req, httplib::Response& res,
+                                           const httplib::ContentReader& reader) {
+        httplib::Request request = req;
+        if (ReadRequestBody(req, reader, request.body)) {
+          InvokeRoute(route, request, res);
+        }
+      });
     }
   }
 }
@@ -573,6 +600,7 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
   // thread object; overwriting a joinable std::thread terminates the process.
   if (server_thread_ && server_thread_->joinable()) {
     lifecycle_state_ = LifecycleState::kStopping;
+    stopping_.store(true, std::memory_order_release);
     running_.store(false, std::memory_order_release);
     if (server_) {
       server_->stop();
@@ -587,6 +615,7 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
   }
 
   lifecycle_state_ = LifecycleState::kStarting;
+  stopping_.store(false, std::memory_order_release);
   running_.store(false, std::memory_order_release);
   if (after_starting_hook_for_testing_) {
     after_starting_hook_for_testing_();
@@ -666,6 +695,7 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
   }
   if (!server_->is_running()) {
     lifecycle_state_ = LifecycleState::kStopping;
+    stopping_.store(true, std::memory_order_release);
     server_->stop();
     running_.store(false, std::memory_order_release);
     auto failed_thread = std::move(server_thread_);
@@ -706,6 +736,7 @@ void HttpServer::Stop() {
   }
 
   lifecycle_state_ = LifecycleState::kStopping;
+  stopping_.store(true, std::memory_order_release);
   running_.store(false, std::memory_order_release);
 
   mygram::utils::StructuredLog().Event("http_server_stopping").Info();

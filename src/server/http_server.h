@@ -188,6 +188,9 @@ class HttpServer {
    */
   void Stop();
 
+  /// Shorten the total time a request body may take. Call before Start().
+  void SetBodyReadLimitForTesting(std::chrono::milliseconds limit) { body_read_limit_ = limit; }
+
   void ForceRunningFalseForTesting() { running_.store(false, std::memory_order_release); }
   void ForceListenerExitForTesting() {
     if (server_) {
@@ -423,6 +426,10 @@ class HttpServer {
   std::mutex lifecycle_mutex_;
   std::condition_variable lifecycle_cv_;
   LifecycleState lifecycle_state_{LifecycleState::kStopped};
+  // Unlike !running_, false while the server starts and already accepts.
+  std::atomic<bool> stopping_{false};
+  // Total time for one request body; the TCP surface gives a first request the same.
+  std::chrono::milliseconds body_read_limit_{std::chrono::seconds(60)};
   uint64_t stop_completion_epoch_{0};  ///< Monotonic ticket; waiters must not depend on transient kStopped state
   std::function<void()> after_starting_hook_for_testing_;
   std::chrono::steady_clock::time_point start_time_{std::chrono::steady_clock::now()};
@@ -476,6 +483,16 @@ class HttpServer {
    * @brief Setup routes
    */
   void SetupRoutes();
+
+  /**
+   * @brief Read a request body, bounded in total time and by Stop().
+   *
+   * The read timeout only bounds the gap between two reads.
+   *
+   * @return false when the body was not read whole; cpp-httplib has then set the
+   *         status of @p reader's response (400, or 413 for an oversize body).
+   */
+  bool ReadRequestBody(const httplib::Request& req, const httplib::ContentReader& reader, std::string& body) const;
 
   /**
    * @brief Run a route's admin-token gate, then dispatch to its handler.
