@@ -88,6 +88,7 @@ may actually be holding has become unreadable.
 | `release_v1_3_2.dmp` | v1.3.2 | 1 | 1 | 1 | none |
 | `release_v1_5_4.dmp` | v1.5.4 | 1 | 2 | 2 | none |
 | `release_v1_6_1.dmp` | v1.6.1 | 2 | 2 | 2 | none |
+| `release_v1_6_1_temporal_filters.dmp` | v1.6.1 | 2 | 2 | 2 | none |
 | `release_v1_9_0.dmp` | v1.9.0 | 2 | 4 | 3 | 1 |
 | `release_v1_14_0.dmp` | v1.14.0 | 2 | 4 | 3 | 2 |
 | `release_v1_14_0_normalized_only.dmp` | v1.14.0 | 2 | 4 | 3 | 2 |
@@ -98,6 +99,31 @@ that release wrote its posting lists with the octets in the reverse order and
 the artifact does not record which order was used, so the index payload cannot
 be decoded. The test asserts the refusal explicitly and explains it; see
 `ReleaseDumpCorpusRejectionTest`.
+
+### The v1.6.1 dump with temporal filters
+
+`release_v1_6_1_temporal_filters.dmp` holds a `DATETIME` and a `TIMESTAMP` filter
+column. That release stored both as an unsigned 64-bit epoch; current ingest
+stores a signed one. It came from v1.6.1's own row-to-filter conversion and dump
+writer, built from that release's source tree. No server and no MySQL took part:
+the rows were given to the conversion as the strings it takes from a row.
+
+To make it again, link a small program against the `mygramdb_mysql` and
+`mygramdb_config` libraries of the v1.6.1 tree that:
+
+1. Configures the table `events` with `primary_key: id`, `text_source.column: body`
+   and the filters `created_at` (`datetime`) and `updated_at` (`timestamp`), leaving
+   `mysql.datetime_timezone` at its default `+00:00`.
+2. Passes each row through `mysql::ExtractFilters`, then adds it to a
+   `DocumentStore` and an `Index`:
+
+   | id | body | created_at | updated_at |
+   |---|---|---|---|
+   | 1 | `first event` | `2023-11-14 22:13:20` | `1700000000` |
+   | 2 | `second event` | `2024-01-01 00:00:00` | `1704067200` |
+   | 3 | `third event` | an empty string (NULL) | an empty string (NULL) |
+
+3. Writes the file with `dump_v2::WriteDumpV2`.
 
 ### The v1.14.0 dumps
 

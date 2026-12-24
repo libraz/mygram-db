@@ -33,8 +33,10 @@
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v2.h"
 #include "storage/dump_source_identity.h"
+#include "storage/filter_index.h"
 #include "support/log_capture.h"
 #include "utils/error.h"
+#include "utils/roaring_bitmap_ptr.h"
 #include "utils/string_utils.h"
 
 namespace {
@@ -613,6 +615,70 @@ INSTANTIATE_TEST_SUITE_P(EarlierReleases, ReleaseDumpCorpusTest,
                            return name;
                          });
 
+/// An index with the settings a server uses when its configuration sets none.
+std::unique_ptr<Index> MakeDefaultConfigurationIndex() {
+  const mygramdb::config::TableConfig table;
+  const mygramdb::config::MemoryConfig memory;
+  return std::make_unique<Index>(table.ngram_size, table.kanji_ngram_size, memory.roaring_threshold,
+                                 table.cross_boundary_ngrams, memory.normalize.nfkc, memory.normalize.width,
+                                 memory.normalize.lower);
+}
+
+/**
+ * @test DATETIME and TIMESTAMP filters of v1.6.1 load, and answer together with rows ingested now
+ *
+ * The dump came from that release's own row-to-filter conversion and dump
+ * writer, built from its source tree, without a server or MySQL.
+ */
+TEST(ReleaseTemporalFilterTest, UnsignedEpochsOfV161AnswerLikeIngestedOnes) {
+  RestoreTargets targets{MakeDefaultConfigurationIndex(), std::make_unique<DocumentStore>()};
+  auto contexts = targets.Contexts("events");
+  std::string gtid;
+  mygramdb::config::Config config;
+  auto result = mygramdb::storage::dump_v2::ReadDump(FixturePath(corpus::kReleaseV161TemporalFiltersFile), gtid, config,
+                                                     contexts);
+  ASSERT_TRUE(result.has_value()) << result.error().message();
+  ASSERT_EQ(config.tables.size(), 1U);
+  ASSERT_EQ(config.tables[0].filters.size(), 2U);
+  EXPECT_EQ(config.tables[0].filters[0].type, "datetime");
+  EXPECT_EQ(config.tables[0].filters[1].type, "timestamp");
+
+  auto& store = *targets.doc_store;
+  using DocIds = std::vector<mygramdb::DocId>;
+  ASSERT_EQ(store.Size(), 3U);
+  EXPECT_EQ(store.GetPrimaryKey(1), std::optional<std::string>("1"));
+  EXPECT_EQ(store.GetPrimaryKey(2), std::optional<std::string>("2"));
+  EXPECT_EQ(store.GetPrimaryKey(3), std::optional<std::string>("3"));
+  EXPECT_EQ(store.GetNormalizedText(2), std::optional<std::string>("second event"));
+  EXPECT_EQ(targets.index->SearchOr({"ev"}), DocIds({1, 2, 3}));
+  EXPECT_EQ(targets.index->SearchOr({"se"}), DocIds({2}));
+
+  mygramdb::storage::FilterMap ingested;
+  for (const std::string column : {"created_at", "updated_at"}) {
+    EXPECT_EQ(store.GetFilterValue(1, column), std::optional<FilterValue>(uint64_t{1700000000}));
+    EXPECT_EQ(store.GetFilterValue(2, column), std::optional<FilterValue>(uint64_t{1704067200}));
+    EXPECT_FALSE(store.GetFilterValue(3, column).has_value());
+    const auto value = mygramdb::storage::ConvertFilterValue("2023-11-14 22:13:20", false,
+                                                             column == "created_at" ? "datetime" : "timestamp");
+    ASSERT_TRUE(value.has_value());
+    ASSERT_EQ(*value, FilterValue(int64_t{1700000000}));
+    ingested.emplace(column, *value);
+  }
+  const auto added = store.AddDocument("4", ingested);
+  ASSERT_TRUE(added.has_value());
+
+  const auto filters = store.GetFilterIndex();
+  for (const std::string column : {"created_at", "updated_at"}) {
+    SCOPED_TRACE(column);
+    auto equal = mygram::utils::MakeEmptyRoaring();
+    ASSERT_TRUE(filters->OrEqualBitmapInto(column, "1700000000", equal.get()));
+    EXPECT_EQ(mygram::utils::RoaringToVector(*equal), DocIds({1, *added}));
+    auto later = mygram::utils::MakeEmptyRoaring();
+    ASSERT_TRUE(filters->OrRangeBitmapInto(column, mygramdb::storage::RangeOp::kGreater, "1700000000", later.get()));
+    EXPECT_EQ(mygram::utils::RoaringToVector(*later), DocIds({2}));
+  }
+}
+
 // ============================================================================
 // Dumps whose text was normalized by v1.14.0
 //
@@ -629,15 +695,6 @@ struct ReleaseRow {
 std::vector<ReleaseRow> ReleaseServerRows() {
   return {{"1", "ガラス"},     {"2", "カラス"}, {"3", "ｶﾞﾗｽ ﾊﾟﾝ"}, {"4", "ＡＢＣ１２３"},
           {"5", "plain text"}, {"6", "ガ"},     {"7", ""},         {"8", ""}};
-}
-
-/// An index with the settings a server uses when its configuration sets none.
-std::unique_ptr<Index> MakeDefaultConfigurationIndex() {
-  const mygramdb::config::TableConfig table;
-  const mygramdb::config::MemoryConfig memory;
-  return std::make_unique<Index>(table.ngram_size, table.kanji_ngram_size, memory.roaring_threshold,
-                                 table.cross_boundary_ngrams, memory.normalize.nfkc, memory.normalize.width,
-                                 memory.normalize.lower);
 }
 
 size_t CountOccurrences(const std::string& text, std::string_view wanted) {

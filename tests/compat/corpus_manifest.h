@@ -70,6 +70,8 @@ inline constexpr std::string_view kDumpMetaV4File = "dump_v2_meta_v4_unsupported
 inline constexpr std::string_view kReleaseV132File = "release_v1_3_2.dmp";
 inline constexpr std::string_view kReleaseV154File = "release_v1_5_4.dmp";
 inline constexpr std::string_view kReleaseV161File = "release_v1_6_1.dmp";
+/// Written by v1.6.1's own filter conversion and dump writer, without a server; holds DATETIME and TIMESTAMP filters.
+inline constexpr std::string_view kReleaseV161TemporalFiltersFile = "release_v1_6_1_temporal_filters.dmp";
 inline constexpr std::string_view kReleaseV190File = "release_v1_9_0.dmp";
 /// Written by the released v1.14.0 server from a MySQL table.
 inline constexpr std::string_view kReleaseV1140File = "release_v1_14_0.dmp";
