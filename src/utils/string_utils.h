@@ -58,7 +58,7 @@ inline bool EqualsAsciiCaseInsensitive(std::string_view lhs, std::string_view rh
  *
  * Raise it with any change to that text: an index holds normalized text, so a
  * dump written in another form has to be converted before it is searched.
- * Form 1 split a voiced kana into two halfwidth characters under "narrow".
+ * Form 1 made katakana and Japanese punctuation halfwidth under "narrow", and split a voiced katakana in two.
  */
 inline constexpr uint32_t kTextNormalizationForm = 2;
 
