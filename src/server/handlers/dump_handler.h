@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -56,8 +57,8 @@ class DumpHandler : public CommandHandler {
   /**
    * @brief Background worker for async DUMP SAVE
    *
-   * Owns dump_save_in_progress and the coordinator slot, and frees both before
-   * publishing the outcome. Never throws a std::exception.
+   * Owns dump_save_in_progress and the coordinator slot, and frees both as it
+   * publishes the outcome. Never throws a std::exception.
    *
    * @param filepath Path to save dump file
    * @param operation_token Coordinator slot, or null when no coordinator is wired
@@ -67,8 +68,16 @@ class DumpHandler : public CommandHandler {
 
   /**
    * @brief Record a failed manual save in the log, DUMP STATUS and the failure counter
+   * @param free_slots Frees the save's slots; see DumpProgress::Complete()
    */
-  void PublishSaveFailure(const std::string& filepath, const std::string& gtid, const mygram::utils::Error& error);
+  void PublishSaveFailure(const std::string& filepath, const std::string& gtid, const mygram::utils::Error& error,
+                          const std::function<void()>& free_slots);
+
+  /**
+   * @brief Publish a finished operation in DUMP STATUS and free its slots
+   * @param failure Error text, or null when the operation succeeded
+   */
+  void PublishOutcome(const std::string& filepath, const std::string* failure, const std::function<void()>& free_slots);
 
   /**
    * @brief Pause replication, write the dump and resume replication

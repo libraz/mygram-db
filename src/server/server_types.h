@@ -340,9 +340,15 @@ struct DumpProgress {
 
   /**
    * @brief Mark operation as completed
+   * @param free_slots Frees what kept other dump operations out, before the outcome is
+   *        visible and before a later operation can Reset(). Optional.
+   *        Runs under DumpProgress::mutex; lock order is that mutex, then OperationCoordinator's.
    */
-  void Complete(const std::string& result_path) {
+  void Complete(const std::string& result_path, const std::function<void()>& free_slots = {}) {
     std::lock_guard<std::mutex> lock(mutex);
+    if (free_slots) {
+      free_slots();
+    }
     status = DumpStatus::COMPLETED;
     end_time = std::chrono::steady_clock::now();
     last_result_filepath = result_path;
@@ -351,9 +357,13 @@ struct DumpProgress {
 
   /**
    * @brief Mark operation as failed
+   * @param free_slots As for Complete()
    */
-  void Fail(const std::string& error) {
+  void Fail(const std::string& error, const std::function<void()>& free_slots = {}) {
     std::lock_guard<std::mutex> lock(mutex);
+    if (free_slots) {
+      free_slots();
+    }
     status = DumpStatus::FAILED;
     end_time = std::chrono::steady_clock::now();
     error_message = error;

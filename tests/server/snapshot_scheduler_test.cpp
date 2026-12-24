@@ -8,6 +8,8 @@
 #include "server/snapshot_scheduler.h"
 
 #include <gtest/gtest.h>
+#include <spdlog/sinks/callback_sink.h>
+#include <spdlog/spdlog.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -31,6 +33,8 @@
 #include "server/server_types.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
+#include "support/log_capture.h"
+#include "utils/flag_guard.h"
 
 using namespace mygramdb::server;
 using namespace mygramdb::config;
@@ -956,6 +960,41 @@ TEST_F(SnapshotSchedulerTest, ExceptionBeforeTheSnapshotStartsKeepsTheReportedSt
   EXPECT_EQ(reported.filepath, "other.dmp");
   EXPECT_TRUE(reported.error_message.empty()) << reported.error_message;
   EXPECT_EQ(stats.GetDumpFailuresAuto(), 1U);
+  EXPECT_FALSE(dump_save_in_progress_.load());
+}
+
+/**
+ * @brief The outcome of a finished snapshot never replaces the status of an operation that started after it
+ */
+TEST_F(SnapshotSchedulerTest, FinishedSnapshotLeavesTheNextOperationsStatusAlone) {
+  DumpProgress progress;
+  bool finished = false;
+  bool admitted = false;
+  // Runs between the snapshot's last step and its published outcome.
+  auto sink = std::make_shared<spdlog::sinks::callback_sink_mt>([&](const spdlog::details::log_msg& msg) {
+    const std::string_view text(msg.payload.data(), msg.payload.size());
+    if (text.find("snapshot_completed") == std::string_view::npos) {
+      return;
+    }
+    finished = true;
+    auto next = mygram::utils::OperationGuard::TryAcquire(dump_save_in_progress_);
+    if (next.engaged()) {
+      admitted = true;
+      progress.Reset(DumpStatus::SAVING, "next.dmp", 1);
+    }
+  });
+  const mygramdb::testing::ScopedDefaultLogger scope(std::make_shared<spdlog::logger>("snapshot_unpublished", sink));
+
+  SnapshotScheduler scheduler(DumpConfig{}, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
+                              dump_save_in_progress_, replication_paused_for_dump_, nullptr, nullptr, nullptr, {},
+                              nullptr, nullptr, &progress);
+  SnapshotSchedulerTestAccess::RunCycle(scheduler);
+
+  ASSERT_TRUE(finished);
+  EXPECT_FALSE(admitted);
+  const auto outcome = progress.GetSnapshot();
+  EXPECT_EQ(outcome.status, DumpStatus::COMPLETED);
+  EXPECT_EQ(outcome.filepath, outcome.last_result_filepath) << "one operation's status holds another's result";
   EXPECT_FALSE(dump_save_in_progress_.load());
 }
 

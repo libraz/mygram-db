@@ -40,6 +40,7 @@
 #include "support/cache_insert.h"
 #include "support/deterministic_gate.h"
 #include "support/handler_context.h"
+#include "support/log_capture.h"
 
 #ifdef USE_MYSQL
 #include "mysql/binlog_reader_interface.h"
@@ -3000,9 +3001,9 @@ TEST_F(DumpHandlerAsyncTest, DumpSaveSlotImmediatelyReusableAfterWorkerExits) {
  *
  * The restart hook parks the worker between the write and the published
  * outcome. Holding DumpProgress::mutex then blocks Complete(), so the slots
- * can only be observed free if they are released before it.
+ * must stay taken for as long as the status still says SAVING.
  */
-TEST_F(DumpHandlerAsyncTest, SaveSlotsAreFreeBeforeTheOutcomeIsPublished) {
+TEST_F(DumpHandlerAsyncTest, SaveSlotsAreFreedTogetherWithTheOutcome) {
   MockBinlogReader reader;
   reader.SetGtidForTest("uuid:1-10");
   reader.SetRunningForTest(true);
@@ -3028,8 +3029,8 @@ TEST_F(DumpHandlerAsyncTest, SaveSlotsAreFreeBeforeTheOutcomeIsPublished) {
   {
     std::lock_guard<std::mutex> lock(dump_progress_->mutex);
     progress_locked.set_value();
-    EXPECT_TRUE(coordinator.WaitForIdle(std::chrono::seconds(5)));
-    EXPECT_FALSE(dump_save_in_progress_.load(std::memory_order_acquire));
+    EXPECT_FALSE(coordinator.WaitForIdle(std::chrono::milliseconds(100)));
+    EXPECT_TRUE(dump_save_in_progress_.load(std::memory_order_acquire));
     EXPECT_EQ(dump_progress_->status, DumpStatus::SAVING);
   }
 
@@ -3039,6 +3040,8 @@ TEST_F(DumpHandlerAsyncTest, SaveSlotsAreFreeBeforeTheOutcomeIsPublished) {
     std::this_thread::yield();
   }
   ASSERT_EQ(dump_progress_->GetSnapshot().status, DumpStatus::COMPLETED);
+  EXPECT_FALSE(dump_save_in_progress_.load(std::memory_order_acquire));
+  EXPECT_FALSE(coordinator.GetActive().has_value());
   reader.SetOnStart({});
   query.type = query::QueryType::DUMP_LOAD;
   const std::string loaded = handler_->Handle(query, conn_ctx_);
@@ -3227,6 +3230,39 @@ TEST_F(DumpHandlerAsyncTest, FailedWorkerStartIsReportedAsFailedSave) {
   dump_progress_->JoinWorker();
   EXPECT_EQ(dump_progress_->GetSnapshot().status, DumpStatus::COMPLETED);
   handler_ctx_->operation_coordinator = nullptr;
+}
+
+/**
+ * @brief The outcome of a finished load never replaces the status of a save that started after it
+ *
+ * The load is held between its last step and its published outcome.
+ */
+TEST_F(DumpHandlerAsyncTest, FinishedLoadLeavesTheNextOperationsStatusAlone) {
+  query::Query save;
+  save.type = query::QueryType::DUMP_SAVE;
+  save.filepath = test_filepath_;
+  ASSERT_EQ(handler_->Handle(save, conn_ctx_).rfind("OK DUMP_STARTED ", 0), 0U);
+  dump_progress_->JoinWorker();
+
+  auto sink = std::make_shared<BlockingLogSink>("dump_load_completed");
+  auto logger = std::make_shared<spdlog::logger>("dump_load_unpublished", sink);
+  const mygramdb::testing::ScopedDefaultLogger scope(logger);
+  query::Query load = save;
+  load.type = query::QueryType::DUMP_LOAD;
+  auto loaded = std::async(std::launch::async, [&] { return handler_->Handle(load, conn_ctx_); });
+  const bool held = sink->gate.WaitUntilArrived(std::chrono::seconds(10));
+  save.filepath = "next.dmp";
+  const std::string next = handler_->Handle(save, conn_ctx_);
+  dump_progress_->JoinWorker();
+  sink->gate.Release();
+  const std::string load_response = loaded.get();
+
+  ASSERT_TRUE(held);
+  EXPECT_EQ(load_response.rfind("OK LOADED ", 0), 0U) << load_response;
+  const auto outcome = dump_progress_->GetSnapshot();
+  EXPECT_EQ(outcome.status, DumpStatus::COMPLETED);
+  EXPECT_EQ(outcome.filepath, outcome.last_result_filepath) << "one operation's status holds another's result";
+  EXPECT_EQ(next.rfind("ERROR 6030 ", 0), 0U) << next;
 }
 
 /**

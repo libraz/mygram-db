@@ -208,11 +208,14 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
       ctx_.dump_progress->StartWorker(
           [this, filepath, operation_token]() { DumpSaveWorker(filepath, operation_token); });
     } catch (const std::exception& e) {
-      // Published while both slots are held: with no worker to join, a later
-      // operation could otherwise have its status overwritten by this one.
       const auto error = mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpWriteError,
                                                   std::string("Dump save raised an exception: ") + e.what());
-      PublishSaveFailure(filepath, started_gtid, error);
+      PublishSaveFailure(filepath, started_gtid, error, [&flag_guard, &operation_token] {
+        flag_guard.Release();
+        if (operation_token != nullptr) {
+          operation_token->Release();
+        }
+      });
       return ResponseFormatter::FormatError("Dump save failed", error.code());
     }
 
@@ -249,14 +252,6 @@ bool DumpHandler::DumpSaveWorker(const std::string& filepath,
   std::string gtid;
   mygram::utils::Expected<void, mygram::utils::Error> result;
   try {
-    // Both slots are free before the outcome is published below, so a client
-    // that sees COMPLETED or FAILED can start the next operation at once.
-    auto slot_release = mygram::utils::ScopeGuard([this, &operation_token]() {
-      ctx_.dump_save_in_progress.store(false, std::memory_order_release);
-      if (operation_token != nullptr) {
-        operation_token->Release();
-      }
-    });
     result = WriteSaveDump(filepath, gtid);
   } catch (const std::exception& e) {
     // The worker thread has no caller to propagate to.
@@ -264,30 +259,44 @@ bool DumpHandler::DumpSaveWorker(const std::string& filepath,
         mygram::utils::ErrorCode::kStorageDumpWriteError, std::string("Dump save raised an exception: ") + e.what()));
   }
 
+  const auto free_slots = [this, &operation_token] {
+    ctx_.dump_save_in_progress.store(false, std::memory_order_release);
+    if (operation_token != nullptr) {
+      operation_token->Release();
+    }
+  };
   if (result) {
     mygram::utils::StructuredLog().Event("dump_save_completed").Field("filepath", filepath).Field("gtid", gtid).Info();
-    if (ctx_.dump_progress != nullptr) {
-      ctx_.dump_progress->Complete(filepath);
-    }
+    PublishOutcome(filepath, nullptr, free_slots);
     ctx_.stats.RecordDumpSuccess();
     return true;
   }
 
-  PublishSaveFailure(filepath, gtid, result.error());
+  PublishSaveFailure(filepath, gtid, result.error(), free_slots);
   return false;
 }
 
+void DumpHandler::PublishOutcome(const std::string& filepath, const std::string* failure,
+                                 const std::function<void()>& free_slots) {
+  if (ctx_.dump_progress == nullptr) {
+    free_slots();
+  } else if (failure != nullptr) {
+    ctx_.dump_progress->Fail(*failure, free_slots);
+  } else {
+    ctx_.dump_progress->Complete(filepath, free_slots);
+  }
+}
+
 void DumpHandler::PublishSaveFailure(const std::string& filepath, const std::string& gtid,
-                                     const mygram::utils::Error& error) {
+                                     const mygram::utils::Error& error, const std::function<void()>& free_slots) {
   mygram::utils::StructuredLog()
       .Event("dump_save_failed")
       .Field("filepath", filepath)
       .Field("gtid", gtid)
       .FieldError(error)
       .Error();
-  if (ctx_.dump_progress != nullptr) {
-    ctx_.dump_progress->Fail("Failed to save dump: " + error.message());
-  }
+  const std::string failure = "Failed to save dump: " + error.message();
+  PublishOutcome(filepath, &failure, free_slots);
   ctx_.stats.IncrementDumpFailureManual();
 }
 
@@ -466,19 +475,17 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
         mygram::utils::ErrorCode::kStorageDumpReadError, std::string("Dump load raised an exception: ") + e.what()));
   }
 
-  // Free both slots before publishing the outcome, as DumpSaveWorker does.
-  loading_guard.Release();
-  operation_token.Release();
-
+  const auto free_slots = [&loading_guard, &operation_token] {
+    loading_guard.Release();
+    operation_token.Release();
+  };
   if (result) {
     mygram::utils::StructuredLog()
         .Event("dump_load_completed")
         .Field(log_fields::kFieldFilepath, filepath)
         .Field(log_fields::kFieldGtid, gtid)
         .Info();
-    if (ctx_.dump_progress != nullptr) {
-      ctx_.dump_progress->Complete(filepath);
-    }
+    PublishOutcome(filepath, nullptr, free_slots);
     return ResponseFormatter::FormatLoadResponse(ResponseFormatter::SanitizeDelimitedField(filepath));
   }
 
@@ -493,9 +500,7 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
       .Field("filepath", filepath)
       .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
       .Error();
-  if (ctx_.dump_progress != nullptr) {
-    ctx_.dump_progress->Fail(error_msg);
-  }
+  PublishOutcome(filepath, &error_msg, free_slots);
   return ResponseFormatter::FormatError(mygram::utils::MakeError(result.error().code(), error_msg));
 }
 
@@ -780,8 +785,8 @@ std::string DumpHandler::HandleDumpStatus() {
   std::ostringstream result;
   result << protocol::kOkDumpStatusPrefix << "\r\n";
 
-  // The snapshot is taken before the flags: a worker clears its flag first and
-  // publishes its outcome second, so this order never pairs a finished status
+  // The snapshot is taken before the flags: an operation's flag is clear by the
+  // time its outcome is visible, so this order never pairs a finished status
   // with that operation's own flag.
   std::optional<DumpProgress::Snapshot> progress;
   if (ctx_.dump_progress != nullptr) {

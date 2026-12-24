@@ -284,13 +284,14 @@ bool SnapshotScheduler::TakeSnapshot() {
       failure = "Scheduled snapshot exception: " + std::string(e.what());
     }
 
-    // Free both slots before publishing the outcome, as manual DUMP SAVE does.
-    dump_save_guard.Release();
-    operation_token.Release();
+    const auto free_slots = [&dump_save_guard, &operation_token] {
+      dump_save_guard.Release();
+      operation_token.Release();
+    };
 
     if (failure.has_value()) {
       if (dump_progress_ != nullptr) {
-        dump_progress_->Fail(*failure);
+        dump_progress_->Fail(*failure, free_slots);
       }
       if (stats_ != nullptr) {
         stats_->IncrementDumpFailureAuto();
@@ -303,7 +304,7 @@ bool SnapshotScheduler::TakeSnapshot() {
         .Field(log_fields::kFieldFilepath, dump_path.string())
         .Info();
     if (dump_progress_ != nullptr) {
-      dump_progress_->Complete(dump_path.string());
+      dump_progress_->Complete(dump_path.string(), free_slots);
     }
     if (stats_ != nullptr) {
       stats_->RecordDumpSuccess();
