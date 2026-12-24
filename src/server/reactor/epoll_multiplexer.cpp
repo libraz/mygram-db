@@ -220,28 +220,18 @@ Expected<void, Error> EpollMultiplexer::Remove(int fd) {
   if (token_it == tokens_by_fd_.end()) {
     return {};
   }
-  const RegistrationToken token = token_it->second;
-  if (::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr) != 0) {
-    const int en = errno;
-    // Removing a registration is a terminal userspace operation even when
-    // epoll rejects the DEL. Keeping these maps populated makes a later fd
-    // reuse look registered and retains an unreachable token forever. The
-    // kernel entry, if it still exists, is harmless: Poll drops events whose
-    // token is no longer present, and closing fd tears the entry down.
-    fds_by_token_.erase(token);
-    tokens_by_fd_.erase(token_it);
-
-    // Idempotent teardown race: the fd may have been closed (EBADF) or never
-    // actually registered (ENOENT) by the time IoReactor::Stop() reaches us.
-    // Swallow those two cases; everything else is a real failure.
-    if (en == ENOENT || en == EBADF) {
-      return {};
-    }
-    return MakeUnexpected(MakeError(ErrorCode::kNetworkReactorRemoveFailed, FormatErrno("epoll_ctl(DEL)", en)));
-  }
-  fds_by_token_.erase(token);
+  // The registration is dropped even when the kernel rejects the DEL: keeping
+  // it would make a reused fd look registered, while Poll already ignores
+  // events whose token is gone.
+  const int en = ::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr) == 0 ? 0 : errno;
+  fds_by_token_.erase(token_it->second);
   tokens_by_fd_.erase(token_it);
-  return {};
+
+  // The fd may already be closed (EBADF) or out of the epoll set (ENOENT).
+  if (en == 0 || en == ENOENT || en == EBADF) {
+    return {};
+  }
+  return MakeUnexpected(MakeError(ErrorCode::kNetworkReactorRemoveFailed, FormatErrno("epoll_ctl(DEL)", en)));
 }
 
 Expected<void, Error> EpollMultiplexer::Poll(int timeout_ms, std::vector<ReadyEvent>& out) {
