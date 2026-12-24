@@ -276,7 +276,13 @@ bool SnapshotScheduler::TakeSnapshot() {
         .Field(log_fields::kFieldFilepath, dump_path.string())
         .Info();
 
-    const auto failure = WriteSnapshot(dump_path.string());
+    std::optional<std::string> failure;
+    try {
+      failure = WriteSnapshot(dump_path.string());
+    } catch (const std::exception& e) {
+      mygram::utils::StructuredLog().Event("snapshot_save_exception").Field(log_fields::kFieldError, e.what()).Error();
+      failure = "Scheduled snapshot exception: " + std::string(e.what());
+    }
 
     // Free both slots before publishing the outcome, as manual DUMP SAVE does.
     dump_save_guard.Release();
@@ -304,10 +310,8 @@ bool SnapshotScheduler::TakeSnapshot() {
     }
     return true;
   } catch (const std::exception& e) {
+    // Nothing was published for this snapshot, so DUMP STATUS keeps the last operation.
     mygram::utils::StructuredLog().Event("snapshot_save_exception").Field(log_fields::kFieldError, e.what()).Error();
-    if (dump_progress_ != nullptr) {
-      dump_progress_->Fail("Scheduled snapshot exception: " + std::string(e.what()));
-    }
     if (stats_ != nullptr) {
       stats_->IncrementDumpFailureAuto();
     }

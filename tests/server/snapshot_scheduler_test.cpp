@@ -16,6 +16,7 @@
 #include <fstream>
 #include <functional>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -935,6 +936,27 @@ TEST_F(SnapshotSchedulerTest, TakeSnapshotDoesNotRestartReplicationDuringServerS
   EXPECT_FALSE(stub.IsRunning());
   EXPECT_FALSE(counter.IsPaused());
   EXPECT_FALSE(replication_paused_for_dump_.load(std::memory_order_acquire));
+}
+
+/**
+ * @brief A snapshot that fails before it has started leaves another operation's status alone
+ */
+TEST_F(SnapshotSchedulerTest, ExceptionBeforeTheSnapshotStartsKeepsTheReportedStatus) {
+  DumpProgress progress;
+  progress.Reset(DumpStatus::LOADING, "other.dmp", 1);
+  ServerStats stats;
+  SnapshotScheduler scheduler(
+      DumpConfig{}, catalog_.get(), &full_config_, test_dir_.string(), nullptr, dump_save_in_progress_,
+      replication_paused_for_dump_, nullptr, nullptr, nullptr,
+      []() -> bool { throw std::runtime_error("sync state unavailable"); }, nullptr, nullptr, &progress, &stats);
+  SnapshotSchedulerTestAccess::RunCycle(scheduler);
+
+  const auto reported = progress.GetSnapshot();
+  EXPECT_EQ(reported.status, DumpStatus::LOADING);
+  EXPECT_EQ(reported.filepath, "other.dmp");
+  EXPECT_TRUE(reported.error_message.empty()) << reported.error_message;
+  EXPECT_EQ(stats.GetDumpFailuresAuto(), 1U);
+  EXPECT_FALSE(dump_save_in_progress_.load());
 }
 
 TEST_F(SnapshotSchedulerTest, ShutdownCancelsARunningSnapshot) {
