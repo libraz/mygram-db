@@ -55,7 +55,7 @@ search_pipeline::FullPipelineParams SearchHandler::BuildPipelineParams(const que
   (void)query;
   if (output.table_context != nullptr) {
     return search_pipeline::BuildPipelineParamsFromContext(*output.table_context, ctx_.full_config, ctx_.cache_manager,
-                                                           filter_threshold_.load(std::memory_order_relaxed),
+                                                           GetFilterThreshold(),
                                                            /*attach_bm25_stats=*/true);
   }
 
@@ -72,7 +72,7 @@ search_pipeline::FullPipelineParams SearchHandler::BuildPipelineParams(const que
   params.ngram_size = output.current_ngram_size;
   params.kanji_ngram_size = output.current_kanji_ngram_size;
   params.cross_boundary_ngrams = output.current_cross_boundary;
-  params.filter_threshold = filter_threshold_.load(std::memory_order_relaxed);
+  params.filter_threshold = GetFilterThreshold();
   return params;
 }
 

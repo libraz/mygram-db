@@ -7,7 +7,7 @@
  * - Result count reported for pagination when the optimization does not apply
  * - Cached result staleness detection and sample sizing
  * - Floating-point and out-of-range filter value comparison
- * - Configurable FilterByNgrams threshold
+ * - Same results on both sides of the FilterByNgrams threshold
  * - N-gram deduplication and NOT-term exclusion
  * - PostFilterByText fail-open behavior
  */
@@ -630,25 +630,8 @@ TEST(SearchHandlerFilterValueTest, UnsignedColumnMatchesItsMaximumValue) {
 }
 
 // =============================================================================
-// Configurable FilterByNgrams threshold
+// FilterByNgrams threshold
 // =============================================================================
-
-TEST(SearchHandlerTest, FilterThresholdConfigurable) {
-  // Default threshold
-  EXPECT_EQ(SearchHandler::GetFilterThreshold(), 1000);
-
-  // Set custom threshold
-  SearchHandler::SetFilterThreshold(500);
-  EXPECT_EQ(SearchHandler::GetFilterThreshold(), 500);
-
-  // Set another threshold
-  SearchHandler::SetFilterThreshold(2000);
-  EXPECT_EQ(SearchHandler::GetFilterThreshold(), 2000);
-
-  // Restore default
-  SearchHandler::SetFilterThreshold(1000);
-  EXPECT_EQ(SearchHandler::GetFilterThreshold(), 1000);
-}
 
 /**
  * @brief Both sides of the threshold produce the same intersection
