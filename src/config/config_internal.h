@@ -51,6 +51,11 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateFinalConfigState(
     const Config& config, std::optional<std::uint64_t> physical_memory_bytes, std::string* offending_key = nullptr);
 
 /**
+ * @brief Total physical memory of this machine; nullopt when it cannot be determined
+ */
+std::optional<std::uint64_t> DetectPhysicalMemoryBytes();
+
+/**
  * @brief Convert YAML node to JSON object recursively
  */
 nlohmann::json YamlToJson(const YAML::Node& node);

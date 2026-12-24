@@ -16,7 +16,6 @@
 #include "config/config_help.h"
 #include "config/config_internal.h"
 #include "utils/log_manager.h"
-#include "utils/memory_utils.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
@@ -49,13 +48,7 @@ Expected<std::unique_ptr<RuntimeVariableManager>, Error> RuntimeVariableManager:
   auto manager = std::unique_ptr<RuntimeVariableManager>(new RuntimeVariableManager());
   manager->base_config_ = initial_config;
   manager->physical_memory_provider_ =
-      physical_memory_provider ? std::move(physical_memory_provider) : []() -> std::optional<std::uint64_t> {
-    const auto memory = mygram::utils::GetSystemMemoryInfo();
-    if (!memory.has_value()) {
-      return std::nullopt;
-    }
-    return memory->total_physical_bytes;
-  };
+      physical_memory_provider ? std::move(physical_memory_provider) : &internal::DetectPhysicalMemoryBytes;
   manager->cached_config_variables_ = ConfigToVariableMap(initial_config);
   manager->cached_config_variables_["cache.max_memory_bytes"] = std::to_string(initial_config.cache.max_memory_bytes);
   manager->InitializeRuntimeValues();
@@ -110,7 +103,7 @@ Expected<void, VariableSetError> RuntimeVariableManager::SetVariables(
   };
 
   for (const auto& [variable_name, raw_value] : assignments) {
-    if (kMutableVariables.find(variable_name) == kMutableVariables.end()) {
+    if (!IsMutable(variable_name)) {
       if (GetVariableInternal(variable_name).has_value()) {
         return fail(variable_name, MakeError(ErrorCode::kConfigVariableNotMutable,
                                              "Variable '" + variable_name + "' is immutable (requires restart)"));
@@ -270,7 +263,7 @@ std::map<std::string, VariableInfo> RuntimeVariableManager::GetAllVariables(cons
 
     const auto runtime_value = runtime_values_.find(name);
     const auto& value = runtime_value == runtime_values_.end() ? config_value : runtime_value->second;
-    result[name] = {value, kMutableVariables.find(name) != kMutableVariables.end()};
+    result[name] = {value, IsMutable(name)};
   }
 
   return result;

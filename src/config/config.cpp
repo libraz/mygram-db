@@ -17,7 +17,6 @@
 #include "mybinlog/mariadb_gtid.h"
 #include "mybinlog/mysql_gtid.h"
 #include "utils/constants.h"
-#include "utils/memory_utils.h"
 #include "utils/network_utils.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
@@ -435,10 +434,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
 
   std::optional<uint64_t> physical_memory_bytes;
   if (config.cache.enabled && config.cache.max_memory_bytes > 0) {
-    const auto system_info = mygram::utils::GetSystemMemoryInfo();
-    if (system_info.has_value()) {
-      physical_memory_bytes = system_info->total_physical_bytes;
-    }
+    physical_memory_bytes = internal::DetectPhysicalMemoryBytes();
   }
   if (auto validation = internal::ValidateFinalConfigState(config, physical_memory_bytes); !validation) {
     return MakeUnexpected(validation.error());

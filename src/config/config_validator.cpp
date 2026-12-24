@@ -307,6 +307,14 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateFinalConfigState(
   return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, error_message.str()));
 }
 
+std::optional<std::uint64_t> DetectPhysicalMemoryBytes() {
+  const auto memory = mygram::utils::GetSystemMemoryInfo();
+  if (!memory.has_value()) {
+    return std::nullopt;
+  }
+  return memory->total_physical_bytes;
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> ValidatePathNoTraversal(const std::string& path,
                                                                             const std::string& field_name) {
   using mygram::utils::ErrorCode;
