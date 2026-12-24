@@ -7,6 +7,11 @@
 
 #include <gtest/gtest.h>
 
+#include <array>
+#include <random>
+#include <string>
+#include <vector>
+
 using namespace mygramdb::utils;
 
 class EditDistanceTest : public ::testing::Test {};
@@ -210,4 +215,44 @@ TEST_F(EditDistanceTest, SameLengthHighDistance) {
 TEST_F(EditDistanceTest, SingleCharacterTermFuzzyMatch) {
   EXPECT_TRUE(ContainsFuzzyMatch("a b c", "b", 0));
   EXPECT_TRUE(ContainsFuzzyMatch("a b c", "x", 1));  // "a", "b", or "c" within distance 1 of "x"
+}
+
+TEST_F(EditDistanceTest, ContinuousTextMatchesWhereOneOfItsPartsDoes) {
+  // The definition written out: every part of the text against the term.
+  const std::array<std::string, 5> symbols = {"あ", "い", "漢", "a", "é"};
+  std::mt19937 random(7);
+  const auto draw = [&](size_t shortest, size_t longest) {
+    std::vector<std::string> characters(shortest + random() % (longest - shortest + 1));
+    for (auto& character : characters) {
+      character = symbols[random() % symbols.size()];
+    }
+    return characters;
+  };
+  int matches = 0;
+  constexpr int kRounds = 4000;
+  for (int round = 0; round < kRounds; ++round) {
+    auto text = draw(0, 9);
+    text.insert(text.begin() + static_cast<std::ptrdiff_t>(random() % (text.size() + 1)), "漢");
+    std::string term;
+    for (const auto& character : draw(1, 6)) {
+      term += character;
+    }
+    const uint32_t max_distance = random() % 3;
+
+    bool expected = false;
+    std::string whole;
+    for (size_t begin = 0; begin < text.size(); ++begin) {
+      whole += text[begin];
+      std::string part;
+      for (size_t end = begin; end < text.size(); ++end) {
+        part += text[end];
+        expected = expected || LevenshteinDistance(part, term, max_distance) <= max_distance;
+      }
+    }
+    ASSERT_EQ(ContainsFuzzyMatch(whole, term, max_distance), expected)
+        << whole << " / " << term << " / " << max_distance;
+    matches += expected ? 1 : 0;
+  }
+  EXPECT_GT(matches, kRounds / 10);
+  EXPECT_LT(matches, kRounds * 9 / 10);
 }

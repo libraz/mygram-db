@@ -17,22 +17,17 @@ namespace mygramdb::utils {
 
 namespace {
 
-/// @brief Replace every whitespace character the tokenizer knows with an ASCII space
-std::string NormalizeUnicodeWhitespace(std::string_view text) {
-  std::string result;
-  result.reserve(text.size());
-  size_t i = 0;
-  while (i < text.size()) {
-    size_t char_len = 0;
-    if (mygram::utils::IsUnicodeWhitespace(text, i, char_len)) {
-      result += ' ';
-      i += char_len;
-      continue;
+/// @brief Offset of the first whitespace character at or after pos, or the text size; char_len gets its length
+size_t FindWhitespace(std::string_view text, size_t pos, size_t& char_len) {
+  for (; pos < text.size(); ++pos) {
+    const auto byte = static_cast<unsigned char>(text[pos]);
+    const bool other_printable_ascii = byte > ' ' && byte < 0x7F;
+    if (!other_printable_ascii && mygram::utils::IsUnicodeWhitespace(text, pos, char_len)) {
+      return pos;
     }
-    result += text[i];
-    ++i;
   }
-  return result;
+  char_len = 0;
+  return text.size();
 }
 
 /// @brief Stack DP array size limit (avoids heap allocation for short strings)
@@ -114,29 +109,42 @@ uint32_t ComputeDistanceImpl(const CharT* a_data, uint32_t a_len, const CharT* b
   return dp[a_len] <= max_distance ? dp[a_len] : max_distance + 1;
 }
 
-/// @brief Check term-sized codepoint windows inside a continuous Unicode word
+/// @brief Check whether any part of a continuous Unicode word is within max_distance of the term
 ///
 /// CJK text commonly has no whitespace between words. Comparing the whole
 /// whitespace-delimited segment would therefore reject a valid fuzzy match in
-/// a sentence such as "私は東京都に住む". Candidate window lengths vary by
-/// max_distance so insertions and deletions remain detectable.
-bool ContainsFuzzyCodepointWindow(const uint32_t* word_data, uint32_t word_len, const uint32_t* term_data,
-                                  uint32_t term_len, uint32_t max_distance) {
-  const uint64_t minimum_length = term_len > max_distance ? term_len - max_distance : 1;
-  const uint64_t maximum_length = std::min<uint64_t>(word_len, static_cast<uint64_t>(term_len) + max_distance);
-  if (minimum_length > maximum_length) {
-    return false;
+/// a sentence such as "私は東京都に住む". One pass keeps, for every prefix of
+/// the term, the distance to the closest part of the word ending here.
+bool ContainsFuzzyPart(const uint32_t* word_data, uint32_t word_len, const uint32_t* term_data, uint32_t term_len,
+                       uint32_t max_distance) {
+  if (term_len <= max_distance) {
+    return word_len > 0;
   }
-
-  for (uint32_t start = 0; start < word_len; ++start) {
-    const uint64_t remaining = word_len - start;
-    const uint64_t last_length = std::min(maximum_length, remaining);
-    for (uint64_t candidate_length = minimum_length; candidate_length <= last_length; ++candidate_length) {
-      if (ComputeDistanceImpl(word_data + start, static_cast<uint32_t>(candidate_length), term_data, term_len,
-                              max_distance) <= max_distance) {
-        return true;
+  std::vector<uint32_t> dp(term_len + 1);
+  std::iota(dp.begin(), dp.end(), static_cast<uint32_t>(0));
+  // Prefixes longer than this are further than max_distance away and need no exact value.
+  uint32_t last_close = max_distance;
+  for (uint32_t i = 0; i < word_len; ++i) {
+    uint32_t diagonal = 0;
+    uint32_t shorter = 0;
+    uint32_t close = 0;
+    const uint32_t reach = std::min(last_close + 1, term_len);
+    for (uint32_t j = 1; j <= reach; ++j) {
+      const uint32_t above = dp[j];
+      const uint32_t value =
+          std::min({diagonal + (term_data[j - 1] == word_data[i] ? 0U : 1U), above + 1, shorter + 1});
+      diagonal = above;
+      shorter = value;
+      dp[j] = value;
+      if (value <= max_distance) {
+        close = j;
       }
     }
+    if (close == term_len) {
+      return true;
+    }
+    last_close = close;
+    dp[close + 1] = max_distance + 1;
   }
   return false;
 }
@@ -183,10 +191,6 @@ bool ContainsFuzzyMatch(std::string_view text, std::string_view term, uint32_t m
     return false;
   }
 
-  // Normalize whitespace to ASCII space for consistent word splitting
-  std::string normalized_text = NormalizeUnicodeWhitespace(text);
-  std::string_view normalized_view = normalized_text;
-
   // Pre-decode term once to avoid repeated UTF-8 scanning. The uint32_t form
   // is also used when a non-ASCII word is compared with an ASCII term.
   bool term_is_ascii = IsAscii(term);
@@ -196,21 +200,15 @@ bool ContainsFuzzyMatch(std::string_view text, std::string_view term, uint32_t m
       term_is_ascii ? static_cast<uint32_t>(term.size()) : static_cast<uint32_t>(term_codepoints.size());
 
   // Iterate through whitespace-delimited words in text
-  size_t pos = 0;
-  while (pos < normalized_view.size()) {
-    // Skip leading whitespace
-    size_t word_start = normalized_view.find_first_not_of(' ', pos);
-    if (word_start == std::string_view::npos) {
-      break;
+  size_t next = 0;
+  for (size_t pos = 0; pos < text.size(); pos = next) {
+    size_t whitespace_len = 0;
+    const size_t word_end = FindWhitespace(text, pos, whitespace_len);
+    next = word_end + whitespace_len;
+    if (word_end == pos) {
+      continue;
     }
-
-    // Find end of word
-    size_t word_end = normalized_view.find(' ', word_start);
-    if (word_end == std::string_view::npos) {
-      word_end = normalized_view.size();
-    }
-
-    std::string_view word = normalized_view.substr(word_start, word_end - word_start);
+    std::string_view word = text.substr(pos, word_end - pos);
 
     // Decode word and compute distance directly, avoiding redundant UTF-8 scans
     bool word_is_ascii = IsAscii(word);
@@ -244,7 +242,7 @@ bool ContainsFuzzyMatch(std::string_view text, std::string_view term, uint32_t m
       word_len = static_cast<uint32_t>(word_codepoints.size());
 
       if (!word_is_ascii) {
-        if (ContainsFuzzyCodepointWindow(word_data, word_len, term_codepoints.data(), term_len, max_distance)) {
+        if (ContainsFuzzyPart(word_data, word_len, term_codepoints.data(), term_len, max_distance)) {
           return true;
         }
       } else {
@@ -255,8 +253,6 @@ bool ContainsFuzzyMatch(std::string_view text, std::string_view term, uint32_t m
         }
       }
     }
-
-    pos = word_end;
   }
 
   return false;
