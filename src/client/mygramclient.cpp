@@ -5,9 +5,12 @@
 
 #include "client/mygramclient.h"
 
+#include <algorithm>
 #include <chrono>
 #include <locale>
 #include <sstream>
+#include <string>
+#include <string_view>
 #include <thread>
 #include <utility>
 
@@ -169,14 +172,14 @@ class __attribute__((visibility("hidden"))) MygramClient::Impl {
 
     auto [main_part, debug_part] = SplitDebugBlock(response);
 
-    auto strip_trailing_cr = [](std::string& value) {
+    auto strip_trailing_cr = [](std::string_view& value) {
       if (!value.empty() && value.back() == '\r') {
-        value.pop_back();
+        value.remove_suffix(1);
       }
     };
 
     size_t first_line_end = main_part.find('\n');
-    std::string header_line = first_line_end == std::string::npos ? main_part : main_part.substr(0, first_line_end);
+    std::string_view header_line = std::string_view(main_part).substr(0, first_line_end);
     strip_trailing_cr(header_line);
 
     std::string status;
@@ -211,13 +214,13 @@ class __attribute__((visibility("hidden"))) MygramClient::Impl {
         if (!detail::ParseWireToken(header_line, header_pos, token)) {
           return MakeUnexpected(MakeError(ErrorCode::kClientProtocolError, "Malformed SEARCH primary key"));
         }
-        resp.results.emplace_back(token);
+        resp.results.emplace_back(std::move(token));
       }
     } else {
-      std::string rows = main_part.substr(first_line_end + 1);
-      std::istringstream row_stream(rows);
-      std::string line;
-      while (std::getline(row_stream, line)) {
+      std::string_view rows = std::string_view(main_part).substr(first_line_end + 1);
+      while (!rows.empty()) {
+        std::string_view line = rows.substr(0, rows.find('\n'));
+        rows.remove_prefix(std::min(line.size() + 1, rows.size()));
         strip_trailing_cr(line);
         if (line.empty()) {
           continue;
@@ -230,16 +233,16 @@ class __attribute__((visibility("hidden"))) MygramClient::Impl {
           if (!detail::ParseWireToken(line, primary_key_pos, primary_key) || primary_key_pos != line.size()) {
             return MakeUnexpected(MakeError(ErrorCode::kClientProtocolError, "Malformed SEARCH primary key"));
           }
-          resp.results.emplace_back(primary_key);
+          resp.results.emplace_back(std::move(primary_key));
         } else {
-          const std::string_view primary_key_wire(line.data(), tab_pos);
+          const std::string_view primary_key_wire = line.substr(0, tab_pos);
           size_t primary_key_pos = 0;
           std::string primary_key;
           if (!detail::ParseWireToken(primary_key_wire, primary_key_pos, primary_key) ||
               primary_key_pos != primary_key_wire.size()) {
             return MakeUnexpected(MakeError(ErrorCode::kClientProtocolError, "Malformed SEARCH primary key"));
           }
-          resp.results.emplace_back(std::move(primary_key), line.substr(tab_pos + 1));
+          resp.results.emplace_back(std::move(primary_key), std::string(line.substr(tab_pos + 1)));
         }
       }
     }
