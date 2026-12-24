@@ -102,7 +102,7 @@ fi
 
 # shellcheck source=python-env.sh
 source "$SCRIPT_DIR/python-env.sh"
-e2e_python_setup "$SCRIPT_DIR"
+e2e_python_setup "$SCRIPT_DIR" || exit 1
 
 mkdir -p results/reports
 

@@ -82,6 +82,15 @@ def test_mariadb_script_stops_when_a_port_is_taken(tree: Path) -> None:
     assert "docker" not in calls
 
 
+def test_matrix_stops_when_the_python_environment_cannot_be_synced(tree: Path) -> None:
+    _stub(tree / "stubs/rye", "exit 1")
+
+    result, calls = _run(tree, "run-matrix.sh", E2E_PYTHON="")
+
+    assert result.returncode != 0
+    assert "docker" not in calls
+
+
 def test_mariadb_uses_the_root_password_the_tests_connect_with() -> None:
     for compose in ("docker-compose.yml", "docker-compose.mariadb.yml"):
         text = (E2E / "docker" / compose).read_text()

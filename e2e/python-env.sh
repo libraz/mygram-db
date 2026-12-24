@@ -28,20 +28,20 @@ e2e_python_setup() {
         echo "Syncing Python dependencies with rye..."
         # --no-lock installs the pinned lockfile without re-resolving, so a
         # test run can never silently change dependency versions.
-        (cd "$e2e_dir" && rye sync --no-lock)
+        (cd "$e2e_dir" && rye sync --no-lock) || return 1
         export E2E_PYTHON_BIN
         return 0
     fi
 
     echo "rye not found; falling back to a local virtualenv." >&2
     if [[ ! -x "$E2E_PYTHON_BIN" ]]; then
-        python3 -m venv "$e2e_dir/.venv"
+        python3 -m venv "$e2e_dir/.venv" || return 1
     fi
     if ! "$E2E_PYTHON_BIN" -c "import pytest, mysql.connector" 2>/dev/null; then
         echo "Installing Python dependencies..."
         # Run from the e2e directory: the lockfile's '-e file:.' entry is
         # resolved against the working directory, not the requirements file.
-        (cd "$e2e_dir" && "$E2E_PYTHON_BIN" -m pip install -q -r requirements-dev.lock)
+        (cd "$e2e_dir" && "$E2E_PYTHON_BIN" -m pip install -q -r requirements-dev.lock) || return 1
     fi
     export E2E_PYTHON_BIN
 }
