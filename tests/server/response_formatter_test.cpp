@@ -629,7 +629,7 @@ TEST_F(ResponseFormatterTest, FormatPrometheusMetricsExposesReplicationDiagnosti
   stats.IncrementRequestsDeniedConnectionLimitTcp();
   stats.IncrementRequestsDeniedPoolFullTcp();
 
-  const std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, &reader);
+  const std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, &reader);
 
   EXPECT_NE(response.find("mygramdb_replication_state{state=\"failed\"} 1"), std::string::npos);
   EXPECT_NE(response.find("mygramdb_replication_crc_errors_total 4"), std::string::npos);
@@ -659,7 +659,7 @@ TEST_F(ResponseFormatterTest, FormattersCanOmitEveryReplicationFieldAndCounter) 
   EXPECT_EQ(hidden_info.find("replication_"), std::string::npos) << hidden_info;
 
   const std::string hidden_metrics =
-      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, &reader, nullptr, nullptr, false);
+      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, &reader, nullptr, nullptr, false);
   EXPECT_EQ(hidden_metrics.find("mygramdb_replication_"), std::string::npos) << hidden_metrics;
   EXPECT_NE(hidden_metrics.find("mygramdb_server_info"), std::string::npos) << hidden_metrics;
 
@@ -669,7 +669,7 @@ TEST_F(ResponseFormatterTest, FormattersCanOmitEveryReplicationFieldAndCounter) 
   EXPECT_NE(visible_info.find("replication_inserts_applied: 1"), std::string::npos);
 
   const std::string visible_metrics =
-      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, &reader, nullptr, nullptr, true);
+      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, &reader, nullptr, nullptr, true);
   EXPECT_NE(visible_metrics.find("# HELP mygramdb_replication_events_processed"), std::string::npos);
   EXPECT_NE(visible_metrics.find("mygramdb_replication_inserts_total{status=\"applied\"} 1"), std::string::npos);
 }
@@ -796,7 +796,7 @@ TEST_F(ResponseFormatterTest, FormatPrometheusMetrics) {
   // Aggregate metrics
   auto metrics = StatisticsService::AggregateMetrics(table_contexts_);
 
-  std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, nullptr);
+  std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr);
 
   // Should contain Prometheus format metrics
   EXPECT_TRUE(response.find("#") != std::string::npos);  // Prometheus comments
@@ -819,8 +819,7 @@ TEST_F(ResponseFormatterTest, StatisticsSnapshotIsSharedUntilBoundedRefresh) {
   EXPECT_EQ(cached.tables.at("test").terms, 0U);
 
   ServerStats stats;
-  const std::string cached_response =
-      ResponseFormatter::FormatPrometheusMetrics(cached, stats, table_contexts_, nullptr);
+  const std::string cached_response = ResponseFormatter::FormatPrometheusMetrics(cached, stats, nullptr);
   EXPECT_NE(cached_response.find("mygramdb_index_documents_total{table=\"test\"} 0"), std::string::npos);
 
   const auto refreshed = cache.Get(table_contexts_, initial_time + std::chrono::seconds(30));
@@ -856,8 +855,7 @@ TEST_F(ResponseFormatterTest, FormatInfoAndPrometheusExposeTextNormalizationFail
   ServerStats stats;
   const auto metrics = StatisticsService::AggregateMetrics(table_contexts_);
   const std::string info = ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, nullptr, nullptr);
-  const std::string prometheus =
-      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, nullptr, nullptr);
+  const std::string prometheus = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr, nullptr);
 
   EXPECT_NE(info.find("text_normalization_failures: 1"), std::string::npos) << info;
   EXPECT_NE(prometheus.find("mygramdb_text_normalization_failures_total 1"), std::string::npos) << prometheus;
@@ -875,7 +873,7 @@ TEST_F(ResponseFormatterTest, FormatInfoAndPrometheusExposeOtherAndUnknownComman
   EXPECT_NE(info.find("cmd_other: 1"), std::string::npos) << info;
   EXPECT_NE(info.find("cmd_unknown: 1"), std::string::npos) << info;
 
-  std::string prometheus = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, nullptr);
+  std::string prometheus = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr);
   EXPECT_NE(prometheus.find("mygramdb_command_total{command=\"other\"} 1"), std::string::npos) << prometheus;
   EXPECT_NE(prometheus.find("mygramdb_command_total{command=\"unknown\"} 1"), std::string::npos) << prometheus;
 }
@@ -893,7 +891,7 @@ TEST_F(ResponseFormatterTest, FormatPrometheusMetricsEscapesTableLabelValues) {
   ServerStats stats;
   auto metrics = StatisticsService::AggregateMetrics(contexts);
 
-  std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, contexts, nullptr);
+  std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr);
 
   EXPECT_NE(response.find("table=\"line\\nbad\\\\name\\\"quote\""), std::string::npos);
   EXPECT_EQ(response.find("table=\"line\nbad"), std::string::npos)
@@ -922,8 +920,7 @@ TEST_F(ResponseFormatterTest, FormatPrometheusMetricsWithCache) {
   // Aggregate metrics
   auto metrics = StatisticsService::AggregateMetrics(table_contexts_);
 
-  std::string response =
-      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, nullptr, &cache_manager);
+  std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr, &cache_manager);
 
   // Should contain cache-specific Prometheus metrics
   EXPECT_TRUE(response.find("mygramdb_cache_hits_total") != std::string::npos);
@@ -957,8 +954,7 @@ TEST_F(ResponseFormatterTest, FormatPrometheusMetricsRetainsCacheSeriesWhenDisab
   ASSERT_FALSE(cache_manager.IsEnabled());
 
   const auto metrics = StatisticsService::AggregateMetrics(table_contexts_);
-  const std::string response =
-      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, nullptr, &cache_manager);
+  const std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr, &cache_manager);
 
   EXPECT_NE(response.find("mygramdb_cache_hits_total 0"), std::string::npos);
   EXPECT_NE(response.find("mygramdb_cache_misses_total{reason=\"not_found\"} 0"), std::string::npos);
@@ -985,8 +981,7 @@ TEST_F(ResponseFormatterTest, FormatPrometheusMetricsExposesThreadPoolSaturation
   ASSERT_EQ(pool.GetQueueSize(), 1U);
 
   const auto metrics = StatisticsService::AggregateMetrics(table_contexts_);
-  const std::string response =
-      ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, nullptr, nullptr, &pool);
+  const std::string response = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr, nullptr, &pool);
 
   EXPECT_NE(response.find("mygramdb_thread_pool_queue_depth 1"), std::string::npos);
   EXPECT_NE(response.find("mygramdb_thread_pool_queue_capacity 7"), std::string::npos);
@@ -1069,7 +1064,7 @@ TEST_F(ResponseFormatterTest, CommandTotalsAgreeWithBreakdownUnderConcurrentCoun
   std::string prometheus_mismatch;
   std::string info_mismatch;
   for (int iteration = 0; iteration < 2000 && prometheus_mismatch.empty() && info_mismatch.empty(); ++iteration) {
-    const std::string prometheus = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, table_contexts_, nullptr);
+    const std::string prometheus = ResponseFormatter::FormatPrometheusMetrics(metrics, stats, nullptr);
     const uint64_t reported_total = ReadCounterAfterLine(prometheus, "mygramdb_server_commands_total ");
     const uint64_t series_sum = SumPrometheusCommandSeries(prometheus);
     if (reported_total != series_sum) {

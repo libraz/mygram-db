@@ -47,11 +47,10 @@ std::string EscapePrometheusLabelValue(std::string_view value) {
 
 }  // namespace
 
-std::string ResponseFormatter::FormatPrometheusMetrics(
-    const AggregatedMetrics& metrics, const ServerStats& stats,
-    const std::unordered_map<std::string, TableContext*>& table_contexts, mysql::IBinlogReader* binlog_reader,
-    cache::CacheManager* cache_manager, const ThreadPool* thread_pool, bool include_replication) {
-  (void)table_contexts;  // Per-table values are already part of the immutable aggregate snapshot.
+std::string ResponseFormatter::FormatPrometheusMetrics(const AggregatedMetrics& metrics, const ServerStats& stats,
+                                                       mysql::IBinlogReader* binlog_reader,
+                                                       cache::CacheManager* cache_manager,
+                                                       const ThreadPool* thread_pool, bool include_replication) {
   std::ostringstream oss;
 
   // Server info (version as label)

@@ -565,9 +565,8 @@ void HttpServer::HandleMetrics(const httplib::Request& req, httplib::Response& r
   StatisticsService::UpdateServerStatistics(effective_stats, aggregated_metrics);
 
   // Format response
-  std::string metrics =
-      ResponseFormatter::FormatPrometheusMetrics(aggregated_metrics, effective_stats, table_contexts_, binlog_reader_,
-                                                 cache_manager_, thread_pool_, AdminCredentialsAccepted(req));
+  std::string metrics = ResponseFormatter::FormatPrometheusMetrics(
+      aggregated_metrics, effective_stats, binlog_reader_, cache_manager_, thread_pool_, AdminCredentialsAccepted(req));
   res.status = kHttpOk;
   res.set_content(metrics, "text/plain; version=0.0.4; charset=utf-8");
 }

@@ -157,13 +157,11 @@ class ResponseFormatter {
    * @brief Format Prometheus metrics response
    * @param metrics Pre-computed aggregated metrics
    * @param stats Server statistics (const reference, no mutation)
-   * @param table_contexts Map of table contexts (for per-table metrics)
    * @param binlog_reader Optional binlog reader for replication info
    * @param thread_pool Optional request-execution pool for saturation gauges
    * @return Prometheus exposition format response
    */
   static std::string FormatPrometheusMetrics(const AggregatedMetrics& metrics, const ServerStats& stats,
-                                             const std::unordered_map<std::string, TableContext*>& table_contexts,
                                              mysql::IBinlogReader* binlog_reader = nullptr,
                                              cache::CacheManager* cache_manager = nullptr,
                                              const ThreadPool* thread_pool = nullptr, bool include_replication = true);
