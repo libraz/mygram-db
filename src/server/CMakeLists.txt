@@ -6,6 +6,7 @@ add_library(mygramdb_server STATIC
   server_stats.cpp
   server_lifecycle_manager.cpp
   response_formatter.cpp
+  prometheus_formatter.cpp
   readiness.cpp
   statistics_service.cpp
   table_catalog.cpp

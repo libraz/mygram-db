@@ -223,7 +223,7 @@ on the same connection; otherwise they return
 | Unknown/unavailable peer address | Falls back to the shared literal key `unknown`; never fails open | `src/server/request_dispatcher.cpp` |
 | Shared with HTTP | **Yes.** `TcpServer` owns the `RateLimiter` as a `shared_ptr` and `HttpServer` co-owns the same instance, so one client IP draws from a single bucket across both surfaces | `src/server/tcp_server.cpp`, `src/app/server_orchestrator.cpp`, `src/server/http_server.cpp` |
 | Denial response | `ERROR 6030 Rate limit exceeded` (connection stays open) | `src/server/request_dispatcher.cpp` |
-| Denial metric | `mygramdb_requests_denied_total{reason="rate_limit",surface="tcp"}` | `src/server/request_dispatcher.cpp`, `src/server/response_formatter.cpp` |
+| Denial metric | `mygramdb_requests_denied_total{reason="rate_limit",surface="tcp"}` | `src/server/request_dispatcher.cpp`, `src/server/prometheus_formatter.cpp` |
 | Defaults | disabled; capacity 100, refill 10/s, max 10000 tracked clients | `src/config/config.h` |
 | Tracking-table full | `max_clients` bounds memory, not admission: the least-recently-seen bucket is evicted and the new client is served, so no request is denied for a reason other than an exhausted bucket | `src/server/rate_limiter.cpp` |
 
