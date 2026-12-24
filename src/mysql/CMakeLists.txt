@@ -3,6 +3,7 @@
 if(USE_MYSQL AND MYSQL_FOUND)
   add_library(mygramdb_mysql
     connection.cpp
+    connection_gtid.cpp
     connection_errors.cpp
     connection_validator.cpp
     column_type_support.cpp
