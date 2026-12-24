@@ -181,8 +181,9 @@ void PostingList::Add(DocId doc_id) {
               break;
             }
             if (doc_id < cumulative) {
-              delta_encoded_[i] = doc_id - previous;
-              delta_encoded_.insert(delta_encoded_.begin() + static_cast<std::ptrdiff_t>(i + 1), cumulative - doc_id);
+              // Insert before patching the neighbor: a failed insertion must leave the list as it was.
+              delta_encoded_.insert(delta_encoded_.begin() + static_cast<std::ptrdiff_t>(i), doc_id - previous);
+              delta_encoded_[i + 1] = cumulative - doc_id;
               break;
             }
           }

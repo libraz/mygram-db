@@ -216,6 +216,22 @@ gtest_discover_tests(posting_list_encoding_test
     RESOURCE_LOCK posting_list_lock
 )
 
+# PostingList when an allocation fails.
+# Replaces the global allocator, so it needs its own binary.
+add_executable(posting_list_allocation_failure_test
+  posting_list_allocation_failure_test.cpp
+)
+
+target_link_libraries(posting_list_allocation_failure_test
+  mygramdb_index
+  GTest::gtest_main
+)
+
+gtest_discover_tests(posting_list_allocation_failure_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # PostingList thread safety tests
 add_executable(posting_list_thread_safety_test
   posting_list_thread_safety_test.cpp
