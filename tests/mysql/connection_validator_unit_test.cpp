@@ -17,17 +17,23 @@
 #include "mybinlog/disposition.h"
 #include "mybinlog/event_types.h"
 #include "mysql/connection.h"
+#include "mysql/connection_validator.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/sql_utils.h"
 
-// The purge-boundary decision is private; reach it the way the binlog reader
-// tests reach reader internals (tests/mysql/binlog_test_fixtures.h).
-#define private public
-#include "mysql/connection_validator.h"
-#undef private
-
 namespace mygramdb::mysql {
+
+struct ConnectionValidatorTestAccess {
+  static mygram::utils::Expected<std::string, mygram::utils::Error> CanonicalMySQLGtidPosition(
+      std::string_view gtid_set) {
+    return ConnectionValidator::CanonicalMySQLGtidPosition(gtid_set);
+  }
+  static mygram::utils::Expected<void, mygram::utils::Error> CheckMariaDBPositionNotPurged(
+      const std::string& processed_position, const std::string& purge_boundary) {
+    return ConnectionValidator::CheckMariaDBPositionNotPurged(processed_position, purge_boundary);
+  }
+};
 
 // ============================================================================
 // Unit Tests (no MySQL connection required)
@@ -153,14 +159,15 @@ TEST(ConnectionValidatorUnitTest, MariaDBCompressedEventsAreExplicitlyFailClosed
  * @brief A tagged executed GTID set, as MySQL 8.4 prints it, is a valid position for the consistency check
  */
 TEST(ConnectionValidatorUnitTest, TaggedExecutedGtidSetPassesTheConsistencyCheck) {
-  auto tagged = ConnectionValidator::CanonicalMySQLGtidPosition(
+  auto tagged = ConnectionValidatorTestAccess::CanonicalMySQLGtidPosition(
       "01020304-0506-0708-090a-0b0c0d0e0f10:1-100:TAG:1-5,11111111-2222-3333-4444-555555555555:7");
   ASSERT_TRUE(tagged.has_value()) << tagged.error().message();
   EXPECT_EQ(*tagged,
             "01020304-0506-0708-090a-0b0c0d0e0f10:1-100,01020304-0506-0708-090a-0b0c0d0e0f10:tag:1-5,"
             "11111111-2222-3333-4444-555555555555:7");
 
-  auto invalid = ConnectionValidator::CanonicalMySQLGtidPosition("01020304-0506-0708-090a-0b0c0d0e0f10:my-tag:100");
+  auto invalid =
+      ConnectionValidatorTestAccess::CanonicalMySQLGtidPosition("01020304-0506-0708-090a-0b0c0d0e0f10:my-tag:100");
   ASSERT_FALSE(invalid.has_value());
   EXPECT_EQ(invalid.error().code(), mygram::utils::ErrorCode::kMySQLInvalidGTID);
 }
@@ -220,13 +227,13 @@ TEST(ConnectionValidatorUnitTest, ReplicaMustLogReplicatedWrites) {
 TEST(ConnectionValidatorUnitTest, MariaDBPositionBehindThePurgeBoundaryIsRejected) {
   const std::string boundary = "0-1-100,1-2-5";
 
-  EXPECT_TRUE(ConnectionValidator::CheckMariaDBPositionNotPurged("0-1-100,1-2-5", boundary).has_value());
+  EXPECT_TRUE(ConnectionValidatorTestAccess::CheckMariaDBPositionNotPurged("0-1-100,1-2-5", boundary).has_value());
   // Server IDs change on failover; only the per-domain sequence matters.
-  EXPECT_TRUE(ConnectionValidator::CheckMariaDBPositionNotPurged("0-3-150,1-4-9", boundary).has_value());
-  EXPECT_TRUE(ConnectionValidator::CheckMariaDBPositionNotPurged("0-1-1", "").has_value());
+  EXPECT_TRUE(ConnectionValidatorTestAccess::CheckMariaDBPositionNotPurged("0-3-150,1-4-9", boundary).has_value());
+  EXPECT_TRUE(ConnectionValidatorTestAccess::CheckMariaDBPositionNotPurged("0-1-1", "").has_value());
 
   for (const char* position : {"0-1-99,1-2-5", "0-1-150"}) {
-    auto purged = ConnectionValidator::CheckMariaDBPositionNotPurged(position, boundary);
+    auto purged = ConnectionValidatorTestAccess::CheckMariaDBPositionNotPurged(position, boundary);
     ASSERT_FALSE(purged.has_value()) << position;
     EXPECT_EQ(purged.error().code(), mygram::utils::ErrorCode::kMySQLReplicationError) << position;
     EXPECT_NE(purged.error().message().find("Run SYNC"), std::string::npos) << purged.error().message();

@@ -112,6 +112,8 @@ class ConnectionValidator {
                                          const std::optional<std::string>& last_gtid = std::nullopt);
 
  private:
+  friend struct ConnectionValidatorTestAccess;
+
   /**
    * @brief Check that the binary log is enabled and, on MySQL, gtid_mode is ON
    * @return Expected<void, Error> - success, kMySQLBinlogError for log_bin, or kMySQLGTIDNotEnabled
