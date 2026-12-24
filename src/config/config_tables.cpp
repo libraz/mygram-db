@@ -47,6 +47,14 @@ bool IsSupportedFilterType(const std::string& type) {
   return kSupportedFilterTypes.find(type) != kSupportedFilterTypes.end();
 }
 
+bool IsStringFilterType(const std::string& type) {
+  return type == "string" || type == "varchar" || type == "text";
+}
+
+bool IsNullOperator(const std::string& op) {
+  return op == "IS NULL" || op == "IS NOT NULL";
+}
+
 std::string SupportedFilterTypesMessage() {
   std::string message;
   for (const auto type : SupportedFilterTypes()) {
@@ -147,7 +155,7 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
     } else if (json_obj["value"].is_number_float()) {
       config.value = json_obj["value"].dump();
     } else if (json_obj["value"].is_boolean()) {
-      if (config.type == "string" || config.type == "varchar" || config.type == "text") {
+      if (IsStringFilterType(config.type)) {
         const std::string literal = json_obj["value"].dump();
         return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue,
                                         "Required filter error: 'value' for filter '" + config.name + "' of type '" +
@@ -179,15 +187,14 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
     return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, err_msg.str()));
   }
 
-  if (config.type == "boolean" && config.op != "=" && config.op != "!=" && config.op != "IS NULL" &&
-      config.op != "IS NOT NULL") {
+  if (config.type == "boolean" && config.op != "=" && config.op != "!=" && !IsNullOperator(config.op)) {
     return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, "Required boolean filter '" + config.name +
                                                                         "' supports only =, !=, IS NULL, and IS NOT "
                                                                         "NULL"));
   }
 
   // Validate: IS NULL/IS NOT NULL should not have a value
-  if ((config.op == "IS NULL" || config.op == "IS NOT NULL") && has_value) {
+  if (IsNullOperator(config.op) && has_value) {
     std::stringstream err_msg;
     err_msg << "Required filter error: Operator '" << config.op << "' should not have a value\n";
     err_msg << "  For NULL checks, omit the 'value' field.\n";
@@ -200,9 +207,7 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
   }
 
   // Validate: Other operators should have a value
-  auto is_null_operator = [&config]() -> bool { return config.op == "IS NULL" || config.op == "IS NOT NULL"; };
-
-  if (!is_null_operator() && !has_value) {
+  if (!IsNullOperator(config.op) && !has_value) {
     std::stringstream err_msg;
     err_msg << "Required filter error: Operator '" << config.op << "' requires a value\n";
     err_msg << "  Please provide a 'value' field for this operator.\n";
@@ -215,8 +220,7 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
     return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, err_msg.str()));
   }
 
-  const bool supports_empty_string = config.type == "string" || config.type == "varchar" || config.type == "text";
-  if (!is_null_operator() && config.value.empty() && !supports_empty_string) {
+  if (!IsNullOperator(config.op) && config.value.empty() && !IsStringFilterType(config.type)) {
     return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue,
                                     "Required filter error: Empty 'value' is valid only for string, varchar, and text "
                                     "filters; filter '" +
@@ -372,22 +376,24 @@ mygram::utils::Expected<TableConfig, mygram::utils::Error> ParseTableConfig(cons
   // declarations to assign different types makes snapshot and binlog paths
   // materialize different std::variant alternatives for the same column.
   std::unordered_map<std::string, std::string> filter_column_types;
+  const auto claim_type = [&](const std::string& column,
+                              const std::string& type) -> mygram::utils::Expected<void, mygram::utils::Error> {
+    const auto [it, inserted] = filter_column_types.emplace(column, type);
+    if (!inserted && it->second != type) {
+      return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue,
+                                      "Configuration error in table '" + config.name + "': filter column '" + column +
+                                          "' has conflicting types '" + it->second + "' and '" + type + "'"));
+    }
+    return {};
+  };
   for (const auto& required : config.required_filters) {
-    auto [it, inserted] = filter_column_types.emplace(required.name, required.type);
-    if (!inserted && it->second != required.type) {
-      return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, "Configuration error in table '" + config.name +
-                                                                          "': filter column '" + required.name +
-                                                                          "' has conflicting types '" + it->second +
-                                                                          "' and '" + required.type + "'"));
+    if (auto claimed = claim_type(required.name, required.type); !claimed) {
+      return MakeUnexpected(claimed.error());
     }
   }
   for (const auto& optional : config.filters) {
-    auto [it, inserted] = filter_column_types.emplace(optional.name, optional.type);
-    if (!inserted && it->second != optional.type) {
-      return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue, "Configuration error in table '" + config.name +
-                                                                          "': filter column '" + optional.name +
-                                                                          "' has conflicting types '" + it->second +
-                                                                          "' and '" + optional.type + "'"));
+    if (auto claimed = claim_type(optional.name, optional.type); !claimed) {
+      return MakeUnexpected(claimed.error());
     }
   }
 
