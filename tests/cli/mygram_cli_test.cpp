@@ -863,6 +863,21 @@ TEST_F(CliStringHelperTest, HelpListsEverySearchClauseTheServerAccepts) {
   }
 }
 
+TEST_F(CliStringHelperTest, HelpListsEveryFacetClauseTheServerAccepts) {
+  StdoutCapture capture;
+  MygramClient::PrintHelp();
+
+  const std::string output = capture.GetOutput();
+  const size_t begin = output.find("  FACET ");
+  ASSERT_NE(begin, std::string::npos);
+  const size_t end = output.find("Compute facet counts", begin);
+  ASSERT_NE(end, std::string::npos);
+  const std::string facet = output.substr(begin, end - begin);
+  for (const auto* clause : {"AND", "NOT", "FILTER", "LIMIT", "OFFSET"}) {
+    EXPECT_NE(facet.find(clause), std::string::npos) << "FACET clause missing from help: " << clause;
+  }
+}
+
 // =============================================================================
 // Port parsing (closes the gap where the old code silently truncated)
 // =============================================================================
