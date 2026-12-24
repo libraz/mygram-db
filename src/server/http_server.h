@@ -268,6 +268,8 @@ class HttpServer {
   static void SendErrorForTesting(httplib::Response& res, int status_code, const mygram::utils::Error& error) {
     SendError(res, status_code, error);
   }
+  /// The same, with the status chosen from the error code.
+  static void SendErrorForTesting(httplib::Response& res, const mygram::utils::Error& error) { SendError(res, error); }
 
   /**
    * @brief Get total requests handled.

@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <future>
+#include <map>
 #include <nlohmann/json.hpp>
 #include <thread>
 #include <vector>
@@ -577,6 +578,36 @@ TEST_F(HttpServerStartupTest, UnlimitedBodySentinelAcceptsOversizedPayload) {
   EXPECT_NE(res->status, 413) << "no-limit sentinel still enforced a payload cap";
 
   server.Stop();
+}
+
+/**
+ * @brief The status of every error code, including codes no enumerator uses yet
+ */
+TEST(HttpStatusMappingTest, EveryErrorCodeHasItsDocumentedStatus) {
+  using mygram::utils::ErrorCode;
+  const std::map<ErrorCode, int> documented = {
+      {ErrorCode::kInvalidArgument, 400},    {ErrorCode::kNotImplemented, 400},
+      {ErrorCode::kInternalError, 500},      {ErrorCode::kPermissionDenied, 403},
+      {ErrorCode::kNotFound, 404},           {ErrorCode::kIndexDocumentNotFound, 404},
+      {ErrorCode::kTableNotFound, 404},      {ErrorCode::kServerInitMissingDependency, 503},
+      {ErrorCode::kServerShuttingDown, 503}, {ErrorCode::kServerLoading, 503},
+      {ErrorCode::kServerNotReady, 503},     {ErrorCode::kServerBusy, 503},
+  };
+  constexpr int kLastCode = 8999;
+  for (int number = 1; number <= kLastCode; ++number) {
+    const auto code = static_cast<ErrorCode>(number);
+    int expected = 500;
+    if (const auto entry = documented.find(code); entry != documented.end()) {
+      expected = entry->second;
+    } else if (number >= 3000 && number <= 4999) {
+      expected = 400;
+    }
+
+    httplib::Response response;
+    HttpServer::SendErrorForTesting(response, mygram::utils::MakeError(code, "message"));
+    ASSERT_EQ(response.status, expected) << "error code " << number;
+    ASSERT_EQ(nlohmann::json::parse(response.body).at("error_code"), number);
+  }
 }
 
 }  // namespace server
