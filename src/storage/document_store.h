@@ -458,6 +458,10 @@ class DocumentStore {
    * chunk at a time and runs the visitor with the store mutex released, so peak
    * copy size depends on the chunk size rather than the candidate count.
    *
+   * Every id gets one call, with the text stored when its chunk was copied, or
+   * nullptr if there was none then. A document removed or rewritten after that
+   * is still visited with the copied text. The pointer is valid only during the call.
+   *
    * @param doc_ids Documents to visit, in the caller's order
    * @param max_doc_ids_per_chunk Documents copied per lock acquisition (0 = no visit)
    * @param visitor Callback invoked once per document
@@ -472,8 +476,9 @@ class DocumentStore {
    * chunks: it must not call back into the store and must not block. A chunk is
    * bounded by document count, not bytes, so long texts lengthen each lock hold.
    *
-   * The DocID high-water mark is captured when iteration starts. Texts removed
-   * before their chunk is read are skipped. Returning false stops iteration.
+   * No document is visited twice. One removed before its chunk is read is not
+   * visited, nor is one added after iteration started. Writers can run between
+   * chunks; the walk does not wait for them. Returning false stops iteration.
    *
    * @param max_doc_ids_per_chunk Maximum DocID span or candidate count fetched per chunk (0 = no visit)
    * @param visitor Callback invoked for each non-empty chunk
@@ -591,6 +596,7 @@ class DocumentStore {
  private:
   friend struct DumpLoadAccess;
   friend struct DocumentStoreSerializationTestAccess;
+  friend struct DocumentStoreTextVisitTestAccess;
 
   // Next DocID to assign
   DocId next_doc_id_ = 1;
@@ -679,6 +685,9 @@ class DocumentStore {
 
   // The store whose VisitNormalizedTextChunks visitor runs on this thread; such a visitor must not write to it.
   static thread_local const DocumentStore* text_visit_store_;
+
+  // Test-only point between two chunks of VisitNormalizedTextChunks, where the store is not locked.
+  std::function<void()> between_text_chunks_hook_for_test_;
 
   /// Take mutex_ exclusively to change this store.
   [[nodiscard]] std::unique_lock<std::shared_mutex> LockForWrite();

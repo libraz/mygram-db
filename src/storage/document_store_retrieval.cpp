@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cassert>
 #include <mutex>
+#include <utility>
 
 #include "storage/document_store.h"
 #include "storage/filter_index.h"
@@ -399,7 +400,11 @@ void DocumentStore::VisitNormalizedTextChunks(size_t max_doc_ids_per_chunk,
   std::vector<NormalizedTextView> chunk;
   chunk.reserve(static_cast<size_t>(std::min<uint64_t>(max_doc_ids_per_chunk, last_doc_id)));
   // Visits the texts of the ids doc_id_at() gives for [begin, end); false once the visitor stops.
+  bool first_chunk = true;
   const auto visit_chunk = [&](uint64_t begin, uint64_t end, const auto& doc_id_at) {
+    if (!std::exchange(first_chunk, false) && between_text_chunks_hook_for_test_) {
+      between_text_chunks_hook_for_test_();
+    }
     chunk.clear();
     std::shared_lock lock(mutex_);
     for (uint64_t i = begin; i < end; ++i) {

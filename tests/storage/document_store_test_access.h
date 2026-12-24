@@ -5,6 +5,7 @@
 
 #pragma once
 
+#include <functional>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -12,6 +13,13 @@
 #include "storage/document_store.h"
 
 namespace mygramdb::storage {
+
+/// Runs @p hook between two chunks of VisitNormalizedTextChunks.
+struct DocumentStoreTextVisitTestAccess {
+  static void SetBetweenChunksHook(DocumentStore& store, std::function<void()> hook) {
+    store.between_text_chunks_hook_for_test_ = std::move(hook);
+  }
+};
 
 /// Puts a document into the store that its admission checks would refuse.
 struct DocumentStoreSerializationTestAccess {

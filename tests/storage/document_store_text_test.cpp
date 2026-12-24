@@ -5,8 +5,6 @@
 
 #include <gtest/gtest.h>
 
-#include <atomic>
-#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <numeric>
@@ -14,7 +12,6 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
-#include <thread>
 #include <vector>
 
 #include "document_store_test_access.h"
@@ -351,43 +348,38 @@ TEST(DocumentStoreDeathTest, VisitNormalizedTextChunksVisitorMustNotWriteToItsSt
 }
 #endif
 
-/// A writer queued during one chunk gets the store before a later chunk, and the walk then
-/// neither returns the document it removed nor the one it added.
 TEST(DocumentStoreTest, VisitNormalizedTextChunksSkipsDeletedAndLaterAddedIds) {
-  DocumentStore store;
-  constexpr DocId kDocumentCount = 5000;
-  for (DocId i = 1; i <= kDocumentCount; ++i) {
-    ASSERT_TRUE(store.AddDocument(std::to_string(i), {}, "text").has_value());
-  }
-
-  std::vector<DocId> visited;
-  std::atomic<bool> writer_started{false};
-  std::optional<DocId> later;
-  std::thread writer;
-  store.VisitNormalizedTextChunks(1, [&](const std::vector<DocumentStore::NormalizedTextView>& chunk) {
-    visited.push_back(chunk.front().doc_id);
-    if (!writer.joinable()) {
-      writer = std::thread([&] {
-        writer_started = true;
-        if (const auto added = store.AddDocument("later", {}, "later text")) {
-          later = *added;
-        }
-        EXPECT_TRUE(store.RemoveDocument(kDocumentCount));
-      });
-      while (!writer_started) {
-        std::this_thread::yield();
-      }
-      // Let the writer reach the store lock, which this visitor holds shared.
-      std::this_thread::sleep_for(std::chrono::milliseconds(50));
+  // Without gaps the walk counts through the ids; with many it goes by a list taken at the start.
+  for (const DocId first_kept : {DocId{1}, DocId{91}}) {
+    SCOPED_TRACE(first_kept);
+    DocumentStore store;
+    constexpr DocId kLast = 100;
+    for (DocId i = 1; i <= kLast; ++i) {
+      ASSERT_TRUE(store.AddDocument(std::to_string(i), {}, "text").has_value());
     }
-    return true;
-  });
-  writer.join();
+    for (DocId i = 1; i < first_kept; ++i) {
+      ASSERT_TRUE(store.RemoveDocument(i));
+    }
 
-  EXPECT_EQ(later, std::optional<DocId>(kDocumentCount + 1));
-  std::vector<DocId> expected(kDocumentCount - 1);
-  std::iota(expected.begin(), expected.end(), DocId{1});
-  EXPECT_EQ(visited, expected);
+    std::vector<DocId> visited;
+    std::optional<DocId> later;
+    DocumentStoreTextVisitTestAccess::SetBetweenChunksHook(store, [&] {
+      if (!later.has_value()) {
+        later = *store.AddDocument("later", {}, "later text");
+        EXPECT_TRUE(store.RemoveDocument(first_kept));  // already visited
+        EXPECT_TRUE(store.RemoveDocument(kLast));       // not reached yet
+      }
+    });
+    store.VisitNormalizedTextChunks(1, [&](const std::vector<DocumentStore::NormalizedTextView>& chunk) {
+      visited.push_back(chunk.front().doc_id);
+      return true;
+    });
+
+    EXPECT_EQ(later, std::optional<DocId>(kLast + 1));
+    std::vector<DocId> expected(kLast - first_kept);
+    std::iota(expected.begin(), expected.end(), first_kept);
+    EXPECT_EQ(visited, expected);
+  }
 }
 
 /**
