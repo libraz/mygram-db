@@ -114,15 +114,33 @@ mygramdb_add_split_gtests(query_cache_test
     QueryCacheTest.ConcurrentLookupAndErase
     QueryCacheTest.ConcurrentLookupsNoMetadataCorruption
     QueryCacheTest.ConcurrentLookupEvictionABA
+    QueryCacheTest.Bug0070_ConcurrentLookupsNoLockUpgrade
+    QueryCacheTest.Bug0070_ApproximateLRUStillEvictsOldEntries
+    QueryCacheTest.Bug0070_AccessCountIncrement
+    QueryCacheTest.RefreshLRUStatsAlwaysUpdated
+    QueryCacheTest.ConcurrentSetMinQueryCostAndSetTtlWithLookupInsert
+)
+
+# Entry time to live
+add_executable(query_cache_ttl_test
+  query_cache_ttl_test.cpp
+)
+
+target_link_libraries(query_cache_ttl_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+mygramdb_add_split_gtests(query_cache_ttl_test
+  SOURCE query_cache_ttl_test.cpp
+  RESOURCE_LOCK cache_state
+  SLOW_TIMEOUT 30
+  SLOW_TESTS
     QueryCacheTest.TTLBasicExpiration
     QueryCacheTest.TTLDisabled
     QueryCacheTest.TTLRuntimeUpdate
     QueryCacheTest.TTLWithMetadataLookup
     QueryCacheTest.TTLMultipleEntriesExpiration
-    QueryCacheTest.Bug0070_ConcurrentLookupsNoLockUpgrade
-    QueryCacheTest.Bug0070_ApproximateLRUStillEvictsOldEntries
-    QueryCacheTest.Bug0070_AccessCountIncrement
-    QueryCacheTest.RefreshLRUStatsAlwaysUpdated
     QueryCacheTest.TTLExpiredEntryCleanedUp
     QueryCacheTest.TTLExpiredEntryNotReturned
     QueryCacheTest.TTLExpiredEntryRemovalUpdatesStatsImmediately
@@ -134,7 +152,6 @@ mygramdb_add_split_gtests(query_cache_test
     QueryCacheTest.TTLExpirationCountedOnceWhenPendingSetIsFull
     QueryCacheTest.TTLExpiredIncrementsTTLExpiredCounter
     QueryCacheTest.TTLExpiredWithMetadataIncrementsTTLExpiredCounter
-    QueryCacheTest.ConcurrentSetMinQueryCostAndSetTtlWithLookupInsert
 )
 
 # CacheManager test
