@@ -234,12 +234,11 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
  * - Restore the startup dump (if dump.load_on_startup) and run the startup loader after listen
  * - Initialize MySQL connection and BinlogReader
  * - Start TCP/HTTP servers
- * - Handle config changes affecting MySQL connection
+ * - Register the callbacks that apply runtime variable changes to the servers
  *
  * Design Pattern: Facade + Lifecycle Manager
  * - Owns all server components (table contexts, MySQL, servers)
  * - Manages initialization and shutdown order
- * - Provides runtime variable management through RuntimeVariableManager
  *
  * Dependency Order:
  * 1. Table contexts (no dependencies)
@@ -287,8 +286,9 @@ class ServerOrchestrator {
    * 1. Table contexts (Index, DocumentStore)
    * 2. MySQL connection
    * 3. BinlogReader initialization
-   * 4. TCP server initialization
-   * 5. HTTP server initialization (if enabled)
+   * 4. Startup loader (built, not started)
+   * 5. TCP server initialization
+   * 6. HTTP server initialization (if enabled)
    *
    * Note: This method does NOT start servers (use Start() for that)
    * The failure carries the kind that decides the process exit status.
@@ -312,12 +312,14 @@ class ServerOrchestrator {
    * @brief Stop all server components (reverse order)
    *
    * Shutdown order:
-   * 0. Startup loader (stopped and joined first)
-   * 1. HTTP server (if running)
-   * 2. TCP server
-   * 3. BinlogReader (if running)
-   * 4. MySQL connection
-   * 5. Table contexts (Index, DocumentStore)
+   * 1. Startup loader (stopped and joined)
+   * 2. TCP server refuses new long operations
+   * 3. HTTP server (if running)
+   * 4. TCP server
+   * 5. BinlogReader
+   * 6. MySQL connection
+   *
+   * The table contexts live until the orchestrator is destroyed.
    *
    * Every initialized component is given a shutdown attempt even if an
    * earlier component reports an error. The first error is returned after all
