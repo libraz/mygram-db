@@ -658,7 +658,7 @@ Errors: `500` `kInternalError` (`application/json`) on an unhandled exception (`
 | Property | Value | Citation |
 |---|---|---|
 | Scope | `GET /config`, `GET /replication/status`, `POST /optimize` — the routes whose descriptor sets `requires_admin_token` | |
-| Enforcement point | The shared route wrapper, before the handler is dispatched. It is the only place a request is admitted or refused on credentials; `HandleHealthReady` and `HandleHealthDetail` read the credential too, but only to choose which replication fields to emit | |
+| Enforcement point | The shared route wrapper, before the handler is dispatched. It is the only place a request is admitted or refused on credentials; `HandleInfo`, `HandleHealthReady`, `HandleHealthDetail` and `HandleMetrics` read the credential too, but only to choose which replication fields to emit | |
 | Secret | `api.admin_token`, overridable by `MYGRAM_API_ADMIN_TOKEN` | `src/config/config.cpp`, `src/config/config-schema.json` |
 | Gate condition | `api.admin_token` is non-empty; an empty token disables the check entirely and all three routes answer any caller | |
 | Transport | `Authorization` request header | |
@@ -668,7 +668,7 @@ Errors: `500` `kInternalError` (`application/json`) on an unhandled exception (`
 | Failure body | `{"error":"Administrative endpoint requires a valid bearer token","error_code":7}`, `Content-Type: application/json` | |
 | Failure accounting | Increments `total_requests`; records no command counter, because the handler that would record one never runs | |
 
-`HandleHealthReady` and `HandleHealthDetail` are in `src/server/http_operational_handlers.cpp`; every other citation in this table is `src/server/http_server.cpp` unless the cell names another file.
+`HandleInfo`, `HandleHealthReady`, `HandleHealthDetail` and `HandleMetrics` are in `src/server/http_operational_handlers.cpp`; every other citation in this table is `src/server/http_server.cpp` unless the cell names another file.
 
 An empty `api.admin_token` leaves the three routes above open. Configuration validation refuses to start in that state whenever `api.tcp.bind` or `api.http.bind` is not a loopback address, so an open administrative surface is reachable only from loopback or through a Unix socket (`src/config/config_network.cpp`).
 
