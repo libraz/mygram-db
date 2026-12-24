@@ -120,9 +120,9 @@ Expected<uint64_t, Error> BytesRemaining(std::istream& input_stream, uint64_t fi
   return file_size - offset;
 }
 
-Expected<void, Error> ValidateSectionLength(std::istream& input_stream, uint64_t file_size, uint64_t length,
-                                            const RestoreLimits& restore_limits, const std::string& section_name,
-                                            uint64_t staged_memory_bytes = 0) {
+/// Bound a section by the file and dump.restore_max_section_mb.
+Expected<void, Error> ValidateEncodedLength(std::istream& input_stream, uint64_t file_size, uint64_t length,
+                                            const RestoreLimits& restore_limits, const std::string& section_name) {
   auto remaining = BytesRemaining(input_stream, file_size);
   if (!remaining) {
     return MakeUnexpected(remaining.error());
@@ -135,6 +135,16 @@ Expected<void, Error> ValidateSectionLength(std::istream& input_stream, uint64_t
     return MakeUnexpected(
         MakeError(ErrorCode::kStorageDumpReadError,
                   section_name + " length exceeds configured restore section limit (dump.restore_max_section_mb)"));
+  }
+  return {};
+}
+
+/// Bound a section whose decoded form is no smaller than its encoding by the memory budget too.
+Expected<void, Error> ValidateSectionLength(std::istream& input_stream, uint64_t file_size, uint64_t length,
+                                            const RestoreLimits& restore_limits, const std::string& section_name,
+                                            uint64_t staged_memory_bytes = 0) {
+  if (auto result = ValidateEncodedLength(input_stream, file_size, length, restore_limits, section_name); !result) {
+    return result;
   }
   if (staged_memory_bytes > restore_limits.memory_budget_bytes ||
       length > restore_limits.memory_budget_bytes - staged_memory_bytes) {
@@ -1055,8 +1065,7 @@ Expected<void, Error> ReadDumpV1(
       if (doc_len == 0) {
         return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Invalid document data length"));
       }
-      if (auto result = ValidateSectionLength(ifs, actual_file_size, doc_len, restore_limits, "Document data",
-                                              staged_memory_bytes + index_memory);
+      if (auto result = ValidateEncodedLength(ifs, actual_file_size, doc_len, restore_limits, "Document data");
           !result) {
         return result;
       }
@@ -1066,14 +1075,16 @@ Expected<void, Error> ReadDumpV1(
         if (auto result = dump_internal::ReadDocumentSectionHeader(doc_stream, doc_len, doc_header); !result) {
           return result;
         }
-        if (auto result = dump_internal::ValidateRestoreDocumentBudget(staged_memory_bytes + index_memory, doc_len,
+        if (auto result = dump_internal::ValidateRestoreDocumentBudget(staged_memory_bytes + index_memory,
                                                                        doc_header.document_count,
                                                                        restore_limits.memory_budget_bytes, "V1");
             !result) {
           return result;
         }
         dump_internal::PrefixedInputStream replayed_doc_stream(std::move(doc_header.consumed_prefix), doc_stream);
-        if (auto result = LoadPendingDocumentStore(pending, replayed_doc_stream); !result) {
+        if (auto result = LoadPendingDocumentStore(
+                pending, replayed_doc_stream, restore_limits.memory_budget_bytes - staged_memory_bytes - index_memory);
+            !result) {
           return result;
         }
         if (doc_stream.Remaining() != 0) {

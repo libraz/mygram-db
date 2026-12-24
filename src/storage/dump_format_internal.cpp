@@ -289,23 +289,11 @@ Expected<void, Error> ValidateRestoreMaterializationBudget(uint64_t staged_memor
   return {};
 }
 
-uint64_t EstimateDocumentSectionResidentFloor(uint64_t encoded_length, uint64_t document_count) {
+uint64_t EstimateDocumentSectionResidentFloor(uint64_t document_count) {
   if (document_count > std::numeric_limits<uint64_t>::max() / kMinimumResidentBytesPerDocument) {
     return std::numeric_limits<uint64_t>::max();
   }
-  const uint64_t slot_floor = document_count * kMinimumResidentBytesPerDocument;
-
-  // Whatever the per-document framing accounts for is not stored, so only the
-  // bytes beyond it can be counted as payload that survives the decode.
-  const uint64_t framing = document_count > std::numeric_limits<uint64_t>::max() / kEncodedHeaderBytesPerDocument
-                               ? std::numeric_limits<uint64_t>::max()
-                               : document_count * kEncodedHeaderBytesPerDocument;
-  const uint64_t payload_floor = encoded_length > framing ? encoded_length - framing : 0;
-
-  if (slot_floor > std::numeric_limits<uint64_t>::max() - payload_floor) {
-    return std::numeric_limits<uint64_t>::max();
-  }
-  return slot_floor + payload_floor;
+  return document_count * kMinimumResidentBytesPerDocument;
 }
 
 Expected<void, Error> ReadDocumentSectionHeader(std::istream& input_stream, uint64_t encoded_length,
@@ -352,10 +340,9 @@ Expected<void, Error> ReadDocumentSectionHeader(std::istream& input_stream, uint
   return {};
 }
 
-Expected<void, Error> ValidateRestoreDocumentBudget(uint64_t staged_memory_bytes, uint64_t encoded_length,
-                                                    uint64_t document_count, uint64_t memory_budget_bytes,
-                                                    std::string_view format_name) {
-  const uint64_t floor_bytes = EstimateDocumentSectionResidentFloor(encoded_length, document_count);
+Expected<void, Error> ValidateRestoreDocumentBudget(uint64_t staged_memory_bytes, uint64_t document_count,
+                                                    uint64_t memory_budget_bytes, std::string_view format_name) {
+  const uint64_t floor_bytes = EstimateDocumentSectionResidentFloor(document_count);
   if (staged_memory_bytes > memory_budget_bytes || floor_bytes > memory_budget_bytes - staged_memory_bytes) {
     return MakeUnexpected(
         MakeError(ErrorCode::kStorageDumpReadError, "Document data cannot be restored within the configured " +
@@ -434,9 +421,10 @@ Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& 
   return {};
 }
 
-Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream) {
+Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream,
+                                               uint64_t memory_budget_bytes) {
   auto loaded_doc_store = std::make_unique<DocumentStore>();
-  if (auto result = loaded_doc_store->LoadFromStream(doc_stream, nullptr); !result) {
+  if (auto result = loaded_doc_store->LoadFromStream(doc_stream, nullptr, memory_budget_bytes); !result) {
     return result;
   }
   pending.loaded_doc_store = std::move(loaded_doc_store);

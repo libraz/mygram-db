@@ -52,6 +52,7 @@ struct Shape {
   size_t text_len;
   size_t filter_count;
   size_t doc_count;
+  size_t filter_name_len = 0;
 };
 
 std::string MakePrimaryKey(uint64_t index, size_t width) {
@@ -151,13 +152,15 @@ struct Measurement {
   uint64_t resident_bytes;
   double accounted_ratio;
   double resident_ratio;
+  bool admitted_at_accounted_size = false;
+  bool admitted_at_minimum_tightness = false;
 };
 
 /// The restore budget, on both the write and the read side, is denominated in
 /// MemoryUsage(). The guards therefore have to bound that quantity, which is
 /// what the accounted ratio measures; the resident figure is reported alongside
 /// so that a drift between the accounting and the machine's own view shows up.
-constexpr double kMinimumFloorTightness = 0.15;
+constexpr double kMinimumGuardTightness = 0.15;
 
 Measurement MeasureDocumentStore(const Shape& shape) {
   const std::string path = ScratchPath("docstore");
@@ -166,7 +169,11 @@ Measurement MeasureDocumentStore(const Shape& shape) {
     for (size_t i = 0; i < shape.doc_count; ++i) {
       FilterMap filters;
       for (size_t f = 0; f < shape.filter_count; ++f) {
-        filters.emplace("col" + std::to_string(f), static_cast<int64_t>(i + f));
+        std::string name = "col" + std::to_string(f);
+        if (name.size() < shape.filter_name_len) {
+          name.resize(shape.filter_name_len, 'x');
+        }
+        filters.emplace(std::move(name), static_cast<int64_t>(i + f));
       }
       const std::string text = MakeText(i, shape.text_len);
       if (!source.AddDocument(MakePrimaryKey(i, shape.pk_len), filters, text, text)) {
@@ -191,11 +198,26 @@ Measurement MeasureDocumentStore(const Shape& shape) {
     resident = sampler.PeakDelta();
   }
   EXPECT_EQ(restored->Size(), shape.doc_count);
+  restored.reset();
+
+  const auto admitted = [&path](uint64_t budget) {
+    std::ifstream input(path, std::ios::binary);
+    DocumentStore target;
+    return target.LoadFromStream(input, nullptr, budget).has_value();
+  };
+  const bool admitted_at_accounted_size = admitted(accounted);
+  const bool admitted_at_minimum_tightness =
+      admitted(static_cast<uint64_t>(static_cast<double>(accounted) * kMinimumGuardTightness));
   std::filesystem::remove(path);
 
   const auto denominator = static_cast<double>(encoded_bytes);
-  return {encoded_bytes, accounted, resident, static_cast<double>(accounted) / denominator,
-          static_cast<double>(resident) / denominator};
+  return {encoded_bytes,
+          accounted,
+          resident,
+          static_cast<double>(accounted) / denominator,
+          static_cast<double>(resident) / denominator,
+          admitted_at_accounted_size,
+          admitted_at_minimum_tightness};
 }
 
 Measurement MeasureIndex(const Shape& shape) {
@@ -229,18 +251,12 @@ Measurement MeasureIndex(const Shape& shape) {
           static_cast<double>(resident) / denominator};
 }
 
-/// The document-store guard admits a section only if the smallest size it can
-/// possibly decode into still fits the budget, so that figure has to stay a
-/// genuine floor: never above what the decode actually costs, and never so far
-/// below it that the guard stops refusing anything.
-void ExpectFloorBoundsAccountedSize(const Shape& shape, const Measurement& measurement) {
-  const uint64_t floor_bytes = mygramdb::storage::dump_internal::EstimateDocumentSectionResidentFloor(
-      measurement.encoded_bytes, shape.doc_count);
-  const double tightness = static_cast<double>(floor_bytes) / static_cast<double>(measurement.accounted_bytes);
-  std::cout << std::left << std::setw(10) << "  floor" << std::setw(18) << shape.name << " bytes=" << std::setw(12)
-            << floor_bytes << " tightness=" << std::fixed << std::setprecision(2) << tightness << "\n";
-  EXPECT_LE(floor_bytes, measurement.accounted_bytes) << shape.name;
-  EXPECT_GT(tightness, kMinimumFloorTightness) << shape.name;
+/// The document-store guard refuses a payload only when what it has decoded
+/// provably exceeds the budget: a budget of the restored size always admits it,
+/// and a small fraction of that size never does.
+void ExpectBudgetGuardBoundsAccountedSize(const Shape& shape, const Measurement& measurement) {
+  EXPECT_TRUE(measurement.admitted_at_accounted_size) << shape.name;
+  EXPECT_FALSE(measurement.admitted_at_minimum_tightness) << shape.name;
 }
 
 void Report(const std::string& subject, const Shape& shape, const Measurement& measurement) {
@@ -262,35 +278,44 @@ TEST(RestoreMaterializationTest, DocumentStoreShortPrimaryKeySparseTable) {
   const Shape shape{"short-pk-sparse", 8, 0, 0, 262145};
   const auto measurement = MeasureDocumentStore(shape);
   Report("docstore", shape, measurement);
-  ExpectFloorBoundsAccountedSize(shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
 }
 
 TEST(RestoreMaterializationTest, DocumentStoreShortPrimaryKeyDenseTable) {
   const Shape shape{"short-pk-dense", 8, 0, 0, 458751};
   const auto measurement = MeasureDocumentStore(shape);
   Report("docstore", shape, measurement);
-  ExpectFloorBoundsAccountedSize(shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
 }
 
 TEST(RestoreMaterializationTest, DocumentStoreLongPrimaryKey) {
   const Shape shape{"long-pk", 200, 0, 0, 262145};
   const auto measurement = MeasureDocumentStore(shape);
   Report("docstore", shape, measurement);
-  ExpectFloorBoundsAccountedSize(shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
 }
 
 TEST(RestoreMaterializationTest, DocumentStoreLongText) {
   const Shape shape{"long-text", 8, 400, 0, 262145};
   const auto measurement = MeasureDocumentStore(shape);
   Report("docstore", shape, measurement);
-  ExpectFloorBoundsAccountedSize(shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
 }
 
 TEST(RestoreMaterializationTest, DocumentStoreManyFilterColumns) {
-  const Shape shape{"many-filters", 8, 0, 8, 262145};
+  const Shape shape{"many-filters", 8, 0, 8, 65537};
   const auto measurement = MeasureDocumentStore(shape);
   Report("docstore", shape, measurement);
-  ExpectFloorBoundsAccountedSize(shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
+}
+
+TEST(RestoreMaterializationTest, DocumentStoreLongFilterNames) {
+  const Shape shape{"long-filter-names", 8, 0, 16, 20000, 1000};
+  const auto measurement = MeasureDocumentStore(shape);
+  Report("docstore", shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
+  // Names are held once per column, also while the documents are being decoded.
+  EXPECT_LT(measurement.resident_bytes, measurement.encoded_bytes / 2);
 }
 
 TEST(RestoreMaterializationTest, IndexShortText) {

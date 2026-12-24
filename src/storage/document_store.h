@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -559,10 +560,12 @@ class DocumentStore {
    * @brief Deserialize document store from input stream
    * @param input_stream Input stream
    * @param replication_gtid Output parameter for GTID position (empty if snapshot has no GTID)
+   * @param memory_budget_bytes Give up with kStorageDumpReadError once the documents read cannot fit in this many bytes
    * @return Expected<void, Error> Success or error with details
    */
-  [[nodiscard]] Expected<void, Error> LoadFromStream(std::istream& input_stream,
-                                                     std::string* replication_gtid = nullptr);
+  [[nodiscard]] Expected<void, Error> LoadFromStream(
+      std::istream& input_stream, std::string* replication_gtid = nullptr,
+      uint64_t memory_budget_bytes = std::numeric_limits<uint64_t>::max());
 
  protected:
   /// @brief Get the next DocID value (for testing subclasses)
@@ -677,7 +680,7 @@ class DocumentStore {
   /// Deserialize all documents from an input stream (called by LoadFromFile and LoadFromStream)
   /// @param context Identifier for error messages (e.g., filepath or "stream")
   Expected<void, Error> DeserializeDocuments(std::istream& in, std::string* replication_gtid,
-                                             const std::string& context);
+                                             const std::string& context, uint64_t memory_budget_bytes);
 
   /// Staged insertion of one DocID into live_docs_ and, when it is out of
   /// primary-key order, into pk_order_exceptions_.

@@ -123,14 +123,6 @@ class BoundedInputStream : public std::istream {
 inline constexpr uint64_t kIndexMaterializationFactor = 3;
 
 /**
- * Encoded bytes a document costs no matter how little it carries: its DocID and
- * the length prefixes for its primary key, filter list, normalized text and
- * original text. Subtracting these leaves an upper bound on the byte payload
- * that survives into the store, so the estimate stays a lower bound.
- */
-inline constexpr uint64_t kEncodedHeaderBytesPerDocument = 20;
-
-/**
  * Resident bytes a document costs no matter how little it carries.
  *
  * Every restored document occupies a slot in the DocID-to-key map, the
@@ -153,18 +145,14 @@ Expected<void, Error> ValidateRestoreMaterializationBudget(uint64_t staged_memor
                                                            uint64_t materialization_factor);
 
 /**
- * Smallest resident size a document-store payload of @p encoded_length bytes
- * holding @p document_count documents can decode into.
+ * Smallest resident size a document-store payload holding @p document_count
+ * documents can decode into.
  *
- * A document-store section expands by anywhere from under two to over seven
- * times depending on how much of its bytes are primary keys and text rather
- * than per-document framing, so a single factor over the encoded length cannot
- * both refuse a section of minimal documents and admit a text-heavy one. The
- * document count separates the two, and it can be trusted because it is the
- * same count the decoder will loop over: understating it shortens the decode,
- * and overstating it runs the decode out of bytes.
+ * The encoded length says nothing about it: filter-column names are written
+ * once per document and held once per column. What the documents carry is
+ * charged while they are decoded (DocumentStore::LoadFromStream).
  */
-[[nodiscard]] uint64_t EstimateDocumentSectionResidentFloor(uint64_t encoded_length, uint64_t document_count);
+[[nodiscard]] uint64_t EstimateDocumentSectionResidentFloor(uint64_t document_count);
 
 /**
  * Header a document-store payload opens with, read before the payload is
@@ -189,9 +177,8 @@ Expected<void, Error> ReadDocumentSectionHeader(std::istream& input_stream, uint
  * Refuse a document-store section that provably cannot fit in what the restore
  * budget still has free, before any of it is decoded.
  */
-Expected<void, Error> ValidateRestoreDocumentBudget(uint64_t staged_memory_bytes, uint64_t encoded_length,
-                                                    uint64_t document_count, uint64_t memory_budget_bytes,
-                                                    std::string_view format_name);
+Expected<void, Error> ValidateRestoreDocumentBudget(uint64_t staged_memory_bytes, uint64_t document_count,
+                                                    uint64_t memory_budget_bytes, std::string_view format_name);
 
 /**
  * Serves an already-consumed prefix ahead of the rest of a stream, so a decoder
@@ -240,7 +227,9 @@ struct PendingTableLoad {
 /// An empty index with the settings of @p target, to be filled before it replaces @p target.
 std::unique_ptr<index::Index> MakeStagedIndex(const index::Index& target);
 Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream);
-Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream);
+/// @param memory_budget_bytes Memory the decoded store may take
+Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream,
+                                               uint64_t memory_budget_bytes);
 /// kCancelled once @p cancelled asks the restore of @p filepath to give up.
 Expected<void, Error> CheckNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath);
 

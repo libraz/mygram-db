@@ -2076,21 +2076,45 @@ TEST(DumpFormatV2Test, V2RejectsIndexMaterializationEstimateBeforeLiveReplacemen
 }
 
 TEST(DumpFormatV2Test, DocumentSectionFloorScalesWithDocumentCount) {
-  // Two sections of the same encoded length decode into very different stores
-  // depending on how many documents share those bytes, and the floor has to
-  // follow that rather than the byte count alone.
-  const uint64_t sparse = dump_internal::EstimateDocumentSectionResidentFloor(1024 * 1024, 8);
-  const uint64_t dense = dump_internal::EstimateDocumentSectionResidentFloor(1024 * 1024, 32768);
-  EXPECT_GT(dense, sparse);
-
-  // Framing bytes are not stored, so a payload that is nothing but framing
-  // contributes only its per-document slots.
-  EXPECT_EQ(dump_internal::EstimateDocumentSectionResidentFloor(4 * dump_internal::kEncodedHeaderBytesPerDocument, 4),
+  EXPECT_EQ(dump_internal::EstimateDocumentSectionResidentFloor(0), 0U);
+  EXPECT_EQ(dump_internal::EstimateDocumentSectionResidentFloor(4),
             4 * dump_internal::kMinimumResidentBytesPerDocument);
 
   // A count that cannot be multiplied out saturates rather than wrapping.
-  EXPECT_EQ(dump_internal::EstimateDocumentSectionResidentFloor(0, std::numeric_limits<uint64_t>::max()),
+  EXPECT_EQ(dump_internal::EstimateDocumentSectionResidentFloor(std::numeric_limits<uint64_t>::max()),
             std::numeric_limits<uint64_t>::max());
+}
+
+TEST(DumpFormatV2Test, DocumentDecoderStopsWhereTheBudgetRunsOut) {
+  DocumentStore source;
+  const std::string text(64 * 1024, 't');
+  for (uint32_t doc = 0; doc < 64; ++doc) {
+    ASSERT_TRUE(source.AddDocument(std::to_string(doc), {}, text, text));
+  }
+  const std::string payload = SerializeDocStore(source);
+  std::istringstream stream(payload);
+  DocumentStore live;
+  ASSERT_TRUE(live.AddDocument("live"));
+
+  const auto result = live.LoadFromStream(stream, nullptr, 1024 * 1024);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageDumpReadError);
+  EXPECT_LT(static_cast<uint64_t>(stream.tellg()), 2U * 1024 * 1024);
+  EXPECT_EQ(live.Size(), 1U);
+}
+
+TEST(DumpFormatV2Test, DocumentDecoderChargesEveryDistinctFilterName) {
+  DocumentStore source;
+  for (uint32_t doc = 0; doc < 2048; ++doc) {
+    const std::string name = std::to_string(doc) + std::string(1000, 'x');
+    ASSERT_TRUE(source.AddDocument(std::to_string(doc), {{name, static_cast<int64_t>(1)}}));
+  }
+  std::istringstream stream(SerializeDocStore(source));
+  DocumentStore live;
+
+  const auto result = live.LoadFromStream(stream, nullptr, 1024 * 1024);
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageDumpReadError);
 }
 
 TEST(DumpFormatV2Test, DocumentSectionHeaderRejectsOversizedGtidLengthBeforeAllocating) {
@@ -2123,8 +2147,7 @@ TEST(DumpFormatV2Test, V2RefusesDocumentSectionThatCannotFitBeforeDecoding) {
   const std::string table_section = BuildTableSectionData("articles", index_data, doc_data);
   WriteManualV2Dump(filepath, MakeTestConfig(), {table_section});
 
-  const uint64_t floor_bytes =
-      dump_internal::EstimateDocumentSectionResidentFloor(static_cast<uint64_t>(doc_data.size()), 4096);
+  const uint64_t floor_bytes = dump_internal::EstimateDocumentSectionResidentFloor(4096);
   ASSERT_GT(floor_bytes, 0U);
   // Room for the whole encoded file, but not for what the documents decode into.
   const uint64_t budget = floor_bytes - 1;
@@ -2178,6 +2201,101 @@ TEST(DumpFormatV2Test, V2AdmitsDocumentSectionThatFitsUnderTheSameGuard) {
   EXPECT_TRUE(live_store.GetDocId("4095").has_value());
 }
 
+/// A store whose filter names, repeated per document in the encoding, dwarf what it holds in memory.
+void AddDocumentsWithLongFilterNames(DocumentStore& store) {
+  mygramdb::storage::FilterMap filters;
+  for (int column = 0; column < 64; ++column) {
+    filters.emplace("column_" + std::to_string(column) + std::string(1000, 'x'), static_cast<int64_t>(1));
+  }
+  for (uint32_t doc = 0; doc < 256; ++doc) {
+    ASSERT_TRUE(store.AddDocument(std::to_string(doc), filters));
+  }
+}
+
+TEST(DumpFormatV2Test, SaveAdmitsLongFilterNamesTheStoreHoldsOnce) {
+  const auto filepath = TempFilePath("save_long_filter_names");
+  ScopedCleanup cleanup(filepath);
+  Index index;
+  ASSERT_TRUE(index.AddDocument(1, "text"));
+  DocumentStore store;
+  AddDocumentsWithLongFilterNames(store);
+  const uint64_t budget = 2 * (index.MemoryUsage() + store.MemoryUsage());
+  ASSERT_GT(SerializeDocStore(store).size(), budget);
+  std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> contexts{{"articles", {&index, &store}}};
+
+  const auto result = WriteDumpV2(filepath, "", MakeTestConfig(), contexts, nullptr, nullptr, {},
+                                  RestoreLimits{budget, 1024ULL * 1024 * 1024});
+  EXPECT_TRUE(result.has_value()) << result.error().message();
+}
+
+TEST(DumpFormatV2Test, LoadAdmitsLongFilterNamesTheStoreHoldsOnce) {
+  Index source_index;
+  ASSERT_TRUE(source_index.AddDocument(1, "text"));
+  DocumentStore source_store;
+  AddDocumentsWithLongFilterNames(source_store);
+  const uint64_t budget = 2 * (source_index.MemoryUsage() + source_store.MemoryUsage());
+  std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> source_contexts{
+      {"articles", {&source_index, &source_store}}};
+
+  for (const bool v1 : {true, false}) {
+    SCOPED_TRACE(v1 ? "V1" : "V2");
+    const auto filepath = TempFilePath("load_long_filter_names");
+    ScopedCleanup cleanup(filepath);
+    ASSERT_TRUE(v1 ? dump_v1::WriteDumpV1(filepath, "", MakeTestConfig(), source_contexts)
+                   : WriteDumpV2(filepath, "", MakeTestConfig(), source_contexts));
+    std::string gtid;
+    Config loaded_config;
+    Index live_index;
+    DocumentStore live_store;
+    std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> contexts{
+        {"articles", {&live_index, &live_store}}};
+    const auto result = ReadDump(filepath, gtid, loaded_config, contexts, nullptr, nullptr, nullptr, {},
+                                 RestoreLimits{budget, 1024ULL * 1024 * 1024});
+    ASSERT_TRUE(result.has_value()) << result.error().message();
+    EXPECT_EQ(live_store.Size(), 256U);
+    EXPECT_EQ(live_store.GetDocument(256)->filters, source_store.GetDocument(256)->filters);
+  }
+}
+
+TEST(DumpFormatV2Test, TextAboveTheRestoreBudgetIsRefusedWithoutTouchingLiveTables) {
+  Index source_index;
+  ASSERT_TRUE(source_index.AddDocument(1, "text"));
+  DocumentStore source_store;
+  const std::string text(64 * 1024, 't');
+  for (uint32_t doc = 0; doc < 64; ++doc) {
+    ASSERT_TRUE(source_store.AddDocument(std::to_string(doc), {}, text, text));
+  }
+  std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> source_contexts{
+      {"articles", {&source_index, &source_store}}};
+  constexpr uint64_t kBudget = 1024 * 1024;
+
+  for (const bool v1 : {true, false}) {
+    SCOPED_TRACE(v1 ? "V1" : "V2");
+    const auto filepath = TempFilePath("text_above_budget");
+    ScopedCleanup cleanup(filepath);
+    ASSERT_TRUE(v1 ? dump_v1::WriteDumpV1(filepath, "", MakeTestConfig(), source_contexts)
+                   : WriteDumpV2(filepath, "", MakeTestConfig(), source_contexts));
+    std::string gtid = "unchanged";
+    Config loaded_config;
+    Index live_index;
+    ASSERT_TRUE(live_index.AddDocument(1, "live text"));
+    DocumentStore live_store;
+    ASSERT_TRUE(live_store.AddDocument("live", {}, "live text"));
+    std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> contexts{
+        {"articles", {&live_index, &live_store}}};
+    const auto result = ReadDump(filepath, gtid, loaded_config, contexts, nullptr, nullptr, nullptr, {},
+                                 RestoreLimits{kBudget, 1024ULL * 1024 * 1024});
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageDumpReadError);
+    EXPECT_NE(result.error().message().find("dump.restore_memory_budget_mb"), std::string::npos)
+        << result.error().message();
+    EXPECT_EQ(gtid, "unchanged");
+    EXPECT_EQ(live_store.Size(), 1U);
+    EXPECT_TRUE(live_store.GetDocId("live").has_value());
+    EXPECT_EQ(live_index.Count("li"), 1U);
+  }
+}
+
 TEST(DumpFormatV2Test, V1RefusesDocumentSectionThatCannotFitBeforeDecoding) {
   const auto filepath = TempFilePath("v1_document_budget");
   ScopedCleanup cleanup(filepath);
@@ -2193,10 +2311,7 @@ TEST(DumpFormatV2Test, V1RefusesDocumentSectionThatCannotFitBeforeDecoding) {
   ASSERT_TRUE(dump_v1::WriteDumpV1(filepath, "GTID:v1", MakeTestConfig(), source_contexts).has_value());
 
   const auto dump_bytes = ReadFileBytes(filepath);
-  const auto offsets = LocateV1SectionLengths(dump_bytes);
-  uint64_t document_length = 0;
-  std::memcpy(&document_length, dump_bytes.data() + offsets.document_store, sizeof(document_length));
-  const uint64_t budget = dump_internal::EstimateDocumentSectionResidentFloor(document_length, 4096) - 1;
+  const uint64_t budget = dump_internal::EstimateDocumentSectionResidentFloor(4096) - 1;
   ASSERT_GT(budget, dump_bytes.size());
 
   std::string gtid = "unchanged";

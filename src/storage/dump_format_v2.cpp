@@ -222,9 +222,6 @@ Expected<void, Error> ValidateTableSectionRestorable(const WrittenTableSection& 
   if (section.section_length > restore_limits.max_section_bytes) {
     return refuse("Table section exceeds dump.restore_max_section_mb");
   }
-  if (staged_memory_bytes > budget || section.section_length > budget - staged_memory_bytes) {
-    return refuse("Table section exceeds dump.restore_memory_budget_mb");
-  }
   if (auto result = dump_internal::ValidateRestoreMaterializationBudget(staged_memory_bytes, section.index_length,
                                                                         budget, "Index data", "V2",
                                                                         dump_internal::kIndexMaterializationFactor);
@@ -241,8 +238,8 @@ Expected<void, Error> ValidateTableSectionRestorable(const WrittenTableSection& 
       !result) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, result.error().message()));
   }
-  if (auto result = dump_internal::ValidateRestoreDocumentBudget(
-          staged_memory_bytes + index_memory, section.document_length, doc_header.document_count, budget, "V2");
+  if (auto result = dump_internal::ValidateRestoreDocumentBudget(staged_memory_bytes + index_memory,
+                                                                 doc_header.document_count, budget, "V2");
       !result) {
     return refuse(result.error().message());
   }
@@ -1206,10 +1203,10 @@ Expected<void, Error> ReadDumpV2(
                                         "Section data length exceeds configured restore section limit "
                                         "(dump.restore_max_section_mb)"));
       }
-      if (envelope.data_length > restore_limits.memory_budget_bytes ||
-          (envelope.type == dump_format::SectionType::kTableData &&
-           (staged_memory_bytes > restore_limits.memory_budget_bytes ||
-            envelope.data_length > restore_limits.memory_budget_bytes - staged_memory_bytes))) {
+      // A table's memory is checked as its index and documents are decoded: its
+      // encoding repeats filter-column names the store holds once.
+      if (envelope.type != dump_format::SectionType::kTableData &&
+          envelope.data_length > restore_limits.memory_budget_bytes) {
         return MakeUnexpected(
             MakeError(ErrorCode::kStorageDumpReadError,
                       "Section exceeds configured V2 restore memory budget (dump.restore_memory_budget_mb)"));
@@ -1403,14 +1400,17 @@ Expected<void, Error> ReadDumpV2(
             if (auto result = dump_internal::ReadDocumentSectionHeader(doc_stream, doc_len, doc_header); !result) {
               return result;
             }
-            if (auto result = dump_internal::ValidateRestoreDocumentBudget(staged_memory_bytes + index_memory, doc_len,
+            if (auto result = dump_internal::ValidateRestoreDocumentBudget(staged_memory_bytes + index_memory,
                                                                            doc_header.document_count,
                                                                            restore_limits.memory_budget_bytes, "V2");
                 !result) {
               return result;
             }
             dump_internal::PrefixedInputStream replayed_doc_stream(std::move(doc_header.consumed_prefix), doc_stream);
-            if (auto result = LoadPendingDocumentStore(pending, replayed_doc_stream); !result)
+            if (auto result =
+                    LoadPendingDocumentStore(pending, replayed_doc_stream,
+                                             restore_limits.memory_budget_bytes - staged_memory_bytes - index_memory);
+                !result)
               return result;
             if (doc_stream.Remaining() != 0) {
               return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError,

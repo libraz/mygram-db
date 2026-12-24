@@ -10,6 +10,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <variant>
@@ -18,6 +19,7 @@
 #include "storage/document_field_validation.h"
 #include "storage/document_store.h"
 #include "storage/document_store_internal.h"
+#include "storage/dump_format_internal.h"
 #include "storage/dump_format_limits.h"
 #include "storage/filter_index.h"
 #include "utils/atomic_file_writer.h"
@@ -251,7 +253,7 @@ Expected<void, Error> DocumentStore::SerializeDocuments(std::ostream& out, const
 }
 
 Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std::string* replication_gtid,
-                                                          const std::string& context) {
+                                                          const std::string& context, uint64_t memory_budget_bytes) {
   // Read and verify magic number
   std::array<char, 4> magic{};
   in.read(magic.data(), magic.size());
@@ -316,10 +318,18 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
   absl::flat_hash_map<DocId, std::string> new_doc_id_to_pk;
   absl::flat_hash_map<std::string, DocId, mygram::utils::TransparentStringHash, mygram::utils::TransparentStringEqual>
       new_pk_to_doc_id;
-  absl::flat_hash_map<DocId, FilterMap> new_doc_filters;
+  absl::flat_hash_map<DocId, DocumentFilterValues> new_doc_filters;
   absl::flat_hash_map<DocId, std::string> new_doc_texts;
   absl::flat_hash_map<DocId, std::string> new_original_texts;
   DocId max_loaded_doc_id = 0;
+
+  // Everything is staged in this store before the live one is touched. Filter
+  // columns are interned as they are read, so a name is held once throughout.
+  DocumentStore loaded_store;
+  auto loaded_lock = loaded_store.LockForWrite();
+
+  // Lower bound of what MemoryUsage() will report for the documents read so far.
+  uint64_t resident_floor = dump_internal::EstimateDocumentSectionResidentFloor(doc_count);
 
   // Reserve capacity to avoid rehashing during bulk insertion
   // Do not trust doc_count enough to reserve all of it up front: a tiny
@@ -380,6 +390,8 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
                                       "Duplicate primary key in snapshot at document " + std::to_string(i), context));
     }
 
+    resident_floor += 2 * static_cast<uint64_t>(pk_len);  // held by both key maps
+
     // Read filters
     uint32_t filter_count = 0;
     if (!ReadBinary(in, filter_count)) {
@@ -394,7 +406,8 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
     }
 
     if (filter_count > 0) {
-      FilterMap filters;
+      DocumentFilterValues filters;
+      filters.entries.reserve(filter_count);
 
       for (uint32_t j = 0; j < filter_count; ++j) {
         // Read filter name
@@ -542,6 +555,7 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
                                               context));
             }
             value = string_value;
+            resident_floor += str_len;
             break;
           }
           case kTypeIndexDouble: {  // double
@@ -558,12 +572,25 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
                                             "Unknown filter type index: " + std::to_string(type_idx), context));
         }
 
-        if (!filters.emplace(name, std::move(value)).second) {
-          return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kStorageCorrupted,
-                                          "Duplicate filter name '" + name + "' for doc_id " + std::to_string(doc_id),
-                                          context));
+        const size_t known_columns = loaded_store.filter_column_names_.size();
+        filters.entries.emplace_back(loaded_store.InternFilterColumnLocked(name), std::move(value));
+        if (loaded_store.filter_column_names_.size() != known_columns) {
+          resident_floor += 2 * static_cast<uint64_t>(name_len);  // held by the name table and its lookup map
         }
       }
+      std::sort(filters.entries.begin(), filters.entries.end(),
+                [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+      const auto duplicate =
+          std::adjacent_find(filters.entries.begin(), filters.entries.end(),
+                             [](const auto& lhs, const auto& rhs) { return lhs.first == rhs.first; });
+      if (duplicate != filters.entries.end()) {
+        return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kStorageCorrupted,
+                                        "Duplicate filter name '" +
+                                            loaded_store.filter_column_names_[duplicate->first] + "' for doc_id " +
+                                            std::to_string(doc_id),
+                                        context));
+      }
+      resident_floor += filters.entries.size() * sizeof(filters.entries.front());
 
       new_doc_filters.emplace(doc_id, std::move(filters));
     }
@@ -591,6 +618,7 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
                         "Stream error while reading normalized text for doc_id " + std::to_string(doc_id), context));
         }
         new_doc_texts.emplace(doc_id, std::move(text));
+        resident_floor += text_len;
       }
     }
     if (version >= 3) {
@@ -615,7 +643,15 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
                         "Stream error while reading original text for doc_id " + std::to_string(doc_id), context));
         }
         new_original_texts.emplace(doc_id, std::move(text));
+        resident_floor += text_len;
       }
+    }
+
+    if (resident_floor > memory_budget_bytes) {
+      return MakeUnexpected(
+          MakeError(mygram::utils::ErrorCode::kStorageDumpReadError,
+                    "Document data cannot be restored within the restore memory budget (dump.restore_memory_budget_mb)",
+                    context));
     }
   }
 
@@ -624,9 +660,10 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
         MakeError(mygram::utils::ErrorCode::kStorageReadError, "Stream error after reading all documents", context));
   }
 
-  // The reservation assumed every document carries text. Release what went
-  // unused, so a restored store measures no larger than the one that wrote it;
+  // The reservation assumed every document carries filters and text. Release what
+  // went unused, so a restored store measures no larger than the one that wrote it;
   // DUMP SAVE admits a table by the writer's measurement.
+  new_doc_filters.rehash(0);
   new_doc_texts.rehash(0);
   new_original_texts.rehash(0);
 
@@ -635,7 +672,7 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
   // documents than it holds.
   auto new_filter_index = std::make_shared<FilterIndex>();
   for (const auto& [doc_id, filters] : new_doc_filters) {
-    auto indexed = new_filter_index->AddDocument(doc_id, filters);
+    auto indexed = new_filter_index->AddDocument(doc_id, loaded_store.MaterializeFiltersLocked(filters));
     if (!indexed) {
       return MakeUnexpected(std::move(indexed).error());
     }
@@ -657,30 +694,17 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
     }
   }
 
-  // Finish every allocation against a temporary store before touching the
-  // live store. Interning columns and rebuilding the listing sets can allocate, so
-  // keeping those operations staged makes a failed load atomic as well.
-  DocumentStore loaded_store;
-  {
-    const auto lock = loaded_store.LockForWrite();
-    loaded_store.doc_id_to_pk_ = std::move(new_doc_id_to_pk);
-    loaded_store.pk_to_doc_id_ = std::move(new_pk_to_doc_id);
-
-    // Rebuild the interned column table for the loaded documents, so the ids in
-    // doc_filters_ always refer to the staged store's own name table.
-    loaded_store.doc_filters_.reserve(new_doc_filters.size());
-    for (const auto& [loaded_doc_id, loaded_filters] : new_doc_filters) {
-      loaded_store.doc_filters_.emplace(loaded_doc_id, loaded_store.InternFilterMapLocked(loaded_filters));
-    }
-
-    loaded_store.doc_texts_ = std::move(new_doc_texts);
-    loaded_store.original_texts_ = std::move(new_original_texts);
-    loaded_store.filter_index_ = std::move(new_filter_index);
-    loaded_store.next_doc_id_ = next_id;
-    if (auto recomputed = loaded_store.RecomputeListingSetsLocked(); !recomputed) {
-      return MakeUnexpected(std::move(recomputed).error());
-    }
+  loaded_store.doc_id_to_pk_ = std::move(new_doc_id_to_pk);
+  loaded_store.pk_to_doc_id_ = std::move(new_pk_to_doc_id);
+  loaded_store.doc_filters_ = std::move(new_doc_filters);
+  loaded_store.doc_texts_ = std::move(new_doc_texts);
+  loaded_store.original_texts_ = std::move(new_original_texts);
+  loaded_store.filter_index_ = std::move(new_filter_index);
+  loaded_store.next_doc_id_ = next_id;
+  if (auto recomputed = loaded_store.RecomputeListingSetsLocked(); !recomputed) {
+    return MakeUnexpected(std::move(recomputed).error());
   }
+  loaded_lock.unlock();
 
   // ReplaceWithLoaded only swaps staged state while holding both store locks;
   // no allocation remains after the live store starts changing.
@@ -739,7 +763,7 @@ Expected<void, Error> DocumentStore::LoadFromFile(const std::string& filepath, s
           MakeError(mygram::utils::ErrorCode::kStorageReadError, "Failed to open file for reading", filepath));
     }
 
-    auto result = DeserializeDocuments(ifs, replication_gtid, filepath);
+    auto result = DeserializeDocuments(ifs, replication_gtid, filepath, std::numeric_limits<uint64_t>::max());
     if (!result) {
       return result;
     }
@@ -775,9 +799,10 @@ Expected<void, Error> DocumentStore::SaveToStream(std::ostream& output_stream,
   }
 }
 
-Expected<void, Error> DocumentStore::LoadFromStream(std::istream& input_stream, std::string* replication_gtid) {
+Expected<void, Error> DocumentStore::LoadFromStream(std::istream& input_stream, std::string* replication_gtid,
+                                                    uint64_t memory_budget_bytes) {
   try {
-    auto result = DeserializeDocuments(input_stream, replication_gtid, "stream");
+    auto result = DeserializeDocuments(input_stream, replication_gtid, "stream", memory_budget_bytes);
     if (!result) {
       return result;
     }
