@@ -27,11 +27,22 @@ constexpr size_t kMaxRotatedLogFiles = 5;
 constexpr const char* kLoggerName = "mygramdb";
 
 // spdlog's default line, or one JSON object per line while the format is JSONL.
+// A structured line built before the format was set is written in the new one.
 class LineFormatter final : public spdlog::formatter {
  public:
   void format(const spdlog::details::log_msg& msg, spdlog::memory_buf_t& dest) override {
-    if (StructuredLog::GetFormat() == LogFormat::JSONL) {
+    const LogFormat format = StructuredLog::GetFormat();
+    if (format == LogFormat::JSONL) {
       FormatJsonl(msg, dest);
+    } else if (format == LogFormat::TEXT && StructuredLog::IsJsonObject(msg.source)) {
+      const auto text = StructuredLog::TextFromJsonBody(msg.source, {msg.payload.data(), msg.payload.size()});
+      spdlog::details::log_msg line = msg;
+      if (text) {
+        line.payload = *text;
+      }
+      default_formatter_.format(line, dest);
+      msg.color_range_start = line.color_range_start;
+      msg.color_range_end = line.color_range_end;
     } else {
       default_formatter_.format(msg, dest);
     }

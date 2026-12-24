@@ -16,6 +16,8 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -268,11 +270,76 @@ class StructuredLog {
    * The line formatter merges such an object into a JSONL line and wraps any
    * other message as a string.
    */
-  static bool IsJsonObject(const spdlog::source_loc& source) { return source.filename == kJsonObjectSource; }
+  static bool IsJsonObject(const spdlog::source_loc& source) {
+    return source.empty() && source.filename == kJsonObjectTag;
+  }
+
+  /**
+   * @brief Rewrite a JSON body into the bytes the text format would have built
+   *
+   * For a line built before the text format came into force. The one loss is a
+   * non-finite number, which the JSON body already holds as null.
+   *
+   * @param source Location of the message, as Emit() tagged it
+   * @return nullopt when the message or its body is not what the builder produces
+   */
+  static std::optional<std::string> TextFromJsonBody(const spdlog::source_loc& source, std::string_view body) {
+    if (!IsJsonObject(source)) {
+      return std::nullopt;
+    }
+    if (body == "{}") {
+      return std::string();
+    }
+    if (body.empty() || body.front() != '{') {
+      return std::nullopt;
+    }
+    std::string text;
+    size_t pos = 0;
+    do {
+      ++pos;  // The opening brace or a comma
+      const auto key = TakeQuoted(body, pos);
+      if (!key || pos >= body.size() || body[pos] != ':') {
+        return std::nullopt;
+      }
+      ++pos;
+      std::optional<std::string> field;
+      if (pos < body.size() && body[pos] == '"') {
+        const auto escaped = TakeQuoted(body, pos);
+        const auto value = escaped ? Unescape(*escaped) : std::nullopt;
+        if (value) {
+          field = TextFromString(source, *key, *value);
+        }
+      } else {
+        const size_t end = std::min(body.find_first_of(",}", pos), body.size());
+        const std::string value(body.substr(pos, end - pos));
+        pos = end;
+        if (IsRawValue(value)) {
+          field = MakeRawTextField(*key, value);
+        }
+      }
+      if (!field) {
+        return std::nullopt;
+      }
+      text += text.empty() ? "" : " ";
+      text += *field;
+    } while (pos < body.size() && body[pos] == ',');
+    if (pos + 1 != body.size() || body[pos] != '}') {
+      return std::nullopt;
+    }
+    return text;
+  }
 
  private:
-  // Never printed: with line 0 the location counts as absent.
-  static inline const char kJsonObjectSource[] = "json";  // NOLINT(modernize-avoid-c-arrays)
+  static inline const char kJsonObjectTag[] = "json";        // NOLINT(modernize-avoid-c-arrays)
+  static inline const char kMessageSetterTag[] = "message";  // NOLINT(modernize-avoid-c-arrays)
+
+  /// The source location only tags the message for the formatter; line 0 keeps every spdlog pattern from printing it.
+  spdlog::source_loc MakeTag() const {
+    return {IsJsonBody() ? kJsonObjectTag : nullptr, 0, message_.empty() ? nullptr : kMessageSetterTag};
+  }
+
+  /// Whether Message() gave the message, which the text format always quotes, rather than Field().
+  static bool HasSetterMessage(const spdlog::source_loc& source) { return source.funcname == kMessageSetterTag; }
 
   std::string event_;
   std::string message_;
@@ -306,12 +373,90 @@ class StructuredLog {
 
   bool IsJsonBody() const { return format_snapshot_ != LogFormat::TEXT; }
 
+  /// Contents of the string literal at @p pos, still escaped; moves @p pos past its closing quote.
+  static std::optional<std::string_view> TakeQuoted(std::string_view body, size_t& pos) {
+    if (pos >= body.size() || body[pos] != '"') {
+      return std::nullopt;
+    }
+    const size_t begin = pos + 1;
+    for (size_t end = begin; end < body.size(); ++end) {
+      if (body[end] == '\\') {
+        ++end;
+      } else if (body[end] == '"') {
+        pos = end + 1;
+        return body.substr(begin, end - begin);
+      }
+    }
+    return std::nullopt;
+  }
+
+  /// Inverse of Escape(); nullopt for a string that Escape() does not produce.
+  static std::optional<std::string> Unescape(std::string_view escaped) {
+    constexpr size_t kHexDigits = 4;
+    constexpr int kHexBase = 16;
+    std::string value;
+    value.reserve(escaped.size());
+    for (size_t i = 0; i < escaped.size(); ++i) {
+      if (escaped[i] != '\\') {
+        value += escaped[i];
+        continue;
+      }
+      if (++i == escaped.size()) {
+        return std::nullopt;
+      }
+      switch (escaped[i]) {
+        case 'b':
+          value += '\b';
+          break;
+        case 'f':
+          value += '\f';
+          break;
+        case 'n':
+          value += '\n';
+          break;
+        case 'r':
+          value += '\r';
+          break;
+        case 't':
+          value += '\t';
+          break;
+        case 'u': {
+          const std::string digits(escaped.substr(i + 1, kHexDigits));
+          value += static_cast<char>(std::strtoul(digits.c_str(), nullptr, kHexBase));
+          i += digits.size();
+          break;
+        }
+        default:
+          value += escaped[i];
+      }
+    }
+    // Rejects every escape and byte that the switch above accepted too freely.
+    if (Escape(value) != escaped) {
+      return std::nullopt;
+    }
+    return value;
+  }
+
+  static bool IsRawValue(const std::string& value) {
+    return value == "true" || value == "false" || value == "null" ||
+           (!value.empty() && value.find_first_not_of("-.0123456789") == std::string::npos);
+  }
+
+  static std::string TextFromString(const spdlog::source_loc& source, std::string_view key, const std::string& value) {
+    if (key == "event") {
+      return MakeRawTextField(key, Escape(value));
+    }
+    if (key == kMessageKey && HasSetterMessage(source)) {
+      return MakeQuotedTextField(key, value);
+    }
+    return MakeTextField(key, value);
+  }
+
   void Emit(spdlog::level::level_enum level) const {
     if (!spdlog::should_log(level)) {
       return;
     }
-    const char* source = IsJsonBody() ? kJsonObjectSource : nullptr;
-    spdlog::log(spdlog::source_loc{source, 0, nullptr}, level, "{}", Build());
+    spdlog::log(MakeTag(), level, "{}", Build());
   }
 
   /**
@@ -386,9 +531,7 @@ class StructuredLog {
       if (!first) {
         text += ' ';
       }
-      text += "message=\"";
-      text += Escape(message_);
-      text += '"';
+      text += MakeQuotedTextField(kMessageKey, message_);
       first = false;
     }
 
@@ -436,18 +579,11 @@ class StructuredLog {
     const bool quoted = value.empty() || std::any_of(value.begin(), value.end(), [](char chr) {
                           return chr == ' ' || chr == '=' || chr == '"' || IsControlByte(chr);
                         });
-    std::string result;
-    result.reserve(key.size() + value.size() + 3);
-    result.append(key);
-    result += '=';
-    if (quoted) {
-      result += '"';
-      result += Escape(value);
-      result += '"';
-    } else {
-      result += mygram::utils::SanitizeUtf8(value);
-    }
-    return result;
+    return quoted ? MakeQuotedTextField(key, value) : MakeRawTextField(key, mygram::utils::SanitizeUtf8(value));
+  }
+
+  static std::string MakeQuotedTextField(std::string_view key, const std::string& value) {
+    return MakeRawTextField(key, '"' + Escape(value) + '"');
   }
 
   static std::string MakeRawTextField(std::string_view key, const std::string& value) {

@@ -11,15 +11,17 @@ add_subdirectory(server)
 add_subdirectory(cache)
 
 if(UNIX)
-  add_test(
-    NAME DaemonModeIntegrationTest
-    COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/daemon_mode.sh $<TARGET_FILE:mygramdb>
-  )
-  set_tests_properties(DaemonModeIntegrationTest PROPERTIES
-    LABELS "INTEGRATION"
-    RESOURCE_LOCK daemon_process
-    TIMEOUT 15
-  )
+  foreach(log_format jsonl text)
+    add_test(
+      NAME DaemonModeIntegrationTest.${log_format}
+      COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/daemon_mode.sh $<TARGET_FILE:mygramdb> ${log_format}
+    )
+    set_tests_properties(DaemonModeIntegrationTest.${log_format} PROPERTIES
+      LABELS "INTEGRATION"
+      RESOURCE_LOCK daemon_process
+      TIMEOUT 15
+    )
+  endforeach()
 
   add_test(
     NAME RootPreventionIntegrationTest

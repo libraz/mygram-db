@@ -1,15 +1,20 @@
 #!/usr/bin/env bash
 # Verify that the real server reaches the post-fork daemon process and that its
-# log holds one JSON object per line from the first line to the last.
+# log has the configured format from the first line to the last.
 
 set -euo pipefail
 
-if [[ $# -ne 1 ]]; then
-  echo "usage: $0 /path/to/mygramdb" >&2
+if [[ $# -ne 2 || ! "$2" =~ ^(jsonl|text)$ ]]; then
+  echo "usage: $0 /path/to/mygramdb jsonl|text" >&2
   exit 2
 fi
 
 MYGRAMDB_BIN=$1
+LOG_FORMAT=$2
+case "$LOG_FORMAT" in
+  jsonl) EVENT='"event":"%s"' LINE='^\{"time":"[^"]+","level":"[a-z]+",.+\}$' ;;
+  text) EVENT=' event=%s( |$)' LINE='^\[[-0-9]+ [0-9:.]+\]( \[mygramdb\])? \[[a-z]+\] event=[a-z_]+( [a-z_]+=[^ {]|$)' ;;
+esac
 if [[ ! -x "$MYGRAMDB_BIN" ]]; then
   echo "mygramdb binary is not executable: $MYGRAMDB_BIN" >&2
   exit 1
@@ -57,7 +62,7 @@ dump:
   dir: "$TEST_DUMP_DIR"
 logging:
   level: "info"
-  format: "jsonl"
+  format: "$LOG_FORMAT"
   file: "$TEST_LOG"
 EOF
 
@@ -82,7 +87,8 @@ wait_for() {
 }
 
 daemon_pids() { pgrep -f "$MYGRAMDB_BIN.*$TEST_CONFIG"; }
-logged() { grep -qs "\"event\":\"$1\"" "$TEST_LOG"; }
+# shellcheck disable=SC2059 # EVENT is one of the two patterns above.
+logged() { grep -Eqs "$(printf "$EVENT" "$1")" "$TEST_LOG"; }
 stopped() { ! daemon_pids >/dev/null; }
 
 wait_for daemon_pids || fail "daemon grandchild was not observed after the launcher exited"
@@ -92,6 +98,6 @@ kill $(daemon_pids)
 wait_for stopped || fail "the daemon did not stop on SIGTERM"
 
 logged "config_loaded" || fail "lines logged before the configuration was applied are missing"
-if grep -vE '^\{"time":"[^"]+","level":"[a-z]+",.+\}$' "$TEST_LOG" >&2; then
-  fail "the lines above are not JSON objects with a time and a level"
+if grep -vE "$LINE" "$TEST_LOG" >&2; then
+  fail "the lines above are not in the $LOG_FORMAT format"
 fi

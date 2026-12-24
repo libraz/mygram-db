@@ -344,9 +344,8 @@ jsonl: {"time":"2026-12-24T08:43:28.960+09:00","level":"info","event":"server_li
 - `time` is the local time with milliseconds and the UTC offset. `level` is `debug`, `info`, `warning`, `error` or `critical`; the `warn` setting appears as `warning`.
 - `event` names the event and its fields follow as further keys. `message` holds text for a reader and is present only on some lines. A line that has no event carries its whole text in `message`.
 - `time`, `level`, `event` and `message` occur at most once in a line, and no other field uses those names (`src/utils/structured_log.h`).
-- Under `text`, a line logged before the configuration is applied, such as `config_loaded`, keeps its JSON body.
 
-A server run holds its first lines until the configuration sets their format and destination, so a crash or `SIGKILL` between the start of the process and that point loses them.
+A server run holds its first lines, such as `config_loaded`, until the configuration sets their format and destination. They are written in that format, but a crash or `SIGKILL` between the start of the process and that point loses them.
 
 ## `cache`
 

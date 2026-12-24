@@ -11,6 +11,7 @@
 #include <unistd.h>
 
 #include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
@@ -227,6 +228,262 @@ TEST(LogLineFormatterTest, StructuredLineTakesTheFormatInForceWhenItIsWritten) {
   EXPECT_EQ(json::parse(sink->records[0].line)["event"], "built_as_json");
 }
 
+// A line that is built as JSON and written as text, against the same line built as text.
+enum class Kind { kEvent, kMessageSetter, kStringField, kMessageField, kIntField, kDoubleField, kBoolField };
+enum class Position { kFirst, kMiddle, kLast };
+
+constexpr const char* kNone = "";
+constexpr const char* kPlain = "plain";
+constexpr const char* kCommaQuote = R"(a","b)";
+constexpr const char* kColonQuote = R"(a":"b)";
+constexpr const char* kBraces = "{a}{},";
+constexpr const char* kQuote = R"("a")";
+constexpr const char* kBackslashQuote = R"(a\"b)";
+constexpr const char* kTrailingBackslash = R"(C:\dir\)";
+constexpr const char* kNewlineTab = "a\nb\tc";
+constexpr const char* kControl = "a\x01\x1f\x7f\b\f\r";
+constexpr const char* kEmoji = "\xF0\x9F\x98\x80";
+constexpr const char* kLiteralUEscape = R"(\ud83d\ude00\u0041)";
+constexpr const char* kKeyValueLookalike = R"("key":"value")";
+constexpr const char* kEmpty = "";
+
+struct TextRewriteCase {
+  Kind kind;
+  const char* content;
+  Position position;
+};
+
+// Every pair of kind, content and position that a line can hold.
+constexpr TextRewriteCase kTextRewriteCases[] = {
+    {Kind::kEvent, kKeyValueLookalike, Position::kFirst},
+    {Kind::kStringField, kControl, Position::kFirst},
+    {Kind::kMessageSetter, kPlain, Position::kFirst},
+    {Kind::kBoolField, kNone, Position::kLast},
+    {Kind::kMessageSetter, kLiteralUEscape, Position::kLast},
+    {Kind::kStringField, kTrailingBackslash, Position::kLast},
+    {Kind::kIntField, kNone, Position::kFirst},
+    {Kind::kIntField, kNone, Position::kMiddle},
+    {Kind::kIntField, kNone, Position::kLast},
+    {Kind::kMessageField, kNewlineTab, Position::kMiddle},
+    {Kind::kStringField, kQuote, Position::kMiddle},
+    {Kind::kEvent, kNewlineTab, Position::kFirst},
+    {Kind::kMessageField, kEmpty, Position::kFirst},
+    {Kind::kStringField, kEmpty, Position::kLast},
+    {Kind::kBoolField, kNone, Position::kMiddle},
+    {Kind::kDoubleField, kNone, Position::kMiddle},
+    {Kind::kStringField, kLiteralUEscape, Position::kFirst},
+    {Kind::kMessageField, kPlain, Position::kLast},
+    {Kind::kMessageSetter, kCommaQuote, Position::kFirst},
+    {Kind::kMessageField, kColonQuote, Position::kMiddle},
+    {Kind::kDoubleField, kNone, Position::kLast},
+    {Kind::kMessageField, kCommaQuote, Position::kLast},
+    {Kind::kBoolField, kNone, Position::kFirst},
+    {Kind::kStringField, kKeyValueLookalike, Position::kLast},
+    {Kind::kMessageSetter, kQuote, Position::kFirst},
+    {Kind::kStringField, kColonQuote, Position::kLast},
+    {Kind::kMessageSetter, kBackslashQuote, Position::kFirst},
+    {Kind::kStringField, kBackslashQuote, Position::kLast},
+    {Kind::kDoubleField, kNone, Position::kFirst},
+    {Kind::kEvent, kTrailingBackslash, Position::kFirst},
+    {Kind::kEvent, kEmpty, Position::kFirst},
+    {Kind::kMessageField, kBraces, Position::kLast},
+    {Kind::kMessageSetter, kControl, Position::kLast},
+    {Kind::kMessageSetter, kNewlineTab, Position::kLast},
+    {Kind::kMessageField, kKeyValueLookalike, Position::kMiddle},
+    {Kind::kStringField, kEmoji, Position::kLast},
+    {Kind::kMessageField, kControl, Position::kMiddle},
+    {Kind::kEvent, kEmoji, Position::kFirst},
+    {Kind::kStringField, kCommaQuote, Position::kMiddle},
+    {Kind::kMessageSetter, kKeyValueLookalike, Position::kLast},
+    {Kind::kMessageSetter, kColonQuote, Position::kFirst},
+    {Kind::kEvent, kPlain, Position::kFirst},
+    {Kind::kMessageField, kBraces, Position::kFirst},
+    {Kind::kMessageField, kQuote, Position::kLast},
+    {Kind::kMessageField, kLiteralUEscape, Position::kMiddle},
+    {Kind::kMessageSetter, kEmpty, Position::kFirst},
+    {Kind::kStringField, kNewlineTab, Position::kLast},
+    {Kind::kEvent, kQuote, Position::kFirst},
+    {Kind::kStringField, kBraces, Position::kMiddle},
+    {Kind::kStringField, kPlain, Position::kMiddle},
+    {Kind::kMessageField, kBackslashQuote, Position::kMiddle},
+    {Kind::kEvent, kControl, Position::kFirst},
+    {Kind::kEvent, kBackslashQuote, Position::kFirst},
+    {Kind::kMessageSetter, kBraces, Position::kFirst},
+    {Kind::kMessageField, kTrailingBackslash, Position::kMiddle},
+    {Kind::kMessageSetter, kTrailingBackslash, Position::kLast},
+    {Kind::kMessageSetter, kEmoji, Position::kLast},
+    {Kind::kMessageField, kEmoji, Position::kMiddle},
+    {Kind::kStringField, kEmpty, Position::kMiddle},
+    {Kind::kEvent, kLiteralUEscape, Position::kFirst},
+    {Kind::kEvent, kColonQuote, Position::kFirst},
+    {Kind::kEvent, kCommaQuote, Position::kFirst},
+    {Kind::kEvent, kBraces, Position::kFirst},
+};
+
+StructuredLog BuildLine(const TextRewriteCase& param) {
+  StructuredLog line;
+  if (param.kind != Kind::kEvent && param.position != Position::kFirst) {
+    line.Event("before");
+    if (param.kind != Kind::kMessageSetter) {
+      line.Field("before", "a b");
+    }
+  }
+  switch (param.kind) {
+    case Kind::kEvent:
+      line.Event(param.content);
+      break;
+    case Kind::kMessageSetter:
+      line.Message(param.content);
+      break;
+    case Kind::kStringField:
+      line.Field("field", param.content);
+      break;
+    case Kind::kMessageField:
+      line.Field("message", param.content);
+      break;
+    case Kind::kIntField:
+      line.Field("field", -7);
+      break;
+    case Kind::kDoubleField:
+      line.Field("field", -0.5);
+      break;
+    case Kind::kBoolField:
+      line.Field("field", true);
+      break;
+  }
+  if (param.position != Position::kLast) {
+    line.Field("after", 1).Field("last", "a=b");
+  }
+  return line;
+}
+
+class TextRewriteTest : public ::testing::Test {
+ protected:
+  void SetUp() override { LogManager::Instance().SetFormat(LogFormat::JSON); }
+  void TearDown() override { StructuredLog::SetFormat(LogFormat::JSON); }
+
+  /// What follows the level when @p build runs under @p built_as and is written as text.
+  template <typename Build>
+  std::string WrittenAsText(LogFormat built_as, const Build& build) {
+    StructuredLog::SetFormat(built_as);
+    const StructuredLog line = build();
+    StructuredLog::SetFormat(LogFormat::TEXT);
+    sink_->records.clear();
+    StructuredLog(line).Info();
+    const std::string written = sink_->records.at(0).line;
+    return written.substr(written.find("[info] ") + std::string("[info] ").size());
+  }
+
+  template <typename Build>
+  void ExpectSameBytes(const Build& build) {
+    const std::string expected = WrittenAsText(LogFormat::TEXT, build);
+    EXPECT_EQ(WrittenAsText(LogFormat::JSON, build), expected);
+    EXPECT_EQ(WrittenAsText(LogFormat::JSONL, build), expected);
+  }
+
+  std::shared_ptr<RecordingSink> sink_ = std::make_shared<RecordingSink>();
+  mygramdb::testing::ScopedDefaultLogger scope_{std::make_shared<spdlog::logger>("recorder", sink_)};
+};
+
+TEST_F(TextRewriteTest, LineBuiltAsJsonHasTheBytesOfOneBuiltAsText) {
+  for (const auto& param : kTextRewriteCases) {
+    SCOPED_TRACE(::testing::Message() << "kind " << static_cast<int>(param.kind) << " position "
+                                      << static_cast<int>(param.position) << " content " << param.content);
+    ExpectSameBytes([&param] { return BuildLine(param); });
+  }
+}
+
+TEST_F(TextRewriteTest, EmptyLineAndInvalidUtf8HaveTheSameBytes) {
+  ExpectSameBytes([] { return StructuredLog(); });
+  ExpectSameBytes(
+      [] { return StructuredLog().Event("e\xFF").Message("m\xC3").Field("bare", "\xFF").Field("q", "\xE3 "); });
+}
+
+TEST_F(TextRewriteTest, NonFiniteNumberIsTheOneDifference) {
+  for (const double value : {std::nan(""), HUGE_VAL, -HUGE_VAL}) {
+    const auto build = [value] { return StructuredLog().Event("e").Field("ratio", value).Field("next", 1); };
+    const std::string eol = spdlog::details::os::default_eol;
+    EXPECT_EQ(WrittenAsText(LogFormat::JSON, build), "event=e ratio=null next=1" + eol);
+    EXPECT_EQ(WrittenAsText(LogFormat::TEXT, build), "event=e ratio=" + std::to_string(value) + " next=1" + eol);
+  }
+}
+
+TEST_F(TextRewriteTest, BodyThatDoesNotSplitIsWrittenUnchanged) {
+  const auto build = [] { return StructuredLog().Event("e").Field("a\"b", 1); };
+  EXPECT_EQ(WrittenAsText(LogFormat::JSON, build),
+            std::string(R"({"event":"e","a"b":1})") + spdlog::details::os::default_eol);
+}
+
+TEST_F(TextRewriteTest, OnlyWhatTheBuilderWritesIsRewritten) {
+  StructuredLog().Info();
+  const spdlog::source_loc source = sink_->records.at(0).message.source;
+  EXPECT_EQ(StructuredLog::TextFromJsonBody(source, R"({"a":"b","n":1})"), "a=b n=1");
+  for (const char* body : {
+           "",
+           "text",
+           "{",
+           R"({"a)",
+           R"({"a")",
+           R"({"a":)",
+           R"({"a":"b)",
+           R"({"a":"b\)",
+           R"({"a":"b\"})",
+           R"({"a":"b")",
+           R"({"a":"b",)",
+           R"({"a":"b",})",
+           R"({"a":"b"}})",
+           R"({"a":"b"} )",
+           R"({"a":"b" ,"c":1})",
+           R"({"a": 1})",
+           R"({"a":})",
+           R"({"a":nan})",
+           R"({"a":[1,2]})",
+           R"({"a":{"b":1}})",
+           R"({a:1})",
+           R"({"a":"\/"})",
+           R"({"a":"\q"})",
+           R"({"a":"\u0041"})",
+           R"({"a":"\u000a"})",
+           R"({"a":"\u001F"})",
+           R"({"a":"\u00"})",
+           R"({"a":"\ud83d\ude00"})",
+           "{\"a\":\"b\nc\"}",
+           "{\"a\":\"\xFF\"}",
+       }) {
+    EXPECT_EQ(StructuredLog::TextFromJsonBody(source, body), std::nullopt) << body;
+  }
+}
+
+TEST_F(TextRewriteTest, RealSourceLocationIsNeverTakenForAStructuredLine) {
+  const std::string body = R"({"a":"b"})";
+  StructuredLog().Message("m").Info();
+  const spdlog::source_loc tag = sink_->records.at(0).message.source;
+  const spdlog::source_loc tag_with_line{tag.filename, 42, tag.funcname};
+  const spdlog::source_loc real{__FILE__, __LINE__, "message"};
+  const spdlog::source_loc same_text{"json", 0, "message"};
+  StructuredLog::SetFormat(LogFormat::TEXT);
+
+  EXPECT_TRUE(StructuredLog::IsJsonObject(tag));
+  for (const auto& source : {tag_with_line, real, same_text}) {
+    EXPECT_FALSE(StructuredLog::IsJsonObject(source));
+    EXPECT_EQ(StructuredLog::TextFromJsonBody(source, body), std::nullopt);
+    sink_->records.clear();
+    spdlog::log(source, spdlog::level::info, "{}", body);
+    EXPECT_NE(sink_->records.at(0).line.find(body), std::string::npos) << sink_->records.at(0).line;
+  }
+}
+
+TEST_F(TextRewriteTest, NoPatternPrintsTheTag) {
+  StructuredLog().Event("e").Message("m").Info();
+  const auto& message = sink_->records.at(0).message;
+  // Every location flag of spdlog, and its default pattern.
+  spdlog::pattern_formatter location("[%@%g%s%#%!]", spdlog::pattern_time_type::local, "");
+  spdlog::memory_buf_t formatted;
+  location.format(message, formatted);
+  EXPECT_EQ(std::string(formatted.data(), formatted.size()), "[]");
+  EXPECT_NE(sink_->records.at(0).line.find("] [info] {"), std::string::npos) << sink_->records.at(0).line;
+}
+
 TEST(LogLineFormatterTest, TimeIsTheMessageTimeWithItsUtcOffset) {
   auto sink = std::make_shared<RecordingSink>();
   mygramdb::testing::ScopedDefaultLogger scope(std::make_shared<spdlog::logger>("recorder", sink));
@@ -296,6 +553,15 @@ TEST_F(LogHoldTest, HeldLinesTakeTheConfiguredFormatInOrderWithTheirOwnTime) {
     EXPECT_GE(sink_->records[index].message.time, before);
     EXPECT_LE(sink_->records[index].message.time, after);
   }
+}
+
+TEST_F(LogHoldTest, HeldStructuredLineIsWrittenAsText) {
+  ScopedLogHold hold;
+  StructuredLog().Event("held").Field("path", "/a b").Info();
+  LogManager::Instance().SetFormat(LogFormat::TEXT);
+
+  ASSERT_EQ(sink_->records.size(), 1U);
+  EXPECT_NE(sink_->records[0].line.find("] event=held path=\"/a b\""), std::string::npos) << sink_->records[0].line;
 }
 
 TEST_F(LogHoldTest, HoldThatEndsWithoutAFormatWritesTheDefaultShape) {

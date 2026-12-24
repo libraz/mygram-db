@@ -617,6 +617,24 @@ TEST(RuntimeVariableManagerTest, SetLoggingFormatJsonlChangesTheNextLine) {
   EXPECT_EQ(manager->GetAllVariables("logging.format")["logging.format"].value, "jsonl");
 }
 
+TEST(RuntimeVariableManagerTest, SetLoggingFormatTextAlsoReachesALineAlreadyBuilt) {
+  std::ostringstream output;
+  mygramdb::testing::ScopedDefaultLogger scope(
+      std::make_shared<spdlog::logger>("text_switch", std::make_shared<spdlog::sinks::ostream_sink_mt>(output)));
+  LogManager::Instance().SetFormat(LogFormat::JSON);
+  auto manager = std::move(*RuntimeVariableManager::Create(CreateTestConfig()));
+  const StructuredLog built_before = StructuredLog().Event("before").Field("path", "a b");
+
+  ASSERT_TRUE(manager->SetVariable("logging.format", "text"));
+  output.str("");
+  StructuredLog().Event("after").Field("path", "a b").Info();
+  StructuredLog(built_before).Info();
+  LogManager::Instance().SetFormat(LogFormat::JSON);
+
+  EXPECT_NE(output.str().find("[info] event=after path=\"a b\""), std::string::npos) << output.str();
+  EXPECT_NE(output.str().find("[info] event=before path=\"a b\""), std::string::npos) << output.str();
+}
+
 /**
  * @brief SET refuses a value the operator --schema forbids, as the loader would
  */
