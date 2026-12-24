@@ -65,37 +65,37 @@ Full-text search. Request body must be a JSON object; `Content-Type` must be `ap
 | `highlight` | object | no | — | `ParseHighlightFromJson` |
 | `fuzzy` | integer | no | — | Must be an integer; must be `1` or `2` |
 
-Every citation in this table is `src/server/http_server.cpp` unless the cell names another file.
+The values of `mode`, `filters`, `sort`, `highlight` and `fuzzy` are parsed in `src/server/http_query_request.cpp`; the other checks in this table are in `src/server/http_server.cpp` unless the cell names another file.
 
 Unknown fields are ignored on this route (there is no allowlist check; contrast `/optimize`, `src/server/http_server.cpp`).
 
-**`filters`** accepts two shapes per column (`src/server/http_server.cpp`):
+**`filters`** accepts two shapes per column (`src/server/http_query_request.cpp`):
 
-- `{"col": <scalar>}` — operator defaults to `EQ` (`src/server/http_server.cpp`).
-- `{"col": {"op": "<OP>", "value": <scalar>}}` — `op` defaults to `"EQ"` when absent (`src/server/http_server.cpp`); parsed by `QueryParser::ParseFilterOp` (`src/query/query_parser_clauses.cpp`). An operator other than `IS NULL` / `IS NOT NULL` without `value` is `Missing filter value for column: <col>` (3006).
+- `{"col": <scalar>}` — operator defaults to `EQ` (`src/server/http_query_request.cpp`).
+- `{"col": {"op": "<OP>", "value": <scalar>}}` — `op` defaults to `"EQ"` when absent (`src/server/http_query_request.cpp`); parsed by `QueryParser::ParseFilterOp` (`src/query/query_parser_clauses.cpp`). An operator other than `IS NULL` / `IS NOT NULL` without `value` is `Missing filter value for column: <col>` (3006).
 - `{"col": {"op": "IS NULL"}}` / `{"col": {"op": "IS NOT NULL"}}` — presence conditions, with the TCP meaning (`spec/tcp-commands.md` §9.2). `op` is matched case-insensitively with exactly one ASCII space between words and none around them, so `"IS  NULL"`, `" IS NULL"` and `"ISNULL"` are `Invalid filter operator: <op>` (3006). Any `value` key, including `null`, is `Filter operator IS NULL does not take a value for column: <col>` (3006; `IS NOT NULL` in the message for that operator).
 
 Caps applied to `filters`:
 
 | Rule | Limit | Citation |
 |---|---|---|
-| Number of conditions | ≤ 64 (`QueryParser::kMaxTermCount`) | `ParseFiltersFromJson`, `src/server/http_server.cpp` |
-| Column name | `IsSafeColumnName`: 1–128 bytes of `[A-Za-z0-9_.$-]` (`src/query/query_parser.cpp`) | `QueryParser::ValidateFilterCondition` (`src/query/query_parser.cpp`), shared with the TCP `FILTER` clause. On the HTTP surface the column is rejected earlier, by `ParseFiltersFromJson` (`src/server/http_server.cpp`), with the same `kQueryInvalidFilter` |
-| Value type | string, integer, float, boolean only (`JsonFilterValueToString`) | `src/server/http_server.cpp` |
+| Number of conditions | ≤ 64 (`QueryParser::kMaxTermCount`) | `ParseFiltersFromJson`, `src/server/http_query_request.cpp` |
+| Column name | `IsSafeColumnName`: 1–128 bytes of `[A-Za-z0-9_.$-]` (`src/query/query_parser.cpp`) | `QueryParser::ValidateFilterCondition` (`src/query/query_parser.cpp`), shared with the TCP `FILTER` clause. On the HTTP surface the column is rejected earlier, by `ParseFiltersFromJson` (`src/server/http_query_request.cpp`), with the same `kQueryInvalidFilter` |
+| Value type | string, integer, float, boolean only (`JsonFilterValueToString`) | `src/server/http_query_request.cpp` |
 | Value length | ≤ 1024 bytes (`kMaxFilterValueLength`) | `QueryParser::ValidateFilterCondition`, shared with the TCP `FILTER` clause |
 
-Non-string filter values are coerced to strings: integers via `std::to_string(int64_t)`, floats via `nlohmann::json::dump()` (shortest round-trip representation), booleans to `"1"`/`"0"` (`src/server/http_server.cpp`). Because `filters` is a JSON object, at most one condition per column can be expressed.
+Non-string filter values are coerced to strings: integers via `std::to_string(int64_t)`, floats via `nlohmann::json::dump()` (shortest round-trip representation), booleans to `"1"`/`"0"` (`src/server/http_query_request.cpp`). Because `filters` is a JSON object, at most one condition per column can be expressed.
 
-**`sort`** (`src/server/http_server.cpp`):
+**`sort`** (`src/server/http_query_request.cpp`):
 
 | Field | Type | Required | Validation |
 |---|---|---|---|
 | `column` | string | no | `QueryParser::IsSafeSortColumn` — `_score` or `IsSafeColumnName` — shared with the TCP `SORT` clause |
 | `order` | string | no | `QueryParser::ParseSortOrder` — `ASC`/`DESC`, ASCII-case-insensitive; default `DESC` — shared with the TCP `SORT` clause |
 
-Omitting `column` orders by the primary key, mirroring the TCP shorthand `SORT ASC` / `SORT DESC` (`ParseSortFromJson`, `src/server/http_server.cpp`). A named column is passed through as written and resolved by `ResultSorter`, which accepts the primary-key column name as well as any filter column (`src/query/result_sorter.cpp`).
+Omitting `column` orders by the primary key, mirroring the TCP shorthand `SORT ASC` / `SORT DESC` (`ParseSortFromJson`, `src/server/http_query_request.cpp`). A named column is passed through as written and resolved by `ResultSorter`, which accepts the primary-key column name as well as any filter column (`src/query/result_sorter.cpp`).
 
-**`highlight`** (`src/server/http_server.cpp`):
+**`highlight`** (`src/server/http_query_request.cpp`):
 
 | Field | Type | Default | Range | Citation |
 |---|---|---|---|---|
@@ -104,12 +104,12 @@ Omitting `column` orders by the primary key, mirroring the TCP shorthand `SORT A
 | `snippet_length` | integer | `100` | `kMinSnippetLength`–`kMaxSnippetLength` (1–10000), shared with `HIGHLIGHT SNIPPET_LEN` | `ParseHighlightUint` |
 | `max_fragments` | integer | `3` | `kMinHighlightFragments`–`kMaxHighlightFragments` (1–100), shared with `HIGHLIGHT MAX_FRAGMENTS` | `ParseHighlightUint` |
 
-Every citation in this table is `src/server/http_server.cpp`. The defaults are the member initializers of `query::HighlightOptions` (`src/query/query_parser.h`), so an omitted field takes the same value the TCP `HIGHLIGHT` clause leaves in place.
+Every citation in this table is `src/server/http_query_request.cpp`. The defaults are the member initializers of `query::HighlightOptions` (`src/query/query_parser.h`), so an omitted field takes the same value the TCP `HIGHLIGHT` clause leaves in place.
 
 ### Query construction
 
-- `mode: "literal"` (default): the request is turned into the text command `SEARCH "<identity>" "<escaped q>"` and run through `QueryParser::Parse`. Both the identity and `q` are quoted by `QueryParser::QuoteSearchLiteral`, the escaper the parser itself uses to re-emit a quoted token (`src/query/query_parser_commands.cpp`), so no character in either splits into extra tokens (`src/server/http_server.cpp`). A parser error is returned as 400 with the parser's own error code; an identity holding a comma is one, as on TCP. The identity is replaced by the resolved `<database>.<table>` key before the query runs.
-- `mode: "boolean"`: the command is `SEARCH "<identity>" <q>` with `q` unquoted, run through `QueryParser::Parse` like the TCP command. A `q` that carries a clause a body field already owns (`FILTER`, `SORT`, `LIMIT`, `OFFSET`, `HIGHLIGHT`, `FUZZY`) is rejected with 400 `kQuerySyntaxError` (`src/server/http_server.cpp`).
+- `mode: "literal"` (default): the request is turned into the text command `SEARCH "<identity>" "<escaped q>"` and run through `QueryParser::Parse`. Both the identity and `q` are quoted by `QueryParser::QuoteSearchLiteral`, the escaper the parser itself uses to re-emit a quoted token (`src/query/query_parser_commands.cpp`), so no character in either splits into extra tokens (`src/server/http_query_request.cpp`). A parser error is returned as 400 with the parser's own error code; an identity holding a comma is one, as on TCP. The identity is replaced by the resolved `<database>.<table>` key before the query runs.
+- `mode: "boolean"`: the command is `SEARCH "<identity>" <q>` with `q` unquoted, run through `QueryParser::Parse` like the TCP command. A `q` that carries a clause a body field already owns (`FILTER`, `SORT`, `LIMIT`, `OFFSET`, `HIGHLIGHT`, `FUZZY`) is rejected with 400 `kQuerySyntaxError` (`src/server/http_query_request.cpp`).
 - `q` absent: the command is `SEARCH "<identity>"` with no search text, whatever `mode` says (`mode` is still validated). The rows covered, the cache bypass and the clauses refused without search text are those of the TCP command (`spec/tcp-commands.md` §8.1, *Queries without search text*).
 
 After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, highlight and fuzzy, refuses `highlight`, `fuzzy` and `sort.column: "_score"` on a query without search text (`QueryParser::ValidateTextlessClauses`, shared with TCP, in that order), then validates the assembled query against `api.max_query_length` via `QueryParser::ValidateQueryLength` (`src/server/http_server.cpp`, `src/query/query_parser.cpp`). This is the only length check on the route, and it counts code points, not bytes (`src/query/query_parser.cpp`).
@@ -143,9 +143,9 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 
 | Status | Condition | `error_code` | Citation |
 |---|---|---|---|
-| 400 | Invalid JSON body, or nesting deeper than 32 levels | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
-| 400 | Body is not a JSON object | `kQuerySyntaxError` (3000) | `ParseHttpJsonBody`, `src/server/http_server.cpp` |
-| 400 | Non-string `q`, bad `mode` | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp` |
+| 400 | Invalid JSON body, or nesting deeper than 32 levels | `kQuerySyntaxError` (3000) | `src/server/http_query_request.cpp` |
+| 400 | Body is not a JSON object | `kQuerySyntaxError` (3000) | `ParseHttpJsonBody`, `src/server/http_query_request.cpp` |
+| 400 | Non-string `q`, bad `mode` | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp`, `src/server/http_query_request.cpp` |
 | 400 | `q` contains `\r`/`\n`/`\0` | `kQueryInvalidToken` (3001) | `src/server/http_server.cpp` |
 | 400 | `q` present but empty or only whitespace — `Field 'q' must be non-empty` | `kQuerySyntaxError` (3000) | `HttpServer::ValidateHttpQueryText`, `src/server/http_server.cpp` |
 | 400 | `highlight` / `fuzzy` without `q` — `HIGHLIGHT requires search text` / `FUZZY requires search text` | `kQuerySyntaxError` (3000), matching TCP | `QueryParser::ValidateTextlessClauses`, `src/query/query_parser_commands.cpp` |
@@ -154,10 +154,10 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | 400 | `limit` is not an integer or is below 1 | `kQueryInvalidLimit` (3008) | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
 | 400 | `limit` exceeds 1000 | `kQuerySyntaxError` (3000), matching TCP | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
 | 400 | Bad `offset` | `kQueryInvalidOffset` (3009) | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
-| 400 | `filters` not an object / bad condition | `kQueryInvalidFilter` (3006) | `HttpServer::ApplyHttpQueryOptions` and `ParseFiltersFromJson`, `src/server/http_server.cpp` |
-| 400 | More than 64 filter conditions | `kQuerySyntaxError` (3000), matching TCP | `ParseFiltersFromJson`, `src/server/http_server.cpp` |
-| 400 | Bad `sort` | `kQueryInvalidSort` (3007) | `ParseSortFromJson`, `src/server/http_server.cpp` |
-| 400 | Bad `highlight` / `fuzzy` | `kQuerySyntaxError` (3000) | `ParseHighlightFromJson` / `ParseFuzzyFromJson`, `src/server/http_server.cpp` |
+| 400 | `filters` not an object / bad condition | `kQueryInvalidFilter` (3006) | `HttpServer::ApplyHttpQueryOptions` and `ParseFiltersFromJson`, `src/server/http_server.cpp`, `src/server/http_query_request.cpp` |
+| 400 | More than 64 filter conditions | `kQuerySyntaxError` (3000), matching TCP | `ParseFiltersFromJson`, `src/server/http_query_request.cpp` |
+| 400 | Bad `sort` | `kQueryInvalidSort` (3007) | `ParseSortFromJson`, `src/server/http_query_request.cpp` |
+| 400 | Bad `highlight` / `fuzzy` | `kQuerySyntaxError` (3000) | `ParseHighlightFromJson` / `ParseFuzzyFromJson`, `src/server/http_query_request.cpp` |
 | 400 | `HIGHLIGHT` requested but normalized text storage is off | `kNotImplemented` (4) | `HttpServer::HandleSearch`, `src/server/http_server.cpp` |
 | 400 | `sort._score` with BM25 disabled | `kQueryInvalidSort` (3007) | `src/server/search_ordering.cpp` |
 | 400 | `sort._score` with normalized text storage off | `kNotImplemented` (4) | `src/server/search_ordering.cpp` |
@@ -215,11 +215,11 @@ Facet value counts. Body parsing and table resolution are those of `/search` (`H
 | `offset` | integer | no | `0` | Same rules as `/search` |
 | `filters` | object | no | — | Same rules as `/search` |
 
-Every citation in this table is `src/server/http_server.cpp`.
+The values of `mode` and `filters` are parsed in `src/server/http_query_request.cpp`; every other citation in this table is `src/server/http_server.cpp`.
 
 `sort`, `highlight` and `fuzzy` are rejected with `kQuerySyntaxError` / 400 (`src/server/http_server.cpp`).
 
-The facet query is built exactly as for `/search`: the command `FACET "<identity>" <column> [<q>]` is run through `QueryParser::Parse`, with `q` quoted in literal mode and passed unquoted in boolean mode, where the same clause-keyword rejection applies (`src/server/http_server.cpp`).
+The facet query is built exactly as for `/search`: the command `FACET "<identity>" <column> [<q>]` is run through `QueryParser::Parse`, with `q` quoted in literal mode and passed unquoted in boolean mode, where the same clause-keyword rejection applies (`src/server/http_query_request.cpp`).
 
 `limit`/`offset` are applied to the *value list*, after `total_count` has been recorded (`src/server/search_pipeline.cpp`).
 
@@ -635,7 +635,7 @@ The body must be a JSON object (`src/server/http_server.cpp`) and **any field ot
 | 503 | No optimize callback wired | `kServerInitMissingDependency` (6026) |
 | 503 | Any other `ERROR` frame from the callback: `SYNC` in flight (4011), another long operation, critical or insufficient memory (6030), shutdown (6027), no configured table (4007), catalog missing (4008) | the frame's own code |
 
-Every row in this table is implemented in `src/server/http_server.cpp`. The body carries the handler's own code and message in every case.
+The JSON text is parsed in `src/server/http_query_request.cpp`; every other row in this table is implemented in `src/server/http_server.cpp`. The body carries the handler's own code and message in every case.
 
 ---
 
@@ -773,7 +773,7 @@ By error-code range (ranges from the project's error taxonomy, `src/utils/error.
 
 The TCP surface is normative. Remaining differences are listed below; shared validation errors and HTTP status mapping are described in the route tables above.
 
-In every table of this section, a citation in the *HTTP behaviour* column is `src/server/http_server.cpp` unless the cell names another file.
+In every table of this section, the *HTTP behaviour* column describes the HTTP server unless the cell names another file: request bodies are parsed in `src/server/http_query_request.cpp`, and everything else is in `src/server/http_server.cpp`.
 
 ### Authentication and authorization
 
