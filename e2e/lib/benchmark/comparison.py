@@ -95,15 +95,15 @@ class ComparisonOrchestrator:
 
 
 def _average_results(r1: BenchmarkResult, r2: BenchmarkResult) -> BenchmarkResult:
-    """Average two benchmark results to eliminate order bias.
+    """Pool two benchmark results to eliminate order bias.
 
-    Combines all timing samples, sums query counts, averages total time.
+    Samples, query counts and elapsed time all add up, so the rate stays that of one round.
     """
     return BenchmarkResult(
         total_queries=r1.total_queries + r2.total_queries,
         successful=r1.successful + r2.successful,
         failed=r1.failed + r2.failed,
-        total_time_ms=(r1.total_time_ms + r2.total_time_ms) / 2.0,
+        total_time_ms=r1.total_time_ms + r2.total_time_ms,
         times=r1.times + r2.times,
         errors=r1.errors + r2.errors,
     )
