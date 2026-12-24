@@ -61,7 +61,7 @@ HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which use
 | 2 | `kInvalidArgument` | Invalid argument provided | `TCP+`, `HTTP`, `internal` | `src/server/handlers/admin_handler.cpp`, `src/utils/safe_path.cpp`, `src/index/bm25_scorer.cpp`. Not emitted by `SET`: the runtime-variable path reports through the Configuration range (1004, 1008, 1009) |
 | 3 | `kOutOfRange` | Value out of range | `unreferenced` | — |
 | 4 | `kNotImplemented` | Feature not implemented | `TCP+`, `HTTP` | `src/server/handlers/replication_handler.cpp`, `src/server/response_formatter.cpp`, `src/server/http_server.cpp` |
-| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` |
+| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_filters.cpp`, `src/server/search_pipeline.cpp` |
 | 6 | `kIOError` | I/O error (file read/write) | `internal` — startup configuration | `src/app/configuration_manager.cpp`, `src/app/application.cpp` |
 | 7 | `kPermissionDenied` | Permission denied | `TCP+` (AUTH), `HTTP` (CIDR allow-list, bearer token), `internal` (privilege drop, MySQL grants) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/app/application.cpp` |
 | 8 | `kNotFound` | Resource not found | `TCP+` | `src/server/sync_operation_manager.cpp`, `src/server/handlers/admin_handler.cpp`. A document lookup that finds nothing reports 4004 instead |

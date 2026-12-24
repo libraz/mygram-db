@@ -18,7 +18,7 @@ configuration file, and nothing else. Neither one constrains the other.
 | Surface | `FILTER` clause on TCP, the `filters` object on HTTP | `tables[].required_filters` in the configuration file |
 | Question answered | Which of the already-indexed documents does this query return? | Which rows are in the index at all? |
 | Evaluated | Per request, in memory | Twice: once as SQL in the initial-load `SELECT`, once in C++ per binlog row event |
-| Value comparison sites | `ApplyFilters`, `ApplyFiltersWithBitmap`, `FilterBitmapCandidates` (`src/server/search_pipeline.cpp`), `FilterIndex` (`src/storage/filter_index.cpp`) | Both sites render one `RequiredFilterPredicate` (`src/mysql/required_filter_predicate.h`): `BuildInitialLoadSelectQuery` calls `SqlPredicate` (`src/loader/initial_loader.cpp`), `BinlogFilterEvaluator::CompareFilterValue` calls `Matches` (`src/mysql/binlog_filter_evaluator.cpp`) |
+| Value comparison sites | `ApplyFilters`, `ApplyFiltersWithBitmap`, `FilterBitmapCandidates` (`src/server/search_filters.cpp`), `FilterIndex` (`src/storage/filter_index.cpp`) | Both sites render one `RequiredFilterPredicate` (`src/mysql/required_filter_predicate.h`): `BuildInitialLoadSelectQuery` calls `SqlPredicate` (`src/loader/initial_loader.cpp`), `BinlogFilterEvaluator::CompareFilterValue` calls `Matches` (`src/mysql/binlog_filter_evaluator.cpp`) |
 | Operator set | `=` `!=` `>` `>=` `<` `<=` `IS NULL` `IS NOT NULL` (`src/query/query_parser.h`) | `=` `!=` `<` `>` `<=` `>=` `IS NULL` `IS NOT NULL` (`src/config/config-schema.json`) |
 | Type declaration | Not declared per filter; the comparison is dispatched on the type the value was stored as | Declared per filter as `type` (`src/config/config-schema.json`) |
 
@@ -28,7 +28,7 @@ independently — the same column may be used by both, with different results, b
 comparison rules differ (sections 2 and 3).
 
 Both features conjoin their conditions. Query filters are ANDed
-(`src/server/search_pipeline.cpp`);
+(`src/server/search_filters.cpp`);
 required filters are ANDed both in the emitted SQL (`src/loader/initial_loader.cpp`)
 and in the evaluator (`src/mysql/binlog_filter_evaluator.cpp`).
 
@@ -39,13 +39,13 @@ and in the evaluator (`src/mysql/binlog_filter_evaluator.cpp`).
 ### 2.1 The two paths and how one is chosen
 
 Every call site routes through `ApplyFiltersWithBitmap` or, for a query without search text,
-`FilterBitmapCandidates` (`src/server/search_pipeline.cpp`). Both evaluate each condition by
+`FilterBitmapCandidates` (`src/server/search_filters.cpp`). Both evaluate each condition by
 one of two strategies that decide every row by the same rule:
 
 | Path | Mechanism |
 |---|---|
 | **Bitmap** | Each condition selects a bitmap from the filter index, which is then intersected with the candidate set (`=`, `>`, `>=`, `<`, `<=`, `IS NOT NULL`) or subtracted from it (`!=`, `IS NULL`). `=`/`!=` OR the bitmaps of the stored values equal to the filter value, at most one per stored type (`FilterIndex::OrEqualBitmapInto`, `src/storage/filter_index_range.cpp`); the ordering operators OR the bitmaps of the stored values satisfying the operator, solved per stored type (`FilterIndex::OrRangeBitmapInto`, `src/storage/filter_index_range.cpp`); the presence operators use the column's presence bitmap (`FilterIndex::OrPresentBitmapInto`) |
-| **Per document** | Fetches each candidate's stored values and compares them with the filter value, dispatching on the stored type (`ApplyFilters`, `src/server/search_pipeline.cpp`). `=`/`!=` go through `FilterValueEquals` and the ordering operators through `FilterValueMatchesRange` (`src/storage/filter_index_range.cpp`), the rules the bitmap path applies |
+| **Per document** | Fetches each candidate's stored values and compares them with the filter value, dispatching on the stored type (`ApplyFilters`, `src/server/search_filters.cpp`). `=`/`!=` go through `FilterValueEquals` and the ordering operators through `FilterValueMatchesRange` (`src/storage/filter_index_range.cpp`), the rules the bitmap path applies |
 
 Both functions choose the same way. Every `=`, `!=`, `IS NULL` and `IS NOT NULL` condition
 takes the bitmap path first. The ordering operators follow on the candidates that survive: per
@@ -63,7 +63,7 @@ rather than clearing it (`src/storage/document_store_persistence.cpp`), so `GetF
 
 The filter value arrives as an unstructured string on both surfaces. It is converted once per
 request, before the candidate loop, into every interpretation it admits
-(`src/server/search_pipeline.cpp`). Each interpretation is produced by `ConvertFilterValue`
+(`src/server/search_filters.cpp`). Each interpretation is produced by `ConvertFilterValue`
 (`src/storage/filter_value_conversion.cpp`), the same function that converts column values at initial load
 and in replication, called with the type named below:
 
@@ -122,7 +122,7 @@ any per-type special case:
   which additionally accepts `HH:MM:SS` (`src/mysql/required_filter_predicate.cpp`).
 - **A filter naming an unindexed column returns no rows for `=`, the ordering operators and
   `IS NOT NULL`, and all rows for `!=` and `IS NULL`.** On the per-document path the value
-  reads back as absent and is treated as NULL (`src/server/search_pipeline.cpp`); on the
+  reads back as absent and is treated as NULL (`src/server/search_filters.cpp`); on the
   bitmap path the column lookup fails and the selected bitmap stays empty (`src/storage/filter_index.cpp`, `src/storage/filter_index_range.cpp`).
 - **No query filter comparison uses a tolerance.** `=`/`!=` on a `double` compare object
   representations (2.4); the ordering operators compare exactly in the stored type's class
@@ -142,7 +142,7 @@ identical to the filter value's 64 bits.
 
 **Per-document path.** `FilterValueEquals` compares the bytes of the two `double`s
 (`src/storage/filter_index_range.cpp`). It decides `=` and, negated, `!=`
-(`src/server/search_pipeline.cpp`). The ordering operators do not go through it and compare
+(`src/server/search_filters.cpp`). The ordering operators do not go through it and compare
 numerically (`FilterValueMatchesRange`, `src/storage/filter_index_range.cpp`).
 
 The two paths therefore agree, and both differ from IEEE 754 `==` in two places:
@@ -169,7 +169,7 @@ representable: a column storing the result of `0.1 + 0.2` is not matched by the 
 with a stored value. The bitmap path subtracts or intersects the column's presence bitmap
 (`FilterIndex::OrPresentBitmapInto`, `src/storage/filter_index.cpp`); the per-document path
 tests whether the fetched value is absent or `std::monostate`
-(`src/server/search_pipeline.cpp`). Both decide the same rows.
+(`src/server/search_filters.cpp`). Both decide the same rows.
 
 A document has no stored value when the MySQL value is NULL and when the value could not be
 converted to the configured type at ingest, because that value is omitted from the filter
