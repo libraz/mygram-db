@@ -8,6 +8,7 @@ add_executable(query_parser_test
   query_parser_null_filter_test.cpp
   query_parser_textless_test.cpp
   query_parser_parentheses_test.cpp
+  query_parser_paging_test.cpp
 )
 
 target_link_libraries(query_parser_test
