@@ -71,7 +71,7 @@ constexpr uint32_t kDefaultClientTimeoutMs = 5000;
 constexpr uint32_t kMaxClientRecvBufferSize = 16U * 1024U * 1024U;
 constexpr uint64_t kDefaultMaxClientResponseBytes = 64ULL * 1024ULL * 1024ULL;
 
-// Linux: MSG_NOSIGNAL suppresses SIGPIPE per-call. macOS lacks MSG_NOSIGNAL;
+// MSG_NOSIGNAL suppresses SIGPIPE per-call. Where the SDK does not define it,
 // SO_NOSIGPIPE is set on the socket instead (see ApplyPostConnectSocketOptions).
 #ifdef MSG_NOSIGNAL
 constexpr int kSendFlags = MSG_NOSIGNAL;
