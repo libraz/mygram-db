@@ -109,6 +109,14 @@ class TcpServer {
   mygram::utils::Expected<void, mygram::utils::Error> Start(BeforeAcceptCallback before_accept);
 
   /**
+   * @brief Refuse new long-running operations and ask the running ones to end.
+   *
+   * Stop() does this itself. A caller that stops another surface first calls it
+   * beforehand, because that surface waits for the operations it carries.
+   */
+  void BeginShutdown();
+
+  /**
    * @brief Stop server
    */
   mygram::utils::Expected<void, mygram::utils::Error> Stop();

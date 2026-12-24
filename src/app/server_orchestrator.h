@@ -143,6 +143,7 @@ using LatestGtidProvider = std::function<Expected<std::string, mygram::utils::Er
  * already stopped.
  */
 struct ServerShutdownActions {
+  std::function<void()> begin_shutdown;  ///< Runs first: stopping the HTTP server waits for its requests
   std::function<void()> stop_http_server;
   std::function<Expected<void, mygram::utils::Error>()> stop_tcp_server;
   std::function<void()> stop_binlog_reader;

@@ -369,6 +369,16 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
   return {};
 }
 
+void TcpServer::BeginShutdown() {
+  operation_coordinator_.BlockNewOperationsForShutdown(&shutdown_in_progress_);
+
+#ifdef USE_MYSQL
+  if (sync_manager_) {
+    sync_manager_->RequestShutdown();
+  }
+#endif
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
@@ -384,13 +394,7 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
   // this, a worker that captured replication_was_running=true at entry will
   // call binlog_reader_->Start() during shutdown, racing the binlog_reader_
   // destructor that is about to run after Stop() returns.
-  operation_coordinator_.BlockNewOperationsForShutdown(&shutdown_in_progress_);
-
-#ifdef USE_MYSQL
-  if (sync_manager_) {
-    sync_manager_->RequestShutdown();
-  }
-#endif
+  BeginShutdown();
 
   // A token remains active until an operation has stopped using its shared
   // dependencies. In particular, DUMP SAVE transfers its token to the worker

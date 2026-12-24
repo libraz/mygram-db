@@ -18,9 +18,12 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <deque>
+#include <functional>
+#include <future>
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -31,6 +34,7 @@
 #include "client/mygramclient.h"
 #include "client/mygramclient_c.h"
 #include "config/config.h"
+#include "index/index.h"
 #include "mysql/binlog_reader_interface.h"
 #include "server/http_server.h"
 #include "server/response_formatter.h"
@@ -41,6 +45,18 @@
 using json = nlohmann::json;
 
 namespace mygramdb {
+namespace index {
+
+/// Index grants this name access to its optimization hook.
+class OptimizeConcurrencyTest {
+ public:
+  static void SetPublishHook(Index& index, std::function<void()> hook) {
+    index.before_batch_optimization_publish_hook_for_test_ = std::move(hook);
+  }
+};
+
+}  // namespace index
+
 namespace server {
 
 namespace {
@@ -552,6 +568,105 @@ TEST_F(HttpTcpConsistencyTest, OptimizeReportsABusyServerBeforeAnUnknownTable) {
 }
 
 // HTTP asks the handler before judging the table, and passes a 6030 refusal through as 503.
+/// Shuts the servers down while the first of several batches of an OPTIMIZE is held.
+class OptimizeShutdownTest : public HttpTcpConsistencyTest {
+ protected:
+  static constexpr std::chrono::seconds kWaitLimit{10};
+
+  void SetUp() override {
+    HttpTcpConsistencyTest::SetUp();
+    if (IsSkipped() || HasFatalFailure()) {
+      return;
+    }
+    // Every two-character term over this alphabet is more than one batch.
+    const std::string alphabet = "abcdefghijklmnopqrstuvwxyz0123456789";
+    index::DocId doc_id = 1000;
+    for (const char first : alphabet) {
+      for (const char second : alphabet) {
+        table_ctx_.index->AddDocument(doc_id++, std::string{first, second});
+      }
+    }
+    index::OptimizeConcurrencyTest::SetPublishHook(*table_ctx_.index, [this] {
+      if (batches_.fetch_add(1) == 0) {
+        held_.set_value();
+        released_.wait_for(kWaitLimit);
+      }
+    });
+  }
+
+  void TearDown() override {
+    ReleaseBatch();
+    HttpTcpConsistencyTest::TearDown();
+  }
+
+  void ReleaseBatch() {
+    if (!released_once_) {
+      released_once_ = true;
+      release_.set_value();
+    }
+  }
+
+  /// Starts the shutdown the way the application orders it.
+  std::future<bool> BeginShutdown() {
+    return std::async(std::launch::async, [this] {
+      tcp_server_->BeginShutdown();
+      http_server_->Stop();
+      return tcp_server_->Stop().has_value();
+    });
+  }
+
+  bool WaitUntilOperationsAreRefused() {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+    while (std::chrono::steady_clock::now() < deadline) {
+      const auto acquired = tcp_server_->GetOperationCoordinator()->Acquire(LongOperation::kOptimize, "optimize");
+      if (!acquired && acquired.error().code() == mygram::utils::ErrorCode::kServerShuttingDown) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return false;
+  }
+
+  std::string OptimizeOverTcp() {
+    client::ClientConfig client_config;
+    client_config.host = "127.0.0.1";
+    client_config.port = tcp_port_;
+    client_config.timeout_ms = 15000;
+    client::MygramClient client(client_config);
+    if (!client.Connect() || !client.SendCommand("AUTH maintenance-secret")) {
+      return "not connected";
+    }
+    const auto response = client.SendCommand("OPTIMIZE app.articles");
+    return response ? *response : response.error().to_string();
+  }
+
+  httplib::Result OptimizeOverHttp() {
+    httplib::Client client("127.0.0.1", http_port_);
+    client.set_read_timeout(15);
+    return client.Post("/optimize", {{"Authorization", "Bearer maintenance-secret"}}, R"({"table":"app.articles"})",
+                       "application/json");
+  }
+
+  std::atomic<int> batches_{0};
+  std::promise<void> held_;
+  std::promise<void> release_;
+  std::shared_future<void> released_{release_.get_future().share()};
+  bool released_once_ = false;
+};
+
+TEST_F(OptimizeShutdownTest, TcpRefusesNewOperationsWhileTheHttpServerStops) {
+  auto running = std::async(std::launch::async, [this] { return OptimizeOverHttp(); });
+  ASSERT_EQ(held_.get_future().wait_for(kWaitLimit), std::future_status::ready);
+  auto stopped = BeginShutdown();
+
+  EXPECT_TRUE(WaitUntilOperationsAreRefused());
+  EXPECT_EQ(stopped.wait_for(std::chrono::seconds(0)), std::future_status::timeout);
+  EXPECT_EQ(OptimizeOverTcp(), "ERROR 6027 Cannot optimize for 'app.articles': server is shutting down");
+
+  ReleaseBatch();
+  EXPECT_TRUE(stopped.get());
+}
+
 TEST_F(HttpTcpConsistencyTest, HttpOptimizePassesARefusalThroughForAnUnknownTable) {
   std::string requested_table;
   http_server_->SetOptimizeCallback([&requested_table](const std::string& table) {

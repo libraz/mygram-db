@@ -853,21 +853,21 @@ TEST(ServerOrchestratorStartupTest, CacheThatCannotBeEnabledAnswersSetWithCacheD
 TEST(ServerOrchestratorShutdownTest, TcpFailureStillTearsDownEveryDependentComponentInOrder) {
   std::vector<std::string> calls;
   const auto tcp_error = mygram::utils::MakeError(mygram::utils::ErrorCode::kTimeout, "TCP connections did not drain");
-  mygramdb::app::ServerShutdownActions actions{
-      [&calls]() { calls.emplace_back("http"); },
-      [&calls, &tcp_error]() -> mygram::utils::Expected<void, mygram::utils::Error> {
-        calls.emplace_back("tcp");
-        return mygram::utils::MakeUnexpected(tcp_error);
-      },
-      [&calls]() { calls.emplace_back("binlog"); },
-      [&calls]() { calls.emplace_back("mysql"); },
+  mygramdb::app::ServerShutdownActions actions;
+  actions.begin_shutdown = [&calls]() { calls.emplace_back("begin"); };
+  actions.stop_http_server = [&calls]() { calls.emplace_back("http"); };
+  actions.stop_tcp_server = [&calls, &tcp_error]() -> mygram::utils::Expected<void, mygram::utils::Error> {
+    calls.emplace_back("tcp");
+    return mygram::utils::MakeUnexpected(tcp_error);
   };
+  actions.stop_binlog_reader = [&calls]() { calls.emplace_back("binlog"); };
+  actions.close_mysql_connection = [&calls]() { calls.emplace_back("mysql"); };
 
   auto result = mygramdb::app::StopServerComponentsBestEffort(actions);
 
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kTimeout);
-  EXPECT_EQ(calls, (std::vector<std::string>{"http", "tcp", "binlog", "mysql"}));
+  EXPECT_EQ(calls, (std::vector<std::string>{"begin", "http", "tcp", "binlog", "mysql"}));
 }
 
 TEST(ServerOrchestratorShutdownTest, ReaderRestartedWhileTcpDrainsIsStoppedAfterwards) {
@@ -901,15 +901,12 @@ TEST(ServerOrchestratorShutdownTest, ReaderRestartedWhileTcpDrainsIsStoppedAfter
 
 TEST(ServerOrchestratorShutdownTest, MissingComponentsAreSkippedAndSuccessfulShutdownReturnsSuccess) {
   std::vector<std::string> calls;
-  mygramdb::app::ServerShutdownActions actions{
-      {},
-      [&calls]() -> mygram::utils::Expected<void, mygram::utils::Error> {
-        calls.emplace_back("tcp");
-        return {};
-      },
-      {},
-      [&calls]() { calls.emplace_back("mysql"); },
+  mygramdb::app::ServerShutdownActions actions;
+  actions.stop_tcp_server = [&calls]() -> mygram::utils::Expected<void, mygram::utils::Error> {
+    calls.emplace_back("tcp");
+    return {};
   };
+  actions.close_mysql_connection = [&calls]() { calls.emplace_back("mysql"); };
 
   auto result = mygramdb::app::StopServerComponentsBestEffort(actions);
 

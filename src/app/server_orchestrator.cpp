@@ -102,6 +102,9 @@ std::function<void()> MakeBinlogReaderStopAction(mysql::IBinlogReader* binlog_re
 }
 
 Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const ServerShutdownActions& actions) {
+  if (actions.begin_shutdown) {
+    actions.begin_shutdown();
+  }
   if (actions.stop_http_server) {
     actions.stop_http_server();
   }
@@ -399,6 +402,7 @@ ServerShutdownActions ServerOrchestrator::BuildShutdownActions() {
     };
   }
   if (tcp_server_) {
+    actions.begin_shutdown = [this]() { tcp_server_->BeginShutdown(); };
     actions.stop_tcp_server = [this]() { return tcp_server_->Stop(); };
   }
 #ifdef USE_MYSQL
