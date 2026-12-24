@@ -174,6 +174,9 @@ trap "rm -rf $TEMP_DIR" EXIT
 
 LOG_FILE="$TEMP_DIR/clang-tidy-full-log.txt"
 WARNINGS_FILE="$TEMP_DIR/clang-tidy-warnings.txt"
+# Files clang-tidy could not analyze; their missing warnings mean nothing.
+FAILED_FILE="$TEMP_DIR/clang-tidy-failed.txt"
+: > "$FAILED_FILE"
 
 echo -e "${YELLOW}Running clang-tidy on source files (parallel)...${NC}"
 echo ""
@@ -214,6 +217,9 @@ if [ -n "$RUN_CLANG_TIDY" ] && [ "$DIFF_MODE" = false ]; then
     -j "$JOBS" \
     "$PROJECT_DIR/src" \
     2>&1 | tee "$LOG_FILE"
+  if [ "${PIPESTATUS[0]}" -ne 0 ]; then
+    echo "run-clang-tidy (see its output above)" >> "$FAILED_FILE"
+  fi
 
   # Extract warnings from log
   grep -E "^$PROJECT_DIR/src/.*warning:" "$LOG_FILE" > "$WARNINGS_FILE" 2>/dev/null || true
@@ -233,11 +239,20 @@ else
     echo -n "Checking $RELATIVE_FILE... "
 
     # Run clang-tidy and capture output
+    FILE_LOG="$TEMP_DIR/clang-tidy-file-log.txt"
+    TIDY_STATUS=0
     "$CLANG_TIDY" -p "$PROJECT_DIR/build" \
       --header-filter="^$PROJECT_DIR/src/.*" \
       --config-file="$PROJECT_DIR/.clang-tidy" \
-      "$file" 2>&1 | tee -a "$LOG_FILE" | \
-      grep -E "^$PROJECT_DIR/src/.*warning:" >> "$WARNINGS_FILE" || true
+      "$file" > "$FILE_LOG" 2>&1 || TIDY_STATUS=$?
+    cat "$FILE_LOG" >> "$LOG_FILE"
+    grep -E "^$PROJECT_DIR/src/.*warning:" "$FILE_LOG" >> "$WARNINGS_FILE" || true
+    if [ "$TIDY_STATUS" -ne 0 ]; then
+      echo -e "${RED}FAILED (exit $TIDY_STATUS)${NC}"
+      grep -E "error:" "$FILE_LOG" || tail -n 20 "$FILE_LOG"
+      echo "$RELATIVE_FILE" >> "$FAILED_FILE"
+      continue
+    fi
 
     # Count warnings for this file
     # grep -c prints its own 0 when nothing matches.
@@ -265,6 +280,13 @@ fi
 
 echo "Total files checked: $TOTAL_FILES"
 echo "Total warnings: $TOTAL_WARNINGS"
+
+if [ -s "$FAILED_FILE" ]; then
+  echo ""
+  echo -e "${RED}clang-tidy could not analyze:${NC}"
+  cat "$FAILED_FILE"
+  exit 1
+fi
 
 if [ "$TOTAL_WARNINGS" -gt 0 ]; then
   echo ""
