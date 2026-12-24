@@ -201,8 +201,8 @@ void AppendDebugBlock(std::string& response, const query::DebugInfo& debug_info,
   oss << "\r\n\r\n# DEBUG\r\n";
   oss << "query_time: " << std::fixed << std::setprecision(3) << debug_info.query_time_ms << "ms\r\n";
   oss << "index_time: " << debug_info.index_time_ms << "ms\r\n";
-  if (debug_info.filter_time_ms > 0.0) {
-    oss << "filter_time: " << debug_info.filter_time_ms << "ms\r\n";
+  if (debug_info.filter_time_ms.has_value()) {
+    oss << "filter_time: " << *debug_info.filter_time_ms << "ms\r\n";
   }
   oss << "terms: " << debug_info.search_terms.size() << "\r\n";
   oss << "ngrams: " << debug_info.ngrams_used.size() << "\r\n";

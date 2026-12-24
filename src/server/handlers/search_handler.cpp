@@ -147,6 +147,7 @@ void SearchHandler::PopulateEmptyTermDebugInfo(PipelineOutput& output) {
   output.debug_info.final_results = 0;
   output.debug_info.query_time_ms = pipeline.query_time_ms;
   output.debug_info.index_time_ms = pipeline.query_time_ms;
+  output.debug_info.filter_time_ms = pipeline.filter_time_ms;
   PopulateCacheMissDebugInfo(output);
 }
 
@@ -168,6 +169,7 @@ void SearchHandler::PopulatePostPipelineDebugInfo(const query::Query& query, Pip
 
   output.debug_info.query_time_ms = pipeline.query_time_ms;
   output.debug_info.index_time_ms = pipeline.query_time_ms;
+  output.debug_info.filter_time_ms = pipeline.filter_time_ms;
 
   PopulateCacheMissDebugInfo(output);
 }

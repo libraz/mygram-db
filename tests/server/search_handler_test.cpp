@@ -20,7 +20,9 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -810,6 +812,89 @@ TEST_F(SearchHandlerCacheDebugTest, TermWithoutPostingsReportsACacheMiss) {
 
   const auto response = handler_->Handle(query, connection);
   EXPECT_NE(response.find("cache: miss\r\ncache_reason: not_found\r\n"), std::string::npos) << response;
+}
+
+namespace {
+
+/// The value of the filter_time line of a debug block, or nothing without the line.
+std::optional<double> FilterTimeMs(const std::string& response) {
+  constexpr std::string_view kLabel = "\r\nfilter_time: ";
+  const auto position = response.find(kLabel);
+  if (position == std::string::npos) {
+    return std::nullopt;
+  }
+  return std::stod(response.substr(position + kLabel.size()));
+}
+
+}  // namespace
+
+TEST_F(SearchHandlerCacheDebugTest, FilterTimeIsReportedForEveryFilteredSearchTheCacheDidNotAnswer) {
+  // Enough rows for the filter to take longer than the 0.001 ms the reply can show.
+  constexpr int32_t kRows = 20000;
+  for (int32_t row = 0; row < kRows; ++row) {
+    const std::string text = "filtered row";
+    const auto doc_id = table_context_->doc_store->AddDocument("f" + std::to_string(row), {{"status", row % 3}}, text);
+    ASSERT_TRUE(doc_id.has_value());
+    table_context_->index->AddDocument(*doc_id, text);
+  }
+  ConnectionContext connection;
+  connection.debug_mode = true;
+
+  query::Query base;
+  base.type = query::QueryType::SEARCH;
+  base.table = "test";
+  base.limit = 10;
+
+  struct Shape {
+    const char* name;
+    std::string text;
+    bool fuzzy;
+    bool highlight;
+  };
+  const std::vector<Shape> shapes = {{"plain", "filtered", false, false},
+                                     {"boolean", "(filtered OR machine) AND row", false, false},
+                                     {"fuzzy", "filtered", true, false},
+                                     {"highlight", "row", false, true},
+                                     {"without search text", "", false, false}};
+  for (const auto& shape : shapes) {
+    SCOPED_TRACE(shape.name);
+    query::Query query = base;
+    query.search_text = shape.text;
+    if (shape.fuzzy) {
+      query.fuzzy_max_distance = 1;
+    }
+    if (shape.highlight) {
+      query.highlight = query::HighlightOptions{};
+    }
+    const auto unfiltered = handler_->Handle(query, connection);
+    ASSERT_EQ(unfiltered.rfind("OK RESULTS ", 0), 0U) << unfiltered;
+    EXPECT_FALSE(FilterTimeMs(unfiltered).has_value()) << unfiltered;
+
+    query.filters = {{"status", query::FilterOp::EQ, "1"}};
+    const auto filtered = handler_->Handle(query, connection);
+    const auto filter_time = FilterTimeMs(filtered);
+    ASSERT_TRUE(filter_time.has_value()) << filtered;
+    EXPECT_GT(*filter_time, 0.0) << filtered;
+  }
+
+  // The first shape again: the cache answers it, so no filter ran.
+  query::Query cached = base;
+  cached.search_text = "filtered";
+  cached.filters = {{"status", query::FilterOp::EQ, "1"}};
+  const auto hit = handler_->Handle(cached, connection);
+  ASSERT_NE(hit.find("cache: hit\r\n"), std::string::npos) << hit;
+  EXPECT_FALSE(FilterTimeMs(hit).has_value()) << hit;
+
+  // A term without postings ends the search before the filter step.
+  query::Query early = cached;
+  early.search_text = "zzqq";
+  const auto early_exit = handler_->Handle(early, connection);
+  EXPECT_EQ(FilterTimeMs(early_exit), std::optional<double>(0.0)) << early_exit;
+
+  query::Query count = cached;
+  count.type = query::QueryType::COUNT;
+  count.search_text = "row";
+  EXPECT_FALSE(FilterTimeMs(handler_->Handle(count, connection)).has_value());
 }
 
 TEST_F(SearchHandlerCacheDebugTest, MissingDocumentStoreIsReportedLikeAMissingIndex) {

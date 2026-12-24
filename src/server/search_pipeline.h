@@ -67,6 +67,7 @@ struct SearchPipelineResult {
   size_t after_intersection = 0;        ///< Candidates after all positive terms were intersected
   size_t after_not = 0;                 ///< Candidates after explicit NOT terms
   size_t after_filters = 0;             ///< Candidates after column filters
+  double filter_time_ms = 0.0;          ///< Time spent applying column filters
 };
 
 /// @brief Shared search pipeline - stateless functions for search execution
@@ -374,6 +375,8 @@ struct FullPipelineOutput {
   size_t after_intersection = 0;
   size_t after_not = 0;
   size_t after_filters = 0;
+  /// Time spent applying column filters. Set for every query with filters that was not answered from the cache.
+  std::optional<double> filter_time_ms;
   /// Matches of a query without search text; results is then empty. Null otherwise.
   mygram::utils::RoaringBitmapPtr match_set;
   /// Primary-key order exceptions consistent with match_set or results, once taken.

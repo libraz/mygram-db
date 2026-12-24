@@ -435,7 +435,10 @@ Expected<FullPipelineOutput, Error> ExecuteTextlessPipeline(const query::Query& 
   output.after_not = static_cast<size_t>(roaring_bitmap_get_cardinality(matches.get()));
 
   if (!query.filters.empty()) {
+    const auto filter_start = std::chrono::steady_clock::now();
     auto filtered = FilterBitmapCandidates(std::move(matches), query.filters, doc_store);
+    output.filter_time_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - filter_start).count();
     if (!filtered) {
       return MakeUnexpected(filtered.error());
     }
@@ -674,6 +677,9 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
     output.after_intersection = executed.after_intersection;
     output.after_not = executed.after_not;
     output.after_filters = executed.after_filters;
+    if (!query.filters.empty()) {
+      output.filter_time_ms = executed.filter_time_ms;
+    }
     if (!executed.empty_term_detected) {
       output.results = std::move(executed.results);
     }

@@ -4,6 +4,7 @@
  */
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <functional>
 #include <iterator>
@@ -329,7 +330,10 @@ void ApplyNotAndFilters(SearchPipelineResult& result, const query::Query& query,
   }
   result.after_not = result.results.size();
   if (!query.filters.empty()) {
+    const auto filter_start = std::chrono::steady_clock::now();
     result.results = ApplyFiltersWithBitmap(result.results, query.filters, current_doc_store);
+    result.filter_time_ms =
+        std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - filter_start).count();
   }
   result.after_filters = result.results.size();
 }

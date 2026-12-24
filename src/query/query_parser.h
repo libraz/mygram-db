@@ -192,7 +192,7 @@ struct CacheDebugInfo {
 struct DebugInfo {
   double query_time_ms = 0.0;                   // Total query execution time
   double index_time_ms = 0.0;                   // Index search time
-  double filter_time_ms = 0.0;                  // Filter application time
+  std::optional<double> filter_time_ms;         // Filter application time; set when a FILTER clause was applied
   std::vector<std::string> search_terms;        // Search terms used
   std::vector<std::string> ngrams_used;         // N-grams generated
   size_t total_candidates = 0;                  // Total candidates before filtering

@@ -445,6 +445,10 @@ cache: hit|miss|disabled\r\n
 [cache_key: <v>\r\n]
 ```
 
+`filter_time` is the time spent applying the column filters. It appears on a `SEARCH` with a
+`FILTER` clause that was not answered from the cache, with or without `HIGHLIGHT`; `index_time`
+includes it.
+
 `cache_key` is emitted by both `SEARCH` and `COUNT` whenever a canonical query key exists,
 whatever the `cache:` status (including `disabled`). A query without search text always reports
 `cache: disabled`.
