@@ -536,7 +536,7 @@ std::vector<std::string> NormalizeTerms(const std::vector<std::string>& terms, i
 auto MakeAllTermsPresentMatcher(std::vector<std::string> normalized_terms) {
   return [terms = std::move(normalized_terms)](const std::string& text) {
     return std::all_of(terms.begin(), terms.end(),
-                       [&](const std::string& term) { return text.find(term) != std::string::npos; });
+                       [&](const std::string& term) { return query::ContainsBytes(text, term); });
   };
 }
 
@@ -545,7 +545,7 @@ auto MakeAllTermsPresentMatcher(std::vector<std::string> normalized_terms) {
 /// through here.
 bool FuzzyTermPresent(const std::string& text, const std::string& normalized_term, uint32_t max_distance) {
   // Exact substring match first; it is cheaper than edit distance.
-  return text.find(normalized_term) != std::string::npos ||
+  return query::ContainsBytes(text, normalized_term) ||
          mygram::utils::ContainsFuzzyMatch(text, normalized_term, max_distance);
 }
 
@@ -566,7 +566,7 @@ auto MakeAllTermsFuzzyPresentMatcher(std::vector<std::string> normalized_terms, 
 auto MakeAnyTermPresentMatcher(std::vector<std::string> normalized_terms) {
   return [terms = std::move(normalized_terms)](const std::string& text) {
     return std::any_of(terms.begin(), terms.end(),
-                       [&](const std::string& term) { return text.find(term) != std::string::npos; });
+                       [&](const std::string& term) { return query::ContainsBytes(text, term); });
   };
 }
 
@@ -576,7 +576,7 @@ auto MakeSynonymGroupsMatcher(const std::vector<SynonymTermGroup>& synonym_group
   return [&synonym_groups](const std::string& text) {
     return std::all_of(synonym_groups.begin(), synonym_groups.end(), [&](const auto& group) {
       return std::any_of(group.normalized_terms.begin(), group.normalized_terms.end(),
-                         [&](const std::string& term) { return text.find(term) != std::string::npos; });
+                         [&](const std::string& term) { return query::ContainsBytes(text, term); });
     });
   };
 }
@@ -618,7 +618,7 @@ std::vector<storage::DocId> PostFilterByBooleanText(const std::vector<storage::D
     auto term_matches = [&](const std::string& term, bool /*negated*/) {
       auto info_iter = term_infos.find(term);
       return info_iter != term_infos.end() && !info_iter->second.normalized_term.empty() &&
-             text.find(info_iter->second.normalized_term) != std::string::npos;
+             query::ContainsBytes(text, info_iter->second.normalized_term);
     };
     return BooleanAstMatchesExpandedText(ast, term_matches);
   });
@@ -806,7 +806,7 @@ void PopulateTermDocumentFrequency(SearchTermInfo& term_info, index::Index* curr
   current_doc_store->VisitNormalizedTextsFor(
       candidates, storage::DocumentStore::kSelectedNormalizedTextChunkSize,
       [&](size_t /*index*/, storage::DocId /*doc_id*/, const std::string* text) {
-        if (text != nullptr && text->find(term_info.normalized_term) != std::string::npos) {
+        if (text != nullptr && query::ContainsBytes(*text, term_info.normalized_term)) {
           ++matching;
         }
         return true;
@@ -1689,7 +1689,7 @@ std::vector<storage::DocId> PostFilterByText(const std::vector<storage::DocId>& 
                                              storage::DocumentStore* doc_store) {
   return RetainCandidatesMatchingText(candidates, doc_store, [&](const std::string& text) {
     return std::all_of(normalized_terms.begin(), normalized_terms.end(),
-                       [&](const std::string& term) { return text.find(term) != std::string::npos; });
+                       [&](const std::string& term) { return query::ContainsBytes(text, term); });
   });
 }
 
@@ -1940,8 +1940,7 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
       return false;
     }
     return std::any_of(variants->second.begin(), variants->second.end(), [&](const std::string& variant) {
-      return allow_fuzzy ? FuzzyTermPresent(text, variant, *fuzzy_max_distance)
-                         : text.find(variant) != std::string::npos;
+      return allow_fuzzy ? FuzzyTermPresent(text, variant, *fuzzy_max_distance) : query::ContainsBytes(text, variant);
     });
   };
   auto matches_ast = [&](const query::QueryNode& node, const std::string& text, bool allow_fuzzy) {

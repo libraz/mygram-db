@@ -41,6 +41,19 @@ TEST(SubstringSearchTest, ContainsBytesAtTheEdges) {
   }
 }
 
+/// The first byte of the term picks the search, so terms mix ASCII and other characters both ways round.
+TEST(SubstringSearchTest, ContainsBytesWithTermsThatChangeScript) {
+  const std::vector<std::string> texts = {"aカ", "カa", "aカa",   "カaカ",  "bカ", "カb",
+                                          "aキ", "キa", "aaカカ", "カカaa", "a カ"};
+  const std::vector<std::string> terms = {"aカ", "カa", "aカa", "カaカ", "aaカ", "カカa"};
+  for (const auto& text : texts) {
+    for (const auto& term : terms) {
+      SCOPED_TRACE("'" + text + "' contains '" + term + "'");
+      EXPECT_EQ(ContainsBytes(text, term), text.find(term) != std::string::npos);
+    }
+  }
+}
+
 TEST(SubstringSearchTest, SelectsTheDocumentsFindSelects) {
   std::mt19937 rng(20);
   size_t matched = 0;

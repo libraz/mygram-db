@@ -12,6 +12,7 @@
 
 #include "storage/document_store.h"
 #include "types/doc_id.h"
+#include "utils/constants.h"
 
 namespace mygramdb::query {
 
@@ -23,13 +24,18 @@ inline constexpr size_t kNormalizedSubstringChunkSize = 1024;
 /**
  * @brief Whether @p text contains @p term, compared by bytes
  *
- * Searches for the last byte of the term: kana share their lead byte, so a
- * search for the first one stops at almost every character. Between valid UTF-8
- * strings a byte match always falls on character boundaries.
+ * A term that starts outside ASCII is searched for by its last byte: kana share
+ * their lead byte, so a search for the first one stops at almost every character.
+ * Between valid UTF-8 strings a byte match always falls on character boundaries.
  */
 inline bool ContainsBytes(std::string_view text, std::string_view term) {
   if (term.empty()) {
     return true;
+  }
+  // Verifying 100k documents by the last byte took a fifth to two fifths of find's time for kana
+  // and kanji terms; for English terms it ranged from under half to over one and a half times.
+  if (static_cast<unsigned char>(term.front()) < mygram::constants::kFirstNonAsciiByte) {
+    return text.find(term) != std::string_view::npos;
   }
   if (term.size() > text.size()) {
     return false;
