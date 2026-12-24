@@ -293,14 +293,6 @@ void RuntimeVariableManager::SetRateLimiterCallback(std::function<void(bool, siz
   rate_limiter_callback_ = std::move(callback);
 }
 
-void RuntimeVariableManager::SetApiConfigCallback(std::function<void(int, int)> callback) {
-  std::unique_lock lock(mutex_);
-  api_config_callbacks_.clear();
-  if (callback) {
-    api_config_callbacks_.push_back(std::move(callback));
-  }
-}
-
 void RuntimeVariableManager::AddApiConfigCallback(std::function<void(int, int)> callback) {
   if (!callback) {
     return;

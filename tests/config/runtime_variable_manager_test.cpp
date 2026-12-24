@@ -1251,7 +1251,7 @@ TEST(RuntimeVariableManagerTest, ApiConfigCallbackReceivesRuntimeValues) {
   int callback_default_limit = 0;
   int callback_max_query_length = 0;
   int callback_count = 0;
-  manager->SetApiConfigCallback([&](int default_limit, int max_query_length) {
+  manager->AddApiConfigCallback([&](int default_limit, int max_query_length) {
     callback_default_limit = default_limit;
     callback_max_query_length = max_query_length;
     ++callback_count;
@@ -1784,7 +1784,7 @@ TEST(RuntimeVariableManagerTest, FailedCacheTogglePreventsEveryOtherBatchEffect)
     EXPECT_TRUE(enabled);
     return MakeUnexpected(MakeError(ErrorCode::kCacheDisabled, "injected cache failure"));
   });
-  manager->SetApiConfigCallback([&](int, int) { ++api_callbacks; });
+  manager->AddApiConfigCallback([&](int, int) { ++api_callbacks; });
   manager->SetRateLimiterCallback([&](bool, size_t, size_t) { ++rate_callbacks; });
 
   const auto result = manager->SetVariables(
@@ -1809,7 +1809,7 @@ TEST(RuntimeVariableManagerTest, BatchCoalescesApiAndRateLimiterCallbacksToFinal
   int rate_callbacks = 0;
   std::pair<int, int> api_values{};
   std::tuple<bool, size_t, size_t> rate_values{};
-  manager->SetApiConfigCallback([&](int default_limit, int max_query_length) {
+  manager->AddApiConfigCallback([&](int default_limit, int max_query_length) {
     ++api_callbacks;
     api_values = {default_limit, max_query_length};
   });
@@ -1843,7 +1843,7 @@ TEST(RuntimeVariableManagerTest, ConcurrentSetCannotOverwriteFinalBatchState) {
   bool callback_entered = false;
   bool release_callback = false;
   std::vector<std::pair<int, int>> callback_values;
-  manager->SetApiConfigCallback([&](int default_limit, int max_query_length) {
+  manager->AddApiConfigCallback([&](int default_limit, int max_query_length) {
     callback_values.emplace_back(default_limit, max_query_length);
     if (callback_values.size() == 1) {
       std::unique_lock lock(callback_mutex);

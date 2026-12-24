@@ -175,12 +175,6 @@ class RuntimeVariableManager {
   void SetRateLimiterCallback(std::function<void(bool enabled, size_t capacity, size_t refill_rate)> callback);
 
   /**
-   * @brief Set API query-limit callback
-   * @param callback Function to call when api.default_limit or api.max_query_length changes
-   */
-  void SetApiConfigCallback(std::function<void(int default_limit, int max_query_length)> callback);
-
-  /**
    * @brief Add an API query-limit callback without replacing existing listeners
    * @param callback Function to call when api.default_limit or api.max_query_length changes
    */
