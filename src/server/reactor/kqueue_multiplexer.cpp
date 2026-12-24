@@ -194,23 +194,20 @@ Expected<void, Error> KqueueMultiplexer::Add(int fd, uint8_t interest, Registrat
   if (registration_token == kInvalidRegistrationToken) {
     registration_token = static_cast<RegistrationToken>(static_cast<uint32_t>(fd)) + 1;
   }
+  // Allocated before a filter is armed, so a failure here leaves the kernel untouched.
+  const auto [entry, added] = interest_.try_emplace(fd);
   uint8_t applied = 0U;
   auto result = ApplyInterest(fd, interest, &applied, /*old_interest=*/0U, /*is_add=*/true, registration_token);
-  if (!result.has_value()) {
-    // Record a filter a partial Add left armed, so Remove() can clear it.
-    if (applied != 0U) {
-      Registration registration{};
-      registration.interest = applied;
-      registration.token = registration_token;
-      interest_[fd] = registration;
+  if (!result.has_value() && applied == 0U) {
+    if (added) {
+      interest_.erase(entry);
     }
     return result;
   }
-  Registration registration{};
-  registration.interest = interest;
-  registration.token = registration_token;
-  interest_[fd] = registration;
-  return {};
+  // After a partial Add, the filter left armed, so Remove() can clear it.
+  entry->second.interest = result.has_value() ? interest : applied;
+  entry->second.token = registration_token;
+  return result;
 }
 
 Expected<void, Error> KqueueMultiplexer::Modify(int fd, uint8_t interest, RegistrationToken registration_token) {

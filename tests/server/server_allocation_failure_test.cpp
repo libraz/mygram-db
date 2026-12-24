@@ -248,6 +248,37 @@ class DrainAllocationFailureTest : public ReactorConnectionTest {
   }
 };
 
+TEST_F(DrainAllocationFailureTest, ConnectionIsRegisteredWholeOrNotAtAll) {
+  // A size nothing else asks for, so the plan starts in this thread and not in the event loop.
+  constexpr size_t kStart = 1234567;
+  int64_t failing = 0;
+  for (bool refused = true; refused; ++failing) {
+    SCOPED_TRACE(failing);
+    IoReactor reactor{ReactorConfig{}};
+    ASSERT_TRUE(reactor.Start());
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    auto conn = ReactorConnection::Create(fds[1], &reactor, harness_.dispatcher.get(), pool_.get(), nullptr);
+    g_plan.Arm(kStart, kStart, 1, failing + 1, 1);
+    ::operator delete(::operator new(kStart));
+    try {
+      (void)reactor.Register(conn);
+    } catch (const std::bad_alloc&) {
+    }
+    g_plan.Disarm();
+    refused = g_plan.refused > 0;
+    EXPECT_EQ(reactor.ConnectionCount(), refused ? 0U : 1U);
+    if (refused) {
+      EXPECT_TRUE(reactor.Register(conn));
+    }
+    EXPECT_EQ(reactor.ConnectionCount(), 1U);
+    reactor.Stop();
+    ::close(fds[0]);
+  }
+  // Two entries in the reactor and at least one in the multiplexer.
+  EXPECT_GT(failing, 2);
+}
+
 TEST_F(DrainAllocationFailureTest, FailedRefillGivesBackTheSharedBudget) {
   FailRefill(1);
 }

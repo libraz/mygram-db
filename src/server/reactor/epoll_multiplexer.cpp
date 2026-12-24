@@ -176,8 +176,15 @@ Expected<void, Error> EpollMultiplexer::Add(int fd, uint8_t interest, Registrati
     const int en = errno;
     return MakeUnexpected(MakeError(ErrorCode::kNetworkReactorRegisterFailed, FormatErrno("epoll_ctl(ADD)", en)));
   }
-  tokens_by_fd_[fd] = registration_token;
-  fds_by_token_[registration_token] = fd;
+  try {
+    tokens_by_fd_[fd] = registration_token;
+    fds_by_token_[registration_token] = fd;
+  } catch (...) {
+    // Without both entries Remove() could not find the registration.
+    (void)::epoll_ctl(epoll_fd_, EPOLL_CTL_DEL, fd, nullptr);
+    tokens_by_fd_.erase(fd);
+    throw;
+  }
   return {};
 }
 
