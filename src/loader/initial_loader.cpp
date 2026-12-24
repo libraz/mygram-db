@@ -244,15 +244,15 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
   }
 
   // mysql_use_result() keeps unread rows on the wire. No other statement may
-  // run on this connection until EOF, so cancellation and mid-stream failures
-  // discard this dedicated load connection instead of trying to ROLLBACK it.
-  // The socket is shut down first: freeing the result would otherwise read
-  // every remaining row of the table before returning.
-  auto abort_stream = [&]() {
+  // run on this connection until EOF, so every exit before it, an exception
+  // included, discards this dedicated load connection instead of trying to
+  // ROLLBACK it. The socket is shut down first: freeing the result would
+  // otherwise read every remaining row of the table before returning.
+  auto abort_stream = mygram::utils::ScopeGuard([&]() {
     connection_.ShutdownTransport();
     result_exp->reset();
     connection_.Close();
-  };
+  });
 
   // Get field metadata
   unsigned int num_fields = mysql_num_fields(result_exp->get());
@@ -318,7 +318,6 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
           .Field("type", "row_lengths_unavailable")
           .Field("table", table_config_.name)
           .Error();
-      abort_stream();
       return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
     }
 
@@ -335,8 +334,6 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
           .Field("primary_key_column", table_config_.primary_key)
           .Field("error", error_msg)
           .Error();
-      // result automatically freed by MySQLResult destructor
-      abort_stream();
       return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
     }
 
@@ -350,7 +347,6 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
           .Field("type", "text_source_absent")
           .Field("primary_key", *primary_key)
           .Error();
-      abort_stream();
       return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
     }
     std::string text = std::move(materialized_text.value);
@@ -372,7 +368,6 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
           .Field("type", "incoming_document_field_invalid")
           .Field("error", valid.error().message())
           .Error();
-      abort_stream();
       return MakeUnexpected(valid.error());
     }
 
@@ -385,7 +380,6 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
     if (doc_batch.size() >= batch_size) {
       auto flush_result = FlushBatch(doc_batch, index_batch);
       if (!flush_result) {
-        abort_stream();
         return MakeUnexpected(flush_result.error());
       }
       report_progress();
@@ -394,16 +388,16 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
 
   if (stream_exhausted && mysql_errno(connection_.GetHandle()) != 0) {
     const auto failure = connection_.LastQueryError();
-    abort_stream();
     return MakeUnexpected(
         MakeError(failure.code(), "Failed while streaming initial snapshot rows: " + failure.message()));
   }
 
   // The loop ends before EOF only when cancelled, with rows still on the wire.
   if (!stream_exhausted) {
-    abort_stream();
     return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
   }
+
+  abort_stream.Release();
 
   // Process remaining rows in batch
   if (!doc_batch.empty() && !index_batch.empty() && !cancelled_.load(std::memory_order_relaxed)) {

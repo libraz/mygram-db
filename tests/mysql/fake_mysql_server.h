@@ -30,11 +30,15 @@ namespace mygramdb::mysql::testing {
 
 class FakeMysqlServer {
  public:
+  /// What follows the rows of an answer.
+  enum class After : uint8_t { kEof, kSilence, kClose };
+
   /// Rows returned for statements containing `match`; every row has the same number of values.
   struct Answer {
     std::string match;
     std::vector<std::vector<std::optional<std::string>>> rows;
     std::vector<std::string> columns = {};  ///< Column names; every column is "value" without them
+    After after = After::kEof;
   };
 
   /// How one accepted connection treats statements containing `match`.
@@ -216,7 +220,9 @@ class FakeMysqlServer {
       }
       WritePacket(fd, payload, sequence++);
     }
-    WritePacket(fd, eof, sequence);
+    if (answer.after == After::kEof) {
+      WritePacket(fd, eof, sequence);
+    }
   }
 
   void Serve() {
@@ -276,6 +282,9 @@ class FakeMysqlServer {
         });
         if (answer != session.answers.end()) {
           WriteRows(client, *answer);
+          if (answer->after == After::kClose) {
+            return;
+          }
           continue;
         }
         if (statement.find("gtid_binlog_pos") != std::string::npos) {

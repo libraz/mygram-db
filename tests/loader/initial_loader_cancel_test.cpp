@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <chrono>
 #include <future>
+#include <new>
 #include <optional>
 #include <string>
 #include <thread>
@@ -132,6 +133,45 @@ TEST(InitialLoaderCancelTest, CancelEndsAWaitForASilentSource) {
     ASSERT_FALSE(loaded);
     EXPECT_EQ(loaded.error().message(), "Load cancelled");
   }
+}
+
+TEST(InitialLoaderStreamTest, SourceThatClosesMidResultFailsTheLoadAndCountsTheFlushedRows) {
+  auto session = LoadableTable();
+  session.answers.back().rows.push_back(Row{"3", "third"});
+  session.answers.back().after = FakeMysqlServer::After::kClose;
+  FakeMysqlServer server({session});
+  mysql::Connection connection(ConfigFor(server));
+  ASSERT_TRUE(connection.Connect());
+  index::Index index(1);
+  storage::DocumentStore store;
+  config::BuildConfig build;
+  build.batch_size = 2;
+  InitialLoader loader(connection, index, store, Articles(), {}, build);
+
+  const auto loaded = loader.Load();
+  ASSERT_FALSE(loaded);
+  EXPECT_EQ(loaded.error().code(), mygram::utils::ErrorCode::kMySQLDisconnected) << loaded.error().to_string();
+  EXPECT_EQ(loader.GetProcessedRows(), 2U);
+  EXPECT_EQ(store.Size(), 2U);
+  EXPECT_FALSE(connection.IsConnected());
+}
+
+TEST(InitialLoaderStreamTest, ExceptionDoesNotWaitForTheRemainingRows) {
+  auto session = LoadableTable();
+  session.answers.back().after = FakeMysqlServer::After::kSilence;
+  FakeMysqlServer server({session});
+  mysql::Connection connection(ConfigFor(server));
+  ASSERT_TRUE(connection.Connect());
+  index::Index index(1);
+  storage::DocumentStore store;
+  config::BuildConfig build;
+  build.batch_size = 1;
+  InitialLoader loader(connection, index, store, Articles(), {}, build);
+
+  const auto started_at = std::chrono::steady_clock::now();
+  EXPECT_THROW((void)loader.Load([](const LoadProgress&) { throw std::bad_alloc(); }), std::bad_alloc);
+  EXPECT_LT(std::chrono::steady_clock::now() - started_at, seconds(kReadTimeoutSec) / 2);
+  EXPECT_FALSE(connection.IsConnected());
 }
 
 }  // namespace mygramdb::loader
