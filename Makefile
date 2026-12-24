@@ -1,7 +1,7 @@
 # MygramDB Makefile
 # Convenience wrapper for CMake build system
 
-.PHONY: help setup build test test-fast test-slow test-load test-all test-mysql test-large-dump test-full test-sequential test-verbose clean rebuild install uninstall format format-check lint lint-diff lint-diff-main configure run surface-snapshot spec-check e2e-test e2e-test-smoke e2e-test-load e2e-test-cleanup e2e-lint e2e-format e2e-fix e2e-benchmark docker-build docker-up docker-down docker-logs docker-test bench-up bench-down bench-logs docker-dev-build docker-dev-shell docker-build-linux docker-test-linux docker-lint-linux docker-lint-diff-linux docker-format-check-linux docker-clean-linux docker-ci-check pkg-rpm-el9 pkg-rpm-el10 pkg-rpm-all pkg-deb-jammy pkg-deb-noble pkg-deb-all pkg-all pkg-test-rpm-el9 pkg-test-rpm-el10 pkg-test-deb-jammy pkg-test-deb-noble pkg-verify-rpm-el9 pkg-verify-rpm-el10 pkg-verify-deb-jammy pkg-verify-deb-noble pkg-verify-all
+.PHONY: help setup build test test-fast test-slow test-load test-all test-mysql test-full test-sequential test-verbose clean rebuild install uninstall format format-check lint lint-diff lint-diff-main configure run surface-snapshot spec-check e2e-test e2e-test-smoke e2e-test-load e2e-test-cleanup e2e-lint e2e-format e2e-fix e2e-benchmark docker-build docker-up docker-down docker-logs docker-test bench-up bench-down bench-logs docker-dev-build docker-dev-shell docker-build-linux docker-test-linux docker-lint-linux docker-lint-diff-linux docker-format-check-linux docker-clean-linux docker-ci-check pkg-rpm-el9 pkg-rpm-el10 pkg-rpm-all pkg-deb-jammy pkg-deb-noble pkg-deb-all pkg-all pkg-test-rpm-el9 pkg-test-rpm-el10 pkg-test-deb-jammy pkg-test-deb-noble pkg-verify-rpm-el9 pkg-verify-rpm-el10 pkg-verify-deb-jammy pkg-verify-deb-noble pkg-verify-all
 
 # Build directory
 BUILD_DIR := build
@@ -58,7 +58,6 @@ help:
 	@echo "  make test-slow      - Run only SLOW-labeled tests"
 	@echo "  make test-all       - Run ALL tests including SLOW"
 	@echo "  make test-mysql     - Run opt-in MySQL integration tests (requires Docker)"
-	@echo "  make test-large-dump - Run opt-in large dump restore test"
 	@echo "  make test-full      - Run all tests with full parallelism (same as TEST_JOBS=\$$(nproc))"
 	@echo "  make test-sequential - Run tests sequentially (same as TEST_JOBS=1)"
 	@echo "  make test-verbose   - Run tests with verbose output (same as TEST_VERBOSE=1)"
@@ -236,12 +235,6 @@ test-mysql: build
 	@echo "MySQL integration tests complete!"
 
 # Run the opt-in large dump restore budget test
-test-large-dump: build
-	@echo "Running large dump restore test..."
-	@cd $(BUILD_DIR) && ENABLE_LARGE_DUMP_TESTS=1 \
-		ctest -R '^DumpFormatV2Test\.LargeRestoreStaysWithinConfiguredStagingBudget$$' --output-on-failure
-	@echo "Large dump restore test complete!"
-
 # Convenience aliases for common test scenarios
 test-full:
 	@$(MAKE) test-all TEST_JOBS=$(NPROC)
