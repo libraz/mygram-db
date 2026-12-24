@@ -4,10 +4,14 @@
  */
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "config/config.h"
 
@@ -290,6 +294,27 @@ TEST(BindAddressValidationTest, RejectWhitespaceInBind) {
 }
 
 // --- Legacy server.host validation ---
+
+// Taken as written, an empty bind opens TCP on every interface and HTTP on loopback.
+TEST(BindAddressValidationTest, RejectEmptyBind) {
+  const std::vector<std::pair<std::string, std::string>> cases = {
+      {"api.tcp.bind", "api:\n  admin_token: token\n  tcp:\n    bind: \"\"\n"},
+      {"api.http.bind", "api:\n  admin_token: token\n  http:\n    bind: \"\"\n"},
+      {"server.host", "api:\n  admin_token: token\nserver:\n  host: \"\"\n"},
+  };
+  const auto path = std::filesystem::temp_directory_path() / ("empty_bind_" + std::to_string(getpid()) + ".yaml");
+  for (const auto& [key, yaml] : cases) {
+    std::ofstream(path) << "mysql:\n  user: test\n  database: test\n"
+                        << "tables:\n  - name: posts\n    text_source:\n      column: body\n"
+                        << "replication:\n  enable: false\n"
+                        << yaml;
+    const auto config = LoadConfig(path.string());
+    ASSERT_FALSE(config) << key;
+    EXPECT_EQ(config.error().code(), mygram::utils::ErrorCode::kConfigInvalidValue) << key;
+    EXPECT_NE(config.error().message().find("'" + key + "'"), std::string::npos) << config.error().message();
+  }
+  std::filesystem::remove(path);
+}
 
 TEST(BindAddressValidationTest, ValidLegacyServerHost) {
   std::string path = CreateLegacyServerConfig("0.0.0.0");

@@ -313,11 +313,6 @@ TEST(ConfigErrorHandlingTest, ValidateBindAddressAcceptsValidIPv4) {
   EXPECT_TRUE(result.has_value());
 }
 
-TEST(ConfigErrorHandlingTest, ValidateBindAddressAcceptsEmpty) {
-  auto result = internal::ValidateBindAddress("", "api.tcp.bind");
-  EXPECT_TRUE(result.has_value());
-}
-
 TEST(ConfigErrorHandlingTest, ValidateBindAddressRejectsPathTraversal) {
   auto result = internal::ValidateBindAddress("127.0.0.1/../evil", "api.tcp.bind");
   ASSERT_FALSE(result.has_value());

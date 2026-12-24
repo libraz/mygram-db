@@ -356,7 +356,10 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateBindAddress(const st
   using mygram::utils::MakeUnexpected;
 
   if (address.empty()) {
-    return {};  // Empty addresses use defaults
+    return MakeUnexpected(
+        MakeError(ErrorCode::kConfigInvalidValue, "Invalid bind address in '" + field_name +
+                                                      "': address is empty. Remove the key to use the default, or "
+                                                      "write 0.0.0.0 or :: to listen on every interface."));
   }
 
   // Check for null bytes
