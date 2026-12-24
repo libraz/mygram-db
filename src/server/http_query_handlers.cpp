@@ -504,10 +504,10 @@ void HttpServer::HandleSearch(const httplib::Request& req, httplib::Response& re
         doc_obj["highlight"] = highlight_snippets[i];
       }
 
-      results_array.push_back(doc_obj);
+      results_array.push_back(std::move(doc_obj));
     }
   }
-  response["results"] = results_array;
+  response["results"] = std::move(results_array);
 
   SendJson(res, kHttpOk, response);
 }
