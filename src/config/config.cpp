@@ -1233,7 +1233,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   }
 
   // A restored dump sets its own snapshot GTID (ServerOrchestrator's
-  // RestoreDumpOnStartup), independently of auto_initial_snapshot's MySQL
+  // RestoreStartupDump), independently of auto_initial_snapshot's MySQL
   // snapshot. start_from: latest/gtid=... ignores that restored GTID and
   // resumes from a position of its own choosing, silently skipping every
   // binlog event between the dump's GTID and that position.

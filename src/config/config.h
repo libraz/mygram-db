@@ -29,7 +29,7 @@ namespace defaults {
 // MySQL connection defaults
 constexpr int kMysqlPort = 3306;
 constexpr int kMysqlConnectTimeoutMs = 3000;
-constexpr int kMysqlReadTimeoutMs = 3600000;   // 1 hour (for long-running binlog connections)
+constexpr int kMysqlReadTimeoutMs = 3600000;   // 1 hour; the binlog connection has its own
 constexpr int kMysqlWriteTimeoutMs = 3600000;  // 1 hour
 constexpr int kMysqlSessionTimeoutSec = 3600;  // 1 hour (prevents disconnection during snapshot building)
 
@@ -141,7 +141,8 @@ struct FilterConfig {
   std::string name;
   std::string type;            // Type options:
                                // Integer: "tinyint", "tinyint_unsigned", "smallint", "smallint_unsigned",
-                               //          "int", "int_unsigned", "bigint", "bigint_unsigned"
+                               //          "mediumint", "mediumint_unsigned", "int", "int_unsigned",
+                               //          "bigint", "bigint_unsigned"
                                // Approximate numeric: "double"
                                // String: "string", "varchar", "text"
                                // Date/time: "datetime", "date", "timestamp", "time"
