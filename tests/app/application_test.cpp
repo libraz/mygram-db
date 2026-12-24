@@ -685,6 +685,59 @@ TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpS
   EXPECT_TRUE((*orchestrator)->Stop());
 }
 
+TEST(ServerOrchestratorStartupTest, HttpPortInUseLeavesNoTcpListenerBehind) {
+  auto signal_manager = mygramdb::app::SignalManager::Create();
+  ASSERT_TRUE(signal_manager) << signal_manager.error().to_string();
+
+  // Another process on the HTTP port.
+  mygramdb::utils::FDGuard occupied(::socket(AF_INET, SOCK_STREAM, 0));
+  ASSERT_GE(occupied.Get(), 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t length = sizeof(address);
+  ASSERT_EQ(::bind(occupied.Get(), reinterpret_cast<sockaddr*>(&address), length), 0);
+  ASSERT_EQ(::listen(occupied.Get(), 1), 0);
+  ASSERT_EQ(::getsockname(occupied.Get(), reinterpret_cast<sockaddr*>(&address), &length), 0);
+
+  mygramdb::config::Config config;
+  config.replication.enable = false;
+  config.replication.auto_initial_snapshot = false;
+  config.dump.load_on_startup = false;
+  config.api.tcp.bind = "127.0.0.1";
+  config.api.tcp.port = mygramdb::testing::FindAvailableLoopbackPort();
+  config.api.http.enable = true;
+  config.api.http.bind = "127.0.0.1";
+  config.api.http.port = ntohs(address.sin_port);
+  mygramdb::config::TableConfig table;
+  table.name = "posts";
+  table.text_source.column = "body";
+  config.tables.push_back(std::move(table));
+  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+  mygramdb::app::ServerOrchestrator::Dependencies deps{config, **signal_manager, dump_dir};
+
+  mygramdb::testing::LogCapture log;
+  auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
+  ASSERT_TRUE(orchestrator);
+  ASSERT_TRUE((*orchestrator)->Initialize());
+  const auto started = (*orchestrator)->Start();
+
+  ASSERT_FALSE(started);
+  EXPECT_EQ(started.error().kind, mygramdb::app::StartupFailureKind::kRuntime);
+  EXPECT_FALSE((*orchestrator)->IsRunning());
+  EXPECT_FALSE((*orchestrator)->GetTcpServerForTesting()->IsRunning());
+  EXPECT_EQ(log.Text().find("server_listening"), std::string::npos);
+
+  // The failed server still exists, and its TCP port is free for the next one.
+  config.api.http.enable = false;
+  auto next = mygramdb::app::ServerOrchestrator::Create(deps);
+  ASSERT_TRUE(next);
+  ASSERT_TRUE((*next)->Initialize());
+  const auto next_started = (*next)->Start();
+  EXPECT_TRUE(next_started) << next_started.error().error.to_string();
+  EXPECT_TRUE((*next)->Stop());
+}
+
 TEST(ServerOrchestratorStartupRetryTest, SucceedsOnFirstAttemptWithoutSleeping) {
   int attempts = 0;
   int sleeps = 0;
