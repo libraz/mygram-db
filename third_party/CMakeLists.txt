@@ -195,6 +195,8 @@ FetchContent_MakeAvailable(httplib)
 # Mark httplib includes as system to exclude from clang-tidy
 # Note: httplib::httplib is an ALIAS, need to use the actual target 'httplib'
 if(TARGET httplib)
+  # Same default as the TCP listener asks for (ApiConfig::kDefaultMaxConnections); the kernel caps it.
+  target_compile_definitions(httplib INTERFACE CPPHTTPLIB_LISTEN_BACKLOG=10000)
   get_target_property(HTTPLIB_IID httplib INTERFACE_INCLUDE_DIRECTORIES)
   if(HTTPLIB_IID)
     set_target_properties(httplib PROPERTIES INTERFACE_SYSTEM_INCLUDE_DIRECTORIES "${HTTPLIB_IID}")

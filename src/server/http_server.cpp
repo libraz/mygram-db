@@ -32,6 +32,9 @@ namespace mygramdb::server {
 namespace {
 constexpr auto kHttpServerReadyTimeout = std::chrono::seconds(5);
 
+// Set in third_party/CMakeLists.txt; both listeners ask for the same default.
+static_assert(CPPHTTPLIB_LISTEN_BACKLOG == config::ApiConfig::kDefaultMaxConnections);
+
 using mygram::utils::Error;
 using mygram::utils::ErrorCode;
 using mygram::utils::MakeError;
