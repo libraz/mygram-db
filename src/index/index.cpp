@@ -860,7 +860,6 @@ void Index::AddBatchToPostingList(std::string_view term, const std::vector<DocId
 }
 
 bool Index::RemoveFromPostingList(std::string_view term, DocId doc_id) {
-  std::shared_ptr<PostingList> posting;
   {
     // Holding the shared map lock through the per-list mutation prevents an
     // empty-list cleanup from orphaning a concurrent Add on the same object.
@@ -869,16 +868,21 @@ bool Index::RemoveFromPostingList(std::string_view term, DocId doc_id) {
     if (iterator == term_postings_.end()) {
       return false;
     }
-    posting = iterator->second;
+    const auto& posting = iterator->second;
     posting->Remove(doc_id);
     if (posting->SizeApprox() != 0) {
       return false;
     }
   }
 
+  if (before_emptied_term_erase_hook_for_test_) {
+    before_emptied_term_erase_hook_for_test_();
+  }
+
   std::unique_lock<std::shared_mutex> lock(postings_mutex_);
   auto iterator = term_postings_.find(term);
-  if (iterator != term_postings_.end() && iterator->second == posting && posting->SizeApprox() == 0) {
+  // OPTIMIZE may have put another list in place meanwhile; an empty one goes all the same.
+  if (iterator != term_postings_.end() && iterator->second->SizeApprox() == 0) {
     term_postings_.erase(iterator);
     return true;
   }

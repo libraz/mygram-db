@@ -392,6 +392,9 @@ class Index {
   // It stays private so callers cannot alter optimization behavior.
   std::function<void()> before_batch_optimization_publish_hook_for_test_;
 
+  // Test-only point between the removal of a term's last document and the erasure of the term.
+  std::function<void()> before_emptied_term_erase_hook_for_test_;
+
   // Generation counter incremented by LoadFromStream.
   // Optimize checks this before applying results to detect stale data.
   std::atomic<uint64_t> load_generation_{0};

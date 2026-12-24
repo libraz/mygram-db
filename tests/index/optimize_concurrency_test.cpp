@@ -35,6 +35,10 @@ class OptimizeConcurrencyTest : public ::testing::Test {
     }
   }
 
+  void SetBeforeEmptiedTermEraseHook(Index& index, std::function<void()> hook) {
+    index.before_emptied_term_erase_hook_for_test_ = std::move(hook);
+  }
+
   void SetBeforeBatchOptimizationPublishHook(Index& index, std::function<void()> hook) {
     index.before_batch_optimization_publish_hook_for_test_ = std::move(hook);
   }
@@ -915,6 +919,19 @@ TEST_F(OptimizeConcurrencyTest, CancellationBetweenBatchesKeepsEveryTermSearchab
   // A later run is admitted and completes.
   EXPECT_TRUE(test_index.OptimizeInBatches(kDocs, kBatchSize));
   EXPECT_EQ(search_all(), expected);
+}
+
+TEST_F(OptimizeConcurrencyTest, EmptiedTermIsErasedWhenOptimizeReplacesItsListFirst) {
+  Index test_index(1);
+  ASSERT_TRUE(test_index.AddDocument(1, "a"));
+  ASSERT_TRUE(test_index.AddDocument(2, "z"));
+  bool optimized = false;
+  SetBeforeEmptiedTermEraseHook(test_index, [&] { optimized = test_index.OptimizeInBatches(2); });
+
+  test_index.RemoveDocument(1, "a");
+
+  ASSERT_TRUE(optimized);
+  EXPECT_EQ(test_index.TermCount(), 1U);
 }
 
 }  // namespace mygramdb::index
