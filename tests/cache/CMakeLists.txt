@@ -77,6 +77,21 @@ gtest_discover_tests(invalidation_manager_test
   PROPERTIES RESOURCE_LOCK cache_state
 )
 
+# Invalidation compared with a full comparison of both texts
+add_executable(invalidation_equivalence_test
+  invalidation_equivalence_test.cpp
+)
+
+target_link_libraries(invalidation_equivalence_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+gtest_discover_tests(invalidation_equivalence_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # QueryCache test
 add_executable(query_cache_test
   query_cache_test.cpp
