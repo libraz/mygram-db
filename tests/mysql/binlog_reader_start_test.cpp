@@ -1,6 +1,6 @@
 /**
  * @file binlog_reader_start_test.cpp
- * @brief BinlogReader::Start() and Stop() against a source that stops answering
+ * @brief BinlogReader::Start() and Stop() against a source that refuses, stops answering or goes away
  */
 
 #include <gtest/gtest.h>
@@ -9,18 +9,21 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstddef>
 #include <future>
 #include <memory>
 #include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 #include "fake_mysql_server.h"
 #include "mysql/binlog_reader.h"
 #include "mysql/connection.h"
 #include "server/server_types.h"
+#include "utils/sql_utils.h"
 
 namespace mygramdb::mysql {
 namespace {
@@ -32,20 +35,52 @@ using Row = std::vector<std::optional<std::string>>;
 /// Stands for mysql.read_timeout_ms, far above the read timeout of the reader's own connections.
 constexpr uint32_t kConfiguredReadTimeoutSec = 25;
 
+/// A source that passes every check of Start(). It never sends an event.
 FakeMysqlServer::Session AnsweringSession() {
+  const auto column = [](const char* name, const char* type) {
+    return Row{name, type, "utf8mb4_0900_ai_ci", "NO", "", std::nullopt, "", "", ""};
+  };
   FakeMysqlServer::Session session;
-  session.answers = {{"gtid_mode", {Row{"ON"}}},
+  session.unanswered = FakeMysqlServer::kBinlogDump;
+  session.answers = {{"@@GLOBAL.gtid_mode", {Row{"ON"}}},
+                     {"@@GLOBAL.server_uuid", {Row{"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}}},
+                     {"@@GLOBAL.gtid_executed", {Row{"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-5"}}},
+                     {"INFORMATION_SCHEMA.TABLES", {Row{"1"}}},
+                     {"SHOW REPLICA STATUS", {}},
+                     {"SHOW FULL COLUMNS", {column("id", "bigint"), column("content", "text")}},
+                     {"GENERATION_EXPRESSION", {Row{"id", "", ""}, Row{"content", "", ""}}},
+                     {"REFERENTIAL_CONSTRAINTS", {}},
                      {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
                      {"IS_NULLABLE", {Row{"NO"}}}};
+  const std::vector<std::pair<std::string, std::string>> variables = {{"log_bin", "ON"},
+                                                                      {"gtid_mode", "ON"},
+                                                                      {"binlog_transaction_compression", "OFF"},
+                                                                      {"binlog_row_image", "FULL"},
+                                                                      {"binlog_format", "ROW"},
+                                                                      {"binlog_checksum", "CRC32"},
+                                                                      {"binlog_row_value_options", ""},
+                                                                      {"binlog_row_metadata", "FULL"}};
+  for (const auto& [name, value] : variables) {
+    session.answers.push_back({mygramdb::utils::EncodeMySQLStringLiteral(name), {Row{name, value}}});
+  }
   return session;
 }
 
-bool Received(const FakeMysqlServer& server, const std::string& fragment) {
+/// A source that is lost as soon as it receives @p statement.
+FakeMysqlServer::Session SessionLostAt(const char* statement) {
+  auto session = AnsweringSession();
+  session.unanswered.clear();
+  session.match = statement;
+  return session;
+}
+
+bool Received(const FakeMysqlServer& server, const std::string& fragment, std::ptrdiff_t times = 1) {
   const auto deadline = std::chrono::steady_clock::now() + seconds(5);
   while (std::chrono::steady_clock::now() < deadline) {
     const auto statements = server.statements();
-    if (std::any_of(statements.begin(), statements.end(),
-                    [&](const std::string& statement) { return statement.find(fragment) != std::string::npos; })) {
+    if (std::count_if(statements.begin(), statements.end(), [&](const std::string& statement) {
+          return statement.find(fragment) != std::string::npos;
+        }) >= times) {
       return true;
     }
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
@@ -74,6 +109,7 @@ class BinlogReaderStartTest : public ::testing::Test {
     table_.config.text_source.column = "content";
     BinlogReader::Config reader_config;
     reader_config.server_id = 7;
+    reader_config.reconnect_delay_ms = 10;
     reader_ = std::make_unique<BinlogReader>(
         *connection_, std::unordered_map<std::string, server::TableContext*>{{table_.name, &table_}},
         config::MysqlConfig{}, reader_config);
@@ -148,6 +184,45 @@ TEST_F(BinlogReaderStartTest, RefusedCredentialsAreReportedAsSuchAfterTheMainCon
 
   ASSERT_FALSE(started);
   EXPECT_EQ(started.error().code(), mygram::utils::ErrorCode::kMySQLAuthFailed) << started.error().to_string();
+}
+
+TEST_F(BinlogReaderStartTest, AStartWhoseStreamIsRefusedCanBeRepeated) {
+  auto refusing = AnsweringSession();
+  refusing.match = "SET @source_binlog_checksum";
+  refusing.error_code = 1227;  // ER_SPECIFIC_ACCESS_DENIED_ERROR
+  // The main connection, then the metadata and the binlog connection of each start.
+  FakeMysqlServer source({AnsweringSession(), AnsweringSession(), refusing, AnsweringSession()});
+  ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
+
+  const auto started_at = std::chrono::steady_clock::now();
+  const auto refused = reader_->Start();
+  EXPECT_LT(std::chrono::steady_clock::now() - started_at, seconds(5));
+  ASSERT_FALSE(refused);
+  EXPECT_NE(refused.error().message().find("refused by the test"), std::string::npos) << refused.error().to_string();
+  EXPECT_FALSE(reader_->IsRunning());
+
+  const auto started = reader_->Start();
+  ASSERT_TRUE(started) << started.error().to_string();
+  EXPECT_TRUE(reader_->IsRunning());
+  reader_->Stop();
+  EXPECT_FALSE(reader_->IsRunning());
+}
+
+TEST_F(BinlogReaderStartTest, AReaderSurvivesASourceLostRepeatedlyAfterTheLogin) {
+  // Every login is accepted; the source is then lost at a different statement of the session setup.
+  const auto lost_stream = SessionLostAt(FakeMysqlServer::kBinlogDump);
+  FakeMysqlServer source({AnsweringSession(), lost_stream, lost_stream, SessionLostAt("time_zone"),
+                          SessionLostAt("sql_mode"), SessionLostAt("gtid_binlog_pos"), SessionLostAt("time_zone"),
+                          AnsweringSession()});
+  ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
+  const auto started = reader_->Start();
+  ASSERT_TRUE(started) << started.error().to_string();
+
+  EXPECT_TRUE(Received(source, FakeMysqlServer::kBinlogDump, 2)) << "the stream was not requested again";
+  // Main, two of the start, four lost, two of the attempt that succeeded.
+  EXPECT_EQ(source.accepted(), 9U);
+  EXPECT_TRUE(reader_->IsRunning());
+  reader_->Stop();
 }
 
 }  // namespace mygramdb::mysql

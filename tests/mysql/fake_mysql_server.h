@@ -30,6 +30,9 @@ namespace mygramdb::mysql::testing {
 
 class FakeMysqlServer {
  public:
+  /// Name under which a request for the binlog stream is matched and listed among the statements.
+  static constexpr const char* kBinlogDump = "binlog dump";
+
   /// What follows the rows of an answer.
   enum class After : uint8_t { kEof, kSilence, kClose };
 
@@ -101,6 +104,8 @@ class FakeMysqlServer {
   static constexpr int kPollMs = 20;
   static constexpr uint8_t kComQuit = 0x01;
   static constexpr uint8_t kComQuery = 0x03;
+  static constexpr uint8_t kComBinlogDump = 0x12;
+  static constexpr uint8_t kComBinlogDumpGtid = 0x1E;
   static constexpr uint16_t kUnknownSystemVariable = 1193;
 
   bool WaitReadable(int fd) const {
@@ -261,8 +266,9 @@ class FakeMysqlServer {
       if (command == kComQuit) {
         return;
       }
-      if (command == kComQuery) {
-        const std::string statement = payload.substr(1);
+      const bool dump = command == kComBinlogDump || command == kComBinlogDumpGtid;
+      if (command == kComQuery || dump) {
+        const std::string statement = dump ? kBinlogDump : payload.substr(1);
         {
           std::lock_guard<std::mutex> lock(mutex_);
           statements_.push_back(statement);
