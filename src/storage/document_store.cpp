@@ -583,6 +583,8 @@ Expected<void, Error> DocumentStore::SetOriginalTextChecked(DocId doc_id, std::s
 }
 
 void DocumentStore::Clear() {
+  // The only allocation: a failure here leaves the store as it was.
+  auto empty_filter_index = std::make_shared<FilterIndex>();
   const auto lock = LockForWrite();
 
   // Swap with empty maps to release memory (clear() doesn't shrink capacity)
@@ -593,9 +595,9 @@ void DocumentStore::Clear() {
   decltype(filter_column_ids_)().swap(filter_column_ids_);
   decltype(doc_texts_)().swap(doc_texts_);
   decltype(original_texts_)().swap(original_texts_);
-  filter_index_ = std::make_shared<FilterIndex>();
+  filter_index_ = std::move(empty_filter_index);
 
-  // Clearing a Roaring bitmap only frees, so Clear() stays allocation-free.
+  // Clearing a Roaring bitmap only frees.
   roaring_bitmap_clear(live_docs_.get());
   roaring_bitmap_clear(pk_order_exceptions_.get());
   max_ordered_pk_.reset();

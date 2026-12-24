@@ -853,5 +853,30 @@ TEST_F(FilterIndexAllocationFailureTest, StoreReadsThrowWhenAFilterValueCannotBe
   }
 }
 
+TEST_F(FilterIndexAllocationFailureTest, FailedClearLeavesTheStoreAsItWas) {
+  DocumentStore store;
+  ASSERT_TRUE(store.AddDocument("1", {{"status", int64_t{1}}}));
+  ASSERT_TRUE(store.AddDocument("2", {{"status", int64_t{1}}}));
+
+  g_cpp_allowance = 0;
+  bool threw = false;
+  try {
+    store.Clear();
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  g_cpp_allowance = -1;
+
+  ASSERT_TRUE(threw);
+  EXPECT_EQ(store.Size(), 2U);
+  EXPECT_EQ(store.GetAllDocIds(), (std::vector<DocId>{1, 2}));
+  EXPECT_EQ(store.GetDocId("1"), std::optional<DocId>(1));
+  EXPECT_EQ(store.GetFilterValue(2, "status"), std::optional<FilterValue>(int64_t{1}));
+
+  store.Clear();
+  EXPECT_EQ(store.Size(), 0U);
+  EXPECT_TRUE(store.GetAllDocIds().empty());
+}
+
 }  // namespace
 }  // namespace mygramdb::storage
