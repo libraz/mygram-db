@@ -24,6 +24,7 @@ target_link_libraries(mygramclient_static_testing PUBLIC Threads::Threads)
 foreach(client_test
     mygramclient_test
     protocol_framing_test
+    mygramclient_connection_test
 )
   add_executable(${client_test} ${client_test}.cpp)
   target_link_libraries(${client_test}
