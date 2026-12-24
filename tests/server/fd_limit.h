@@ -32,6 +32,13 @@ class ScopedFdLimit {
   struct rlimit original_ {};
 };
 
+/// Whether a client stays queued when accept() finds no free descriptor; the macOS kernel disconnects it.
+#ifdef __APPLE__
+inline constexpr bool kFailedAcceptKeepsClient = false;
+#else
+inline constexpr bool kFailedAcceptKeepsClient = true;
+#endif
+
 /// Slots in the descriptor table of this process, -1 where /proc does not report them.
 inline long FdTableSize() {
   std::ifstream status("/proc/self/status");

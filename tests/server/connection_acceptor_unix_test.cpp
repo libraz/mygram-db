@@ -307,7 +307,7 @@ TEST_F(ConnectionAcceptorUnixTest, StopLeavesTheSocketOfASuccessorIntact) {
   EXPECT_FALSE(std::filesystem::exists(socket_path_));
 }
 
-TEST_F(ConnectionAcceptorUnixTest, AcceptsWaitingClientsAfterDescriptorExhaustion) {
+TEST_F(ConnectionAcceptorUnixTest, AcceptsClientsAgainAfterDescriptorExhaustion) {
   mygramdb::testing::ScopedFdLimit limit;
   mygramdb::testing::LogCapture capture;
   ServerConfig config;
@@ -350,15 +350,21 @@ TEST_F(ConnectionAcceptorUnixTest, AcceptsWaitingClientsAfterDescriptorExhaustio
   ASSERT_EQ(failed_connects, 0);
   EXPECT_LT(held_at_limit, clients.size()) << "the limit did not stop accept()";
 
+  const int late_client = ConnectToUnixSocket(socket_path_);
+  EXPECT_GE(late_client, 0) << strerror(errno);
+  const size_t expected_held = (mygramdb::testing::kFailedAcceptKeepsClient ? clients.size() : 0) + 1;
   const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-  while (held_count() < clients.size() && std::chrono::steady_clock::now() < deadline) {
+  while (held_count() < expected_held && std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
-  EXPECT_EQ(held_count(), clients.size()) << "a waiting client was not accepted after the limit rose";
+  EXPECT_GE(held_count(), expected_held) << "a client was not accepted after the limit rose";
   acceptor.Stop();
   const std::string text = capture.Text();
   EXPECT_NE(text.find("accept_fd_exhaustion"), std::string::npos) << text;
   EXPECT_NE(text.find("accept_resumed"), std::string::npos) << text;
+  if (late_client >= 0) {
+    close(late_client);
+  }
   for (const int fd : clients) {
     close(fd);
   }

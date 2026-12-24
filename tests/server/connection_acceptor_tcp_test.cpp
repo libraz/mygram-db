@@ -686,17 +686,22 @@ TEST_F(ConnectionAcceptorTcpTest, DescriptorExhaustionIsLoggedOncePerInterval) {
     ASSERT_EQ(failed_connects, 0);
     EXPECT_LT(held_at_limit, clients.size()) << "the limit did not stop accept()";
 
+    const int late_client = socket(AF_INET, SOCK_STREAM, 0);
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    EXPECT_EQ(connect(late_client, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0) << strerror(errno);
+    const size_t expected_held = (mygramdb::testing::kFailedAcceptKeepsClient ? clients.size() : 0) + 1;
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-    while (held_count() < clients.size() && std::chrono::steady_clock::now() < deadline) {
+    while (held_count() < expected_held && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(5));
     }
-    EXPECT_EQ(held_count(), clients.size()) << "a waiting client was not accepted after the limit rose";
+    EXPECT_GE(held_count(), expected_held) << "a client was not accepted after the limit rose";
     EXPECT_EQ(CountOccurrences(capture.Text(), "accept_fd_exhaustion"), 1U) << "round " << round;
     EXPECT_EQ(CountOccurrences(capture.Text(), "accept_resumed"), 1U) << "round " << round;
 
     for (const int client : clients) {
       ::close(client);
     }
+    ::close(late_client);
     std::lock_guard<std::mutex> lock(held_mutex);
     for (const int fd : held) {
       ::close(fd);

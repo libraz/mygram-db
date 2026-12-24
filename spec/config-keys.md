@@ -589,7 +589,7 @@ The types that pass are the ones both paths render identically: the integer widt
 - A synonym term too short to produce an n-gram, which therefore never matches — logged as `synonym_variant_unreachable` (`src/app/server_orchestrator.cpp`).
 - `replication.enable: true` and `replication.start_from: snapshot` with neither `replication.auto_initial_snapshot` nor `dump.load_on_startup` — logged as `snapshot_gtid_unavailable`; replication starts at the latest source position and the tables stay uninitialized until `SYNC` or `DUMP LOAD` (`src/app/server_orchestrator.cpp`).
 - A failed MySQL connection during startup other than an authentication failure — logged as `mysql_connection_retry` before each further attempt, up to 10 attempts in total (`src/app/server_orchestrator.cpp`).
-- The soft limit on open files (`RLIMIT_NOFILE`) is below `api.tcp.max_connections` + 256, or below `api.http.max_connections` + 256 when HTTP is enabled — logged as `open_file_limit_too_low` with `setting`, `max_connections`, `required` and `open_file_limit`, and startup proceeds (`src/server/socket_utils.cpp`). Once the limit is reached, further connections wait without an answer until a descriptor is free.
+- The soft limit on open files (`RLIMIT_NOFILE`) is below `api.tcp.max_connections` + 256, or below `api.http.max_connections` + 256 when HTTP is enabled — logged as `open_file_limit_too_low` with `setting`, `max_connections`, `required` and `open_file_limit`, and startup proceeds (`src/server/socket_utils.cpp`). Once the limit is reached, further connections wait without an answer until a descriptor is free on Linux; on macOS the kernel closes them.
 
 ## Known divergences
 
