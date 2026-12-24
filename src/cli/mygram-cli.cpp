@@ -513,7 +513,8 @@ class MygramClient {
       std::cerr << "\nPossible reasons:\n"
                 << "  1. MygramDB server is not running\n"
                 << "  2. Wrong address or port (check config.yaml - default port is " << kDefaultPort << ")\n"
-                << "  3. Server has just started and is not yet listening (for example, while restoring a dump)\n"
+                << "  3. Server has just started and is not yet listening; while it restores a dump it does\n"
+                << "     listen, and answers commands with a loading error\n"
                 << "\nTo check server status:\n"
                 << "  ps aux | grep mygramdb\n"
                 << "  lsof -i -P | grep LISTEN | grep " << port << "\n";

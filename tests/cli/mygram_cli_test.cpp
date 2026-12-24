@@ -709,9 +709,9 @@ TEST_F(CliConstantsTest, ConnectionRefusedHintListsStartupAndEndpointCauses) {
   EXPECT_NE(diagnostics.find("lsof -i -P | grep LISTEN | grep " + std::to_string(refused_port)), std::string::npos);
   EXPECT_NE(diagnostics.find("2. Wrong address or port (check config.yaml - default port is 11016)"),
             std::string::npos);
-  EXPECT_NE(
-      diagnostics.find("3. Server has just started and is not yet listening (for example, while restoring a dump)"),
-      std::string::npos);
+  EXPECT_NE(diagnostics.find("3. Server has just started and is not yet listening; while it restores a dump it does\n"
+                             "     listen, and answers commands with a loading error"),
+            std::string::npos);
   for (const auto obsolete : {"still initializing", "10-30 minutes", "after initialization completes"}) {
     EXPECT_EQ(diagnostics.find(obsolete), std::string::npos);
   }
