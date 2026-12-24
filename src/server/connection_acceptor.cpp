@@ -65,6 +65,8 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectionAcceptor::Start() 
     return MakeUnexpected(error);
   }
 
+  socket_utils::ReserveDescriptors(config_.max_connections, "api.tcp.max_connections");
+
   auto listener = config_.unix_socket_path.empty() ? OpenTcpListener() : OpenUnixListener();
   if (!listener) {
     return MakeUnexpected(listener.error());
@@ -398,6 +400,7 @@ void ConnectionAcceptor::AcceptLoop() {
         .Debug();
   }
 
+  bool exhaustion_logged = false;
   while (!should_stop_) {
     // Snapshot the listening fd into a local before each accept() call. If
     // Stop() concurrently swaps the atomic to -1 and closes the fd, we will
@@ -427,18 +430,31 @@ void ConnectionAcceptor::AcceptLoop() {
       if (err == EINTR || err == EAGAIN || err == EWOULDBLOCK) {
         continue;  // Transient, retry immediately
       }
-      if (err == EMFILE || err == ENFILE) {
-        mygram::utils::StructuredLog().Event("accept_fd_exhaustion").Field("errno", static_cast<int64_t>(err)).Error();
-      } else {
-        mygram::utils::StructuredLog().Event("accept_failed").Field(log_fields::kFieldError, strerror(err)).Error();
+      const bool needs_backoff = socket_utils::AcceptErrorNeedsBackoff(err);
+      const auto decision = accept_error_log_limiter_.Record(std::to_string(err));
+      if (decision.should_log) {
+        mygram::utils::StructuredLog log;
+        if (err == EMFILE || err == ENFILE) {
+          log.Event("accept_fd_exhaustion").Field("errno", static_cast<int64_t>(err));
+        } else {
+          log.Event("accept_failed").Field(log_fields::kFieldError, strerror(err));
+        }
+        log.Field("suppressed_since_last_log", decision.suppressed_count).Error();
+        exhaustion_logged = exhaustion_logged || needs_backoff;
       }
-      if (socket_utils::AcceptErrorNeedsBackoff(err)) {
+      if (needs_backoff) {
         // Stop() notifies stop_cv_, so shutdown never waits out the backoff.
         std::unique_lock<std::mutex> lock(stop_mutex_);
         stop_cv_.wait_for(lock, std::chrono::milliseconds(kAcceptBackoffMs),
                           [this]() { return should_stop_.load(std::memory_order_acquire); });
       }
       continue;
+    }
+
+    // Paired with a logged failure, so a server hovering at the limit cannot flood the log.
+    if (exhaustion_logged) {
+      exhaustion_logged = false;
+      mygram::utils::StructuredLog().Event("accept_resumed").Info();
     }
 
     // The ACL runs before the capacity check so a peer outside the allow

@@ -1,12 +1,23 @@
 #include "server/socket_utils.h"
 
+#include <fcntl.h>
+#include <sys/resource.h>
+#include <unistd.h>
+
+#include <algorithm>
 #include <cerrno>
+#include <cstdint>
 #include <cstring>
 
 #include "server/log_field_names.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::server::socket_utils {
+
+namespace {
+/// Descriptors besides client connections: listeners, MySQL, epoll, logs and dump files.
+constexpr int kNonClientDescriptors = 256;
+}  // namespace
 
 bool TrySetSockOpt(int fd, int level, int optname, const void* val, socklen_t len, std::string_view label) {
   if (::setsockopt(fd, level, optname, val, len) >= 0) {
@@ -38,6 +49,35 @@ bool AcceptErrorNeedsBackoff(int error_number) {
     default:
       return false;
   }
+}
+
+void ReserveDescriptors(int max_connections, std::string_view setting) {
+  struct rlimit limit {};
+  if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
+    return;
+  }
+  const rlim_t required = static_cast<rlim_t>(max_connections) + kNonClientDescriptors;
+  if (limit.rlim_cur < required) {
+    mygram::utils::StructuredLog()
+        .Event("open_file_limit_too_low")
+        .Field("setting", setting)
+        .Field("max_connections", static_cast<uint64_t>(max_connections))
+        .Field("required", static_cast<uint64_t>(required))
+        .Field("open_file_limit", static_cast<uint64_t>(limit.rlim_cur))
+        .Warn();
+  }
+#ifdef __linux__
+  // A failure only means that the table grows on demand.
+  const int source = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+  if (source < 0) {
+    return;
+  }
+  const int highest = ::fcntl(source, F_DUPFD_CLOEXEC, static_cast<int>(std::min(required, limit.rlim_cur)) - 1);
+  if (highest >= 0) {
+    ::close(highest);
+  }
+  ::close(source);
+#endif
 }
 
 }  // namespace mygramdb::server::socket_utils

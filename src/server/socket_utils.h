@@ -1,6 +1,6 @@
 /**
  * @file socket_utils.h
- * @brief Small helpers around setsockopt() that centralize structured logging.
+ * @brief Socket option, accept error and descriptor table helpers shared by the listeners.
  *
  * The acceptor sets a dozen-plus socket options on the listening socket and on
  * each accepted client fd. This helper keeps the per-call boilerplate
@@ -52,5 +52,18 @@ bool TrySetSockOpt(int fd, int level, int optname, int val, std::string_view lab
  * connection queued, so an immediate retry fails again at once.
  */
 bool AcceptErrorNeedsBackoff(int error_number);
+
+/**
+ * @brief Prepares the process for `max_connections` descriptors on one listener.
+ *
+ * Call it before listening. Logs `open_file_limit_too_low` when the soft
+ * RLIMIT_NOFILE is too small. On Linux it also grows the descriptor table once
+ * up to that limit: in a threaded process every growth waits for the kernel,
+ * which would otherwise happen repeatedly while the first clients connect.
+ *
+ * @param max_connections Connection limit of the listener.
+ * @param setting         Configuration key of that limit, named in the warning.
+ */
+void ReserveDescriptors(int max_connections, std::string_view setting);
 
 }  // namespace mygramdb::server::socket_utils

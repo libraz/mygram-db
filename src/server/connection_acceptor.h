@@ -217,6 +217,7 @@ class ConnectionAcceptor {
   std::condition_variable stop_cv_;
   DenialLogLimiter acl_denial_log_limiter_;
   DenialLogLimiter connection_limit_log_limiter_;
+  DenialLogLimiter accept_error_log_limiter_;
 };
 
 }  // namespace mygramdb::server

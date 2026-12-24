@@ -1042,6 +1042,8 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
       .Field("port", static_cast<uint64_t>(config_.port))
       .Info();
 
+  socket_utils::ReserveDescriptors(config_.max_connections, "api.http.max_connections");
+
   // Bind synchronously on the calling thread.
   //
   // The previous design spawned a worker thread that

@@ -20,13 +20,17 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <thread>
+#include <vector>
 
+#include "fd_limit.h"
 #include "server/connection_acceptor.h"
 #include "server/server_stats.h"
 #include "server/server_types.h"
@@ -634,6 +638,114 @@ TEST_F(ConnectionAcceptorTcpTest, StopWakesEmfileBackoffLoop) {
   EXPECT_FALSE(acceptor.IsRunning());
   EXPECT_LT(elapsed, std::chrono::milliseconds(200)) << "Stop() should not wait for the EMFILE backoff window";
 }
+
+TEST_F(ConnectionAcceptorTcpTest, DescriptorExhaustionIsLoggedOncePerInterval) {
+  mygramdb::testing::ScopedFdLimit limit;
+  mygramdb::testing::LogCapture capture;
+  ConnectionAcceptor acceptor(MakeConfig(0));
+  // Accepted descriptors stay open while the limit is low; closing one would make room for the next.
+  std::mutex held_mutex;
+  std::vector<int> held;
+  const auto held_count = [&]() {
+    std::lock_guard<std::mutex> lock(held_mutex);
+    return held.size();
+  };
+  acceptor.SetReactorHandler([&](int fd) {
+    std::lock_guard<std::mutex> lock(held_mutex);
+    held.push_back(fd);
+    return true;
+  });
+  ASSERT_TRUE(acceptor.Start().has_value());
+  ASSERT_TRUE(acceptor.StartAccepting().has_value());
+
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(acceptor.GetPort());
+  inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr);
+
+  // The second round stands for a server that hovers at the limit.
+  for (int round = 1; round <= 2; ++round) {
+    // Two clients: a waiting accept() may already own a descriptor, which serves the first one.
+    // Their own descriptors have to exist before the limit drops.
+    const std::array<int, 2> clients = {socket(AF_INET, SOCK_STREAM, 0), socket(AF_INET, SOCK_STREAM, 0)};
+    ASSERT_GE(clients[0], 0);
+    ASSERT_GE(clients[1], 0);
+    const int lowest_free = ::dup(clients[0]);
+    ASSERT_GE(lowest_free, 0);
+    ::close(lowest_free);
+    ASSERT_TRUE(limit.Set(static_cast<rlim_t>(lowest_free)));
+
+    int failed_connects = 0;
+    for (const int client : clients) {
+      // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+      failed_connects += connect(client, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == 0 ? 0 : 1;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(450));  // Several retries, 100 ms apart
+    const size_t held_at_limit = held_count();
+    ASSERT_TRUE(limit.Restore());
+    ASSERT_EQ(failed_connects, 0);
+    EXPECT_LT(held_at_limit, clients.size()) << "the limit did not stop accept()";
+
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (held_count() < clients.size() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    EXPECT_EQ(held_count(), clients.size()) << "a waiting client was not accepted after the limit rose";
+    EXPECT_EQ(CountOccurrences(capture.Text(), "accept_fd_exhaustion"), 1U) << "round " << round;
+    EXPECT_EQ(CountOccurrences(capture.Text(), "accept_resumed"), 1U) << "round " << round;
+
+    for (const int client : clients) {
+      ::close(client);
+    }
+    std::lock_guard<std::mutex> lock(held_mutex);
+    for (const int fd : held) {
+      ::close(fd);
+    }
+    held.clear();
+  }
+  acceptor.Stop();
+}
+
+TEST_F(ConnectionAcceptorTcpTest, LowOpenFileLimitIsWarnedAboutAndDoesNotStopStartup) {
+  mygramdb::testing::ScopedFdLimit limit;
+  ASSERT_TRUE(limit.Set(200));
+  mygramdb::testing::LogCapture capture;
+  ConnectionAcceptor acceptor(MakeConfig(0, /*max_connections=*/100));
+  ASSERT_TRUE(acceptor.Start().has_value());
+  acceptor.Stop();
+
+  const std::string text = capture.Text();
+  EXPECT_EQ(CountOccurrences(text, "open_file_limit_too_low"), 1U) << text;
+  for (const char* field : {R"("setting":"api.tcp.max_connections")", R"("max_connections":100)", R"("required":356)",
+                            R"("open_file_limit":200)"}) {
+    EXPECT_NE(text.find(field), std::string::npos) << field << " missing in " << text;
+  }
+}
+
+TEST_F(ConnectionAcceptorTcpTest, SufficientOpenFileLimitIsNotWarnedAbout) {
+  mygramdb::testing::ScopedFdLimit limit;
+  ASSERT_TRUE(limit.Set(356));
+  mygramdb::testing::LogCapture capture;
+  ConnectionAcceptor acceptor(MakeConfig(0, /*max_connections=*/100));
+  ASSERT_TRUE(acceptor.Start().has_value());
+  acceptor.Stop();
+  EXPECT_EQ(CountOccurrences(capture.Text(), "open_file_limit_too_low"), 0U) << capture.Text();
+}
+
+#ifdef __linux__
+TEST_F(ConnectionAcceptorTcpTest, StartGrowsTheDescriptorTableForEveryConnection) {
+  constexpr int kMaxConnections = 3000;
+  mygramdb::testing::ScopedFdLimit limit;
+  if (!limit.Set(4096)) {
+    GTEST_SKIP() << "the hard limit on open files is below 4096";
+  }
+  ASSERT_LT(mygramdb::testing::FdTableSize(), kMaxConnections) << "the table never shrinks; run in a fresh process";
+  ConnectionAcceptor acceptor(MakeConfig(0, kMaxConnections));
+  ASSERT_TRUE(acceptor.Start().has_value());
+  EXPECT_GE(mygramdb::testing::FdTableSize(), kMaxConnections);
+  acceptor.Stop();
+}
+#endif
 
 TEST_F(ConnectionAcceptorTcpTest, RestartAfterStopWorks) {
   auto config = MakeConfig(0);

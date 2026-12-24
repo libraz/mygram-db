@@ -20,12 +20,14 @@
 
 #include "cache/cache_manager.h"
 #include "config/config.h"
+#include "fd_limit.h"
 #include "index/index.h"
 #include "query/query_parser.h"
 #include "server/denial_log_limiter.h"
 #include "server/http_server.h"
 #include "server/tcp_server.h"  // For TableContext definition
 #include "storage/document_store.h"
+#include "support/log_capture.h"
 #include "support/network_test_utils.h"
 #include "version.h"
 
@@ -245,6 +247,36 @@ TEST_F(HttpServerTest, StartStop) {
 // index, while macOS hands the whole surface to the later binder and leaves the
 // earlier one listening but idle. The TCP acceptor sets SO_REUSEADDR alone, so
 // the HTTP listener has to refuse a sharing peer the same way.
+TEST_F(HttpServerTest, StartPreparesDescriptorsForItsConnectionLimit) {
+  constexpr int kMaxConnections = 20000;
+  HttpServerConfig http_config;
+  http_config.bind = "127.0.0.1";
+  http_config.port = port_;
+  http_config.allow_cidrs = {"127.0.0.1/32"};
+  http_config.max_connections = kMaxConnections;
+  HttpServer server(http_config, table_contexts_, config_.get());
+
+  mygramdb::testing::ScopedFdLimit limit;
+  ASSERT_TRUE(limit.Set(256));
+  {
+    mygramdb::testing::LogCapture capture;
+    ASSERT_TRUE(server.Start());
+    server.Stop();
+    const std::string text = capture.Text();
+    EXPECT_NE(text.find("open_file_limit_too_low"), std::string::npos) << text;
+    EXPECT_NE(text.find("api.http.max_connections"), std::string::npos) << text;
+  }
+#ifdef __linux__
+  if (!limit.Set(kMaxConnections + 256)) {
+    GTEST_SKIP() << "the hard limit on open files is below " << kMaxConnections + 256;
+  }
+  ASSERT_LT(mygramdb::testing::FdTableSize(), kMaxConnections) << "the table never shrinks; run in a fresh process";
+  ASSERT_TRUE(server.Start());
+  EXPECT_GE(mygramdb::testing::FdTableSize(), kMaxConnections);
+  server.Stop();
+#endif
+}
+
 TEST_F(HttpServerTest, ListeningPortRefusesASecondBinderAskingToShareIt) {
   ASSERT_TRUE(http_server_->Start());
 
