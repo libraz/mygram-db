@@ -212,7 +212,7 @@ TEST_F(BinlogReaderStartTest, AReaderSurvivesASourceLostRepeatedlyAfterTheLogin)
   // Every login is accepted; the source is then lost at a different statement of the session setup.
   const auto lost_stream = SessionLostAt(FakeMysqlServer::kBinlogDump);
   FakeMysqlServer source({AnsweringSession(), lost_stream, lost_stream, SessionLostAt("time_zone"),
-                          SessionLostAt("sql_mode"), SessionLostAt("gtid_binlog_pos"), SessionLostAt("time_zone"),
+                          SessionLostAt("sql_mode"), SessionLostAt("gtid_binlog_pos"), SessionLostAt("wait_timeout"),
                           AnsweringSession()});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
   const auto started = reader_->Start();
