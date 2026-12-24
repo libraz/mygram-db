@@ -148,15 +148,6 @@ bool IsLoopbackBind(const std::string& bind) {
   return (ntohl(mapped_ipv4) & 0xFF000000U) == 0x7F000000U;
 }
 
-bool IsNumericIpAddress(const std::string& address) {
-  struct in_addr ipv4 = {};
-  if (inet_pton(AF_INET, address.c_str(), &ipv4) == 1) {
-    return true;
-  }
-  struct in6_addr ipv6 = {};
-  return inet_pton(AF_INET6, address.c_str(), &ipv6) == 1;
-}
-
 mygram::utils::Expected<void, mygram::utils::Error> ValidateNetworkExposure(const Config& config) {
   if (config.api.http.enable && config.api.http.enable_cors && config.api.http.cors_allow_origin.empty()) {
     return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
@@ -1348,7 +1339,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
       if (http.contains("trusted_proxies")) {
         config.api.http.trusted_proxies = http["trusted_proxies"].get<std::vector<std::string>>();
         for (const auto& proxy : config.api.http.trusted_proxies) {
-          if (!IsNumericIpAddress(proxy)) {
+          if (!internal::IsNumericIpAddress(proxy)) {
             return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kConfigInvalidValue,
                                             "api.http.trusted_proxies entries must be numeric IP addresses"));
           }

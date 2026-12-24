@@ -78,6 +78,11 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidatePathNoTraversal(cons
                                                                             const std::string& field_name);
 
 /**
+ * @brief Whether the text is an IPv4 or IPv6 address without a scope suffix
+ */
+bool IsNumericIpAddress(const std::string& address);
+
+/**
  * @brief Validate bind address format
  * @param address Bind address to validate
  * @param field_name Name of the field for error messages

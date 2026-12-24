@@ -95,17 +95,11 @@ mygram::utils::Expected<nlohmann::json_schema::json_validator, mygram::utils::Er
 }
 
 bool IsValidIpLiteral(const std::string& address) {
+  if (IsNumericIpAddress(address)) {
+    return true;
+  }
+
 #ifndef _WIN32
-  in_addr ipv4_addr{};
-  if (inet_pton(AF_INET, address.c_str(), &ipv4_addr) == 1) {
-    return true;
-  }
-
-  in6_addr ipv6_addr{};
-  if (inet_pton(AF_INET6, address.c_str(), &ipv6_addr) == 1) {
-    return true;
-  }
-
   const size_t scope_pos = address.find('%');
   if (scope_pos != std::string::npos && scope_pos > 0 && scope_pos + 1 < address.size()) {
     const std::string ipv6_part = address.substr(0, scope_pos);
@@ -116,6 +110,7 @@ bool IsValidIpLiteral(const std::string& address) {
         return false;
       }
     }
+    in6_addr ipv6_addr{};
     return inet_pton(AF_INET6, ipv6_part.c_str(), &ipv6_addr) == 1;
   }
 #endif
@@ -339,6 +334,19 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidatePathNoTraversal(cons
   }
 
   return {};
+}
+
+bool IsNumericIpAddress(const std::string& address) {
+#ifndef _WIN32
+  in_addr ipv4_addr{};
+  if (inet_pton(AF_INET, address.c_str(), &ipv4_addr) == 1) {
+    return true;
+  }
+  in6_addr ipv6_addr{};
+  return inet_pton(AF_INET6, address.c_str(), &ipv6_addr) == 1;
+#else
+  return false;
+#endif
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> ValidateBindAddress(const std::string& address,
