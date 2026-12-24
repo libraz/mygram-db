@@ -7,6 +7,7 @@
 
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -322,6 +323,12 @@ struct ReplicationConfig {
   int reconnect_backoff_min_ms = defaults::kReconnectBackoffMinMs;  // Reserved / not yet enforced
   int reconnect_backoff_max_ms = defaults::kReconnectBackoffMaxMs;  // Reserved / not yet enforced
 };
+
+/**
+ * @brief Position that a `gtid=<position>` start_from names; nullopt for every other value
+ * @return View into @p start_from
+ */
+[[nodiscard]] std::optional<std::string_view> ExplicitStartPosition(std::string_view start_from);
 
 /**
  * @brief Memory configuration

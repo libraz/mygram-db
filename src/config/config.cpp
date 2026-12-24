@@ -12,6 +12,8 @@
 #include <optional>
 #include <set>
 #include <sstream>
+#include <string>
+#include <string_view>
 
 #include "config/config_internal.h"
 #include "mybinlog/mariadb_gtid.h"
@@ -39,12 +41,18 @@ bool RequiresQualifiedTableReferences(const Config* cfg) {
   return cfg != nullptr && RequiresQualifiedTableReferences(*cfg);
 }
 
+std::optional<std::string_view> ExplicitStartPosition(std::string_view start_from) {
+  constexpr std::string_view kPrefix = "gtid=";
+  if (start_from.substr(0, kPrefix.size()) != kPrefix) {
+    return std::nullopt;
+  }
+  return start_from.substr(kPrefix.size());
+}
+
 namespace {
 
 using internal::ReadIfPresent;
 using json = nlohmann::json;
-
-constexpr size_t kGtidPrefixLength = mygram::constants::kGtidPrefixLength;
 
 /**
  * @brief Why a start position is neither a MySQL GTID set nor a MariaDB GTID list
@@ -175,12 +183,9 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
     if (config.replication.enable) {
       const auto& start = config.replication.start_from;
 
-      // Lambda to check if start_from value is valid
-      auto is_valid_start_from = [&start]() -> bool {
-        return start == "snapshot" || start == "latest" || start.find("gtid=") == 0;
-      };
+      const auto explicit_position = ExplicitStartPosition(start);
 
-      if (!is_valid_start_from()) {
+      if (start != "snapshot" && start != "latest" && !explicit_position.has_value()) {
         std::stringstream err_msg;
         err_msg << "Replication configuration error: Invalid start_from value: '" << start << "'\n";
         err_msg << "  Valid options:\n";
@@ -194,11 +199,10 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
       }
 
       // If gtid= format, validate the GTID format
-      if (start.find("gtid=") == 0) {
-        std::string gtid_str = start.substr(kGtidPrefixLength);  // Remove "gtid=" prefix
-        if (auto reason = InvalidGtidPositionReason(gtid_str); reason.has_value()) {
+      if (explicit_position.has_value()) {
+        if (auto reason = InvalidGtidPositionReason(*explicit_position); reason.has_value()) {
           std::stringstream err_msg;
-          err_msg << "Replication configuration error: Invalid GTID format: '" << gtid_str << "'\n";
+          err_msg << "Replication configuration error: Invalid GTID format: '" << *explicit_position << "'\n";
           err_msg << "  " << *reason << "\n";
           err_msg << "  Expected format: gtid=UUID:transaction_id (MySQL) or gtid=domain-server-seq (MariaDB)\n";
           err_msg << "  Example: gtid=3E11FA47-71CA-11E1-9E33-C80AA9429562:1 or gtid=0-1-5,1-1-3";

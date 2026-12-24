@@ -202,10 +202,6 @@ Expected<std::string, mygram::utils::Error> ReadCatchupTarget(const config::Mysq
 }
 #endif
 
-namespace {
-constexpr std::string_view kGtidPrefix = "gtid=";  // replication.start_from: gtid=<position>
-}  // namespace
-
 Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::string_view start_from,
                                                                         const LatestGtidProvider& latest_provider) {
   if (start_from == "snapshot" || start_from == "latest") {
@@ -216,8 +212,8 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
     return latest_provider();
   }
 
-  if (start_from.substr(0, kGtidPrefix.size()) == kGtidPrefix) {
-    std::string position(start_from.substr(kGtidPrefix.size()));
+  if (const auto explicit_position = config::ExplicitStartPosition(start_from); explicit_position.has_value()) {
+    std::string position(*explicit_position);
 #ifdef USE_MYSQL
     return mysql::BinlogReader::ConvertSingleGtidToRange(position);
 #else
@@ -880,7 +876,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
         .Field("action", "replication_from_latest_gtid")
         .Field("gtid", start_gtid)
         .Debug();
-  } else if (start_from.compare(0, kGtidPrefix.size(), kGtidPrefix) == 0) {
+  } else if (config::ExplicitStartPosition(start_from).has_value()) {
     mygram::utils::StructuredLog()
         .Event("server_debug")
         .Field("action", "replication_from_specified_gtid")
