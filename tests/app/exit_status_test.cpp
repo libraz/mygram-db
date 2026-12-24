@@ -7,6 +7,17 @@
 
 #include <gtest/gtest.h>
 
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#include "app/application.h"
+#include "app/application_lifecycle.h"
+#include "app/surface_descriptor.h"
+#include "support/log_capture.h"
+#include "support/root_skip.h"
+
 namespace mygramdb::app {
 namespace {
 
@@ -48,6 +59,160 @@ TEST(StartupFailureKind, IdentifiedRefusalsOfTheCheckAreSourceRequirements) {
   }
 }
 #endif
+
+struct ProcessResult {
+  int status;
+  std::string out;
+  std::string err;
+  std::string log;
+};
+
+/// Runs what main() runs for these arguments.
+ProcessResult RunProcess(std::vector<std::string> args) {
+  args.insert(args.begin(), "mygramdb");
+  std::vector<char*> argv;
+  argv.reserve(args.size());
+  for (auto& arg : args) {
+    argv.push_back(arg.data());
+  }
+  mygramdb::testing::LogCapture log;
+  ::testing::internal::CaptureStdout();
+  ::testing::internal::CaptureStderr();
+  const int status = RunApplicationInScope(Application::Create(static_cast<int>(argv.size()), argv.data()));
+  std::string err = ::testing::internal::GetCapturedStderr();
+  std::string out = ::testing::internal::GetCapturedStdout();
+  return {status, std::move(out), std::move(err), log.Text()};
+}
+
+class ProcessExitStatus : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dir_ = std::filesystem::temp_directory_path() /
+           (std::string("mygramdb_exit_") + ::testing::UnitTest::GetInstance()->current_test_info()->name() + "_" +
+            std::to_string(::getpid()));
+    std::filesystem::create_directories(dir_);
+    std::ofstream(dir_ / "file") << "x";
+  }
+  void TearDown() override {
+    std::error_code ignored;
+    std::filesystem::remove_all(dir_, ignored);
+  }
+
+  std::string Path(const std::string& name) const { return (dir_ / name).string(); }
+
+  std::string Write(const std::string& name, const std::string& text) const {
+    std::ofstream(dir_ / name) << text;
+    return Path(name);
+  }
+
+  /// A configuration that needs no MySQL.
+  std::string WriteConfig(const std::string& dump_dir, const std::string& table_extra = "",
+                          const std::string& extra = "") const {
+    return Write("config.yaml",
+                 "mysql:\n  user: test\n  database: test\n"
+                 "tables:\n  - name: posts\n    text_source:\n      column: body\n" +
+                     table_extra + "replication:\n  enable: false\n  auto_initial_snapshot: false\ndump:\n  dir: \"" +
+                     dump_dir + "\"\n" + extra);
+  }
+
+  std::string MissingSynonyms() const {
+    return "    synonyms:\n      enable: true\n      file: \"" + Path("missing.tsv") + "\"\n";
+  }
+
+  std::filesystem::path dir_;
+};
+
+TEST_F(ProcessExitStatus, InformationModesPrintToStdoutAndExitZero) {
+  const auto help = RunProcess({"--help"});
+  EXPECT_EQ(help.status, 0);
+  EXPECT_EQ(help.out.rfind("Usage: mygramdb ", 0), 0U) << help.out;
+  EXPECT_EQ(help.err, "");
+
+  const auto version = RunProcess({"-v"});
+  EXPECT_EQ(version.status, 0);
+  EXPECT_EQ(version.out.rfind("MygramDB v", 0), 0U) << version.out;
+  EXPECT_EQ(version.out.find('\n'), version.out.size() - 1) << "one line: " << version.out;
+  EXPECT_EQ(version.err, "");
+
+  // The file does not exist: these modes read no configuration.
+  const auto surface = RunProcess({"-c", Path("absent.yaml"), "--print-surface"});
+  EXPECT_EQ(surface.status, 0);
+  EXPECT_EQ(surface.out, RenderSurfaceSnapshot());
+  EXPECT_EQ(surface.err, "");
+}
+
+TEST_F(ProcessExitStatus, UnusableArgumentsAndConfigurationsExit78AndStartNothing) {
+  const std::string dumps = Path("dumps");
+  // A start that gets past the arguments creates the dump directory, then ends at the missing file.
+  const std::string config = WriteConfig(dumps, MissingSynonyms());
+  const std::string broken = Write("broken.yaml", "mysql: [");
+  const std::string incomplete = Write("incomplete.yaml", "mysql:\n  user: test\n");
+  const std::string no_schema = Write("no_schema.json", "not json");
+  const std::vector<std::vector<std::string>> refused = {
+      {},
+      {"--no-such-option", config},
+      {"-d"},
+      {"-c"},
+      {"-c", ""},
+      {"-c", Path("absent.yaml")},
+      {"-c", broken},
+      {"-c", incomplete},
+      {"-c", config, "-s"},
+      {"-c", config, "-s", ""},
+      {"-c", config, "--schema", ""},
+      {"-c", config, "--schema="},
+      {"-c", config, "-s", Path("absent.json")},
+      {"-c", config, "-s", no_schema},
+  };
+  for (const auto& args : refused) {
+    std::string line;
+    for (const auto& arg : args) {
+      line += "'" + arg + "' ";
+    }
+    const auto result = RunProcess(args);
+    EXPECT_EQ(result.status, 78) << line;
+    EXPECT_NE(result.err.find("Failed to create application"), std::string::npos) << line << result.err;
+    EXPECT_EQ(result.out, "") << line;
+    EXPECT_FALSE(std::filesystem::exists(dumps)) << line;
+  }
+}
+
+TEST_F(ProcessExitStatus, ConfigurationTestReportsItsResult) {
+  const std::string dumps = Path("dumps");
+  const auto accepted = RunProcess({"-t", "-c", WriteConfig(dumps)});
+  EXPECT_EQ(accepted.status, 0);
+  EXPECT_NE(accepted.out.find("Configuration file syntax is OK"), std::string::npos) << accepted.out;
+  EXPECT_EQ(accepted.err, "");
+
+  const auto checked = RunProcess({"--check-source", "-c", WriteConfig(dumps)});
+  EXPECT_EQ(checked.status, 0);
+  EXPECT_NE(checked.out.find("Source check skipped: "), std::string::npos) << checked.out;
+
+  for (const char* mode : {"-t", "--check-source"}) {
+    const auto refused = RunProcess({mode, "-c", WriteConfig(dumps, MissingSynonyms())});
+    EXPECT_EQ(refused.status, 78) << mode;
+    EXPECT_NE(refused.err.find("synonyms.file"), std::string::npos) << mode << refused.err;
+  }
+  EXPECT_FALSE(std::filesystem::exists(dumps)) << "a configuration test touches no data directory";
+}
+
+TEST_F(ProcessExitStatus, FailedServerStartExitsWithTheStatusOfItsStage) {
+  MYGRAMDB_SKIP_AS_ROOT();
+  const std::string under_file = Path("file") + "/below";
+
+  const auto log_file =
+      RunProcess({"-c", WriteConfig(Path("dumps"), "", "logging:\n  file: \"" + under_file + "\"\n")});
+  EXPECT_EQ(log_file.status, 1);
+  EXPECT_NE(log_file.log.find("logging_config_failed"), std::string::npos) << log_file.log;
+
+  const auto dump_dir = RunProcess({"-c", WriteConfig(under_file)});
+  EXPECT_EQ(dump_dir.status, 1);
+  EXPECT_NE(dump_dir.log.find("dump_directory_verification_failed"), std::string::npos) << dump_dir.log;
+
+  const auto table = RunProcess({"-c", WriteConfig(Path("dumps"), MissingSynonyms())});
+  EXPECT_EQ(table.status, 78);
+  EXPECT_NE(table.log.find("initialization_failed"), std::string::npos) << table.log;
+}
 
 }  // namespace
 }  // namespace mygramdb::app

@@ -66,13 +66,18 @@ Expected<CommandLineArgs, mygram::utils::Error> CommandLineParser::Parse(int arg
                                  "Unexpected positional argument: " + file + " (config file already specified)"));
   };
 
+  // An empty value is an unset shell variable, not a request to go without the file.
+  const auto lacks_path = [&](int option_index) {
+    return option_index + 1 >= argc || argv[option_index + 1][0] == '\0';
+  };
+
   // Parse all other arguments
   for (int i = 1; i < argc; ++i) {
     std::string arg = argv[i];
 
     if (MatchesOption(arg, "-c", "--config")) {
       // Config file argument
-      if (i + 1 >= argc) {
+      if (lacks_path(i)) {
         return MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInvalidArgument,
                                                        "--config requires a file path argument"));
       }
@@ -91,7 +96,7 @@ Expected<CommandLineArgs, mygram::utils::Error> CommandLineParser::Parse(int arg
       args.check_source_mode = true;
     } else if (MatchesOption(arg, "-s", "--schema")) {
       // Custom schema file
-      if (i + 1 >= argc) {
+      if (lacks_path(i)) {
         return MakeUnexpected(mygram::utils::MakeError(mygram::utils::ErrorCode::kInvalidArgument,
                                                        "--schema requires a file path argument"));
       }

@@ -408,16 +408,36 @@ TEST_F(CommandLineParserTest, ConfigFileWithDash) {
   EXPECT_EQ(result->config_file, "-config.yaml");
 }
 
-TEST_F(CommandLineParserTest, EmptyConfigFileName) {
+TEST_F(CommandLineParserTest, EmptyPathIsRefusedLikeAMissingOne) {
+  for (const char* option : {"-c", "--config", "-s", "--schema"}) {
+    // Followed by a usable file, so only the empty value can be the fault.
+    ArgvBuilder builder;
+    builder.Add(option).Add("").Add("config.yaml");
+
+    auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
+
+    ASSERT_FALSE(result.has_value()) << option;
+    EXPECT_NE(result.error().message().find("requires a file path argument"), std::string::npos)
+        << option << ": " << result.error().message();
+  }
+}
+
+TEST_F(CommandLineParserTest, LastPathWinsWhenAnOptionIsRepeated) {
   ArgvBuilder builder;
-  builder.Add("-c").Add("");
+  builder.Add("-c")
+      .Add("packaged.yaml")
+      .Add("-s")
+      .Add("a.json")
+      .Add("--config")
+      .Add("mine.yaml")
+      .Add("--schema")
+      .Add("b.json");
 
   auto result = CommandLineParser::Parse(builder.argc(), builder.argv());
 
-  // Empty string config file is rejected
-  // The parser requires a non-empty config file
-  ASSERT_FALSE(result.has_value());
-  EXPECT_NE(result.error().message().find("Configuration file"), std::string::npos);
+  ASSERT_TRUE(result.has_value()) << result.error().to_string();
+  EXPECT_EQ(result->config_file, "mine.yaml");
+  EXPECT_EQ(result->schema_file, "b.json");
 }
 
 TEST_F(CommandLineParserTest, OptionsOrderDoesNotMatter) {
