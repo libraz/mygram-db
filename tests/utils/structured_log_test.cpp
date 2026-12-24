@@ -9,12 +9,14 @@
 #include <spdlog/spdlog.h>
 
 #include <limits>
+#include <new>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <utility>
 #include <vector>
 
 #include "support/log_capture.h"
+#include "utils/log_or_drop.h"
 
 using namespace mygramdb::utils;
 
@@ -510,4 +512,14 @@ TEST_F(StructuredLogTest, TextValuesAreQuotedWheneverTheBareFormIsAmbiguous) {
   }
   EXPECT_EQ(GetLogOutput(), expected);
   StructuredLog::SetFormat(LogFormat::JSON);
+}
+
+TEST_F(StructuredLogTest, LineThatCannotBeBuiltIsDropped) {
+  LogOrDrop([] {
+    StructuredLog log;
+    log.Event("lost");
+    throw std::bad_alloc();
+  });
+  LogOrDrop([] { StructuredLog().Event("kept").Info(); });
+  EXPECT_EQ(GetLogOutput(), "{\"event\":\"kept\"}\n");
 }
