@@ -584,7 +584,8 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Reconnect(bool s
 }
 
 void Connection::ShutdownTransport() {
-  if (mysql_ == nullptr) {
+  // After a lost connection net.fd names a descriptor the client library has already closed.
+  if (mysql_ == nullptr || mysql_->net.vio == nullptr) {
     return;
   }
 #ifdef _WIN32

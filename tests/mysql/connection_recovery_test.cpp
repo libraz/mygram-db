@@ -4,6 +4,8 @@
  */
 
 #include <gtest/gtest.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <optional>
@@ -165,6 +167,34 @@ TEST(ConnectionRecoveryTest, UniqueColumnCheckRefusesAKeyWidenedByAnExpression) 
       EXPECT_EQ(validated.error().code(), ErrorCode::kMySQLDuplicateColumn) << validated.error().to_string();
     }
   }
+}
+
+/**
+ * The client library closes its socket when the connection is lost and keeps the number, which another thread's
+ * socket may have taken by the time the transport is shut down.
+ */
+TEST(ConnectionRecoveryTest, ShutdownAfterALostConnectionLeavesTheReusedDescriptorAlone) {
+  FakeMysqlServer server({Session{"SELECT lost"}});
+  Connection connection(ConfigFor(server));
+  ASSERT_TRUE(connection.Connect());
+  const int transport = connection.GetHandle()->net.fd;
+
+  ASSERT_FALSE(connection.Execute("SELECT lost"));
+  int pair[2] = {-1, -1};
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, pair), 0);
+  if (pair[0] != transport) {
+    ASSERT_EQ(::dup2(pair[0], transport), transport);
+    ::close(pair[0]);
+  }
+
+  connection.ShutdownTransport();
+
+  char received = 0;
+  EXPECT_EQ(::send(pair[1], "x", 1, 0), 1);
+  EXPECT_EQ(::recv(transport, &received, 1, MSG_DONTWAIT), 1);
+  EXPECT_EQ(received, 'x');
+  ::close(transport);
+  ::close(pair[1]);
 }
 
 #endif  // USE_MYSQL
