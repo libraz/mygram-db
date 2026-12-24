@@ -707,12 +707,11 @@ TEST_F(HttpServerStartupTest, UnlimitedBodySentinelAcceptsOversizedPayload) {
   client.set_read_timeout(30, 0);
   client.set_write_timeout(30, 0);
 
-  std::string padding(defaults::kHttpDefaultMaxBodyBytes + 1024, 'x');
-  const std::string body = R"({"q":")" + padding + R"("})";
-
+  // Padded with spaces, which parse fast enough for the time limit above under a sanitizer.
+  const std::string body = R"({"q":"x"})" + std::string(defaults::kHttpDefaultMaxBodyBytes, ' ');
   auto res = client.Post("/tables/test/search", body, "application/json");
   ASSERT_TRUE(res) << "POST failed at the network layer";
-  EXPECT_NE(res->status, 413) << "no-limit sentinel still enforced a payload cap";
+  EXPECT_EQ(res->status, 200) << res->body;
 
   server.Stop();
 }
