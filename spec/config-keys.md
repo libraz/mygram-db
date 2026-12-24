@@ -479,6 +479,8 @@ Parsed by `src/cli/mygram-cli.cpp`. The first argument that is not a recognized 
 
 `mygram-cli --wait-ready --retry 0 INFO` makes a single readiness probe and exits nonzero when the server is unready. Plain `mygram-cli INFO` exits 0 for a successful INFO frame even when it reports `not_ready`. When the server is reachable, `--wait-ready SEARCH …` retries 6029 even for a table whose initial load needs operator action.
 
+The exit status of an interactive session, whether its input is a terminal or a pipe, reflects the session and not the replies: it is 1 when the connection is lost, when a reply over the client's size limit closes it, or when output cannot be written, and 0 otherwise, even after `ERROR` replies; run one command per invocation to get a status per command. In every mode, output that cannot be written to standard output makes the client print `Failed to write to standard output` to standard error and exit 1 (`src/cli/mygram-cli.cpp`).
+
 `-h` is the host flag, not help; help is `--help` only. The client reads no environment variables and no configuration file.
 
 ## Validation failures
