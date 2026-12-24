@@ -23,8 +23,8 @@
 #include "cache_test_fixtures.h"
 #include "config/config.h"
 #include "query/query_parser.h"
-#include "support/address_sanitizer.h"
 #include "support/cache_insert.h"
+#include "support/sanitizer_build.h"
 
 namespace mygramdb::cache {
 

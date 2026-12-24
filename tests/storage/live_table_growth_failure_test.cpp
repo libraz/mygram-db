@@ -23,7 +23,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "index/index.h"
 #include "storage/document_store.h"
-#include "support/address_sanitizer.h"
+#include "support/sanitizer_build.h"
 
 namespace {
 

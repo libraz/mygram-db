@@ -12,8 +12,17 @@
 #include <iostream>
 
 #include "posting_list_test_fixture.h"
+#include "support/sanitizer_build.h"
 
 using namespace mygramdb::index;
+
+namespace {
+
+/// Whether a bound on elapsed time means anything: a sanitizer slows every memory access down.
+constexpr bool kTimeBoundsApply =
+    !mygramdb::testing::IsAddressSanitizerBuild() && !mygramdb::testing::IsThreadSanitizerBuild();
+
+}  // namespace
 
 /**
  * @brief Test Size() returns correct value for fixed-width delta encoded strategy
@@ -543,7 +552,9 @@ TEST_F(PostingListTest, ContainsPerformanceBenchmark) {
   // With optimization, should complete in reasonable time
   // Old implementation: ~50-100ms for 1000 lookups on 1000-element list
   // New implementation: ~5-10ms for 1000 lookups
-  EXPECT_LT(duration.count(), 50000);  // Less than 50ms
+  if (kTimeBoundsApply) {
+    EXPECT_LT(duration.count(), 50000);  // Less than 50ms
+  }
 
   std::cout << "Contains() performance: " << num_lookups << " lookups in " << duration.count() << " microseconds ("
             << (duration.count() / static_cast<double>(num_lookups)) << " μs/lookup)" << std::endl;
@@ -798,8 +809,11 @@ TEST_F(PostingListTest, ContainsLargeListPerformanceNoAllocation) {
 
   std::cout << "1000 Contains() on 4K fixed-width delta list: " << duration_us << "us, found=" << found << std::endl;
 
+  EXPECT_EQ(found, 400U);  // the list holds every even number up to 8000
   // Should complete in reasonable time (< 100ms)
-  EXPECT_LT(duration_us, 100000);
+  if (kTimeBoundsApply) {
+    EXPECT_LT(duration_us, 100000);
+  }
 }
 
 // =============================================================================

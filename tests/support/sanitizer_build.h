@@ -16,4 +16,18 @@ constexpr bool IsAddressSanitizerBuild() {
 #endif
 }
 
+/// Whether ThreadSanitizer instruments this build, for GCC and Clang.
+constexpr bool IsThreadSanitizerBuild() {
+#if defined(__has_feature)
+#if __has_feature(thread_sanitizer)
+  return true;
+#endif
+#endif
+#if defined(__SANITIZE_THREAD__)
+  return true;
+#else
+  return false;
+#endif
+}
+
 }  // namespace mygramdb::testing

@@ -30,9 +30,9 @@
 
 #include "storage/document_store.h"
 #include "storage/filter_index.h"
-#include "support/address_sanitizer.h"
 #include "support/filter_index_test_access.h"
 #include "support/roaring_alloc_hook.h"
+#include "support/sanitizer_build.h"
 #include "utils/roaring_bitmap_ptr.h"
 
 namespace {
