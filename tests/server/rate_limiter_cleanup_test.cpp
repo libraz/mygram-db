@@ -260,27 +260,4 @@ TEST_F(RateLimiterCleanupTest, StressTestManyClientsWithCleanup) {
   std::cout << "Tracked clients: " << stats.tracked_clients << "/" << unique_clients << std::endl;
 }
 
-/**
- * @brief Test that ResetStats works correctly
- */
-TEST_F(RateLimiterCleanupTest, ResetStatsWorks) {
-  // Make some requests
-  for (int i = 0; i < 50; ++i) {
-    std::string client_ip = "192.168.1." + std::to_string(i);
-    limiter_->AllowRequest(client_ip);
-  }
-
-  auto stats_before = limiter_->GetStats();
-  EXPECT_GT(stats_before.total_requests, 0);
-
-  // Reset stats
-  limiter_->ResetStats();
-
-  auto stats_after = limiter_->GetStats();
-  EXPECT_EQ(stats_after.total_requests, 0) << "Total requests should be reset";
-  EXPECT_EQ(stats_after.allowed_requests, 0) << "Allowed requests should be reset";
-  EXPECT_EQ(stats_after.blocked_requests, 0) << "Blocked requests should be reset";
-  // tracked_clients may or may not be reset (depends on implementation)
-}
-
 }  // namespace mygramdb::server

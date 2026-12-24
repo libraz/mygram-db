@@ -55,11 +55,6 @@ class TokenBucket {
   size_t GetTokenCount() const;
 
   /**
-   * @brief Reset bucket to full capacity
-   */
-  void Reset();
-
-  /**
    * @brief Apply new capacity/refill settings while preserving the current
    *        token balance, capped at the new capacity.
    */
@@ -184,11 +179,6 @@ class RateLimiter {
    * @brief Get rate limiter statistics
    */
   Stats GetStats() const;
-
-  /**
-   * @brief Reset statistics
-   */
-  void ResetStats();
 
   /**
    * @brief Clear all client buckets

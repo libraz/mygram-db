@@ -40,11 +40,6 @@ size_t TokenBucket::GetTokenCount() const {
   return static_cast<size_t>(tokens_);
 }
 
-void TokenBucket::Reset() {
-  tokens_ = static_cast<double>(capacity_);
-  last_refill_ = std::chrono::steady_clock::now();
-}
-
 void TokenBucket::UpdateParameters(size_t capacity, size_t refill_rate) {
   Refill();
   capacity_ = capacity;
@@ -222,15 +217,6 @@ RateLimiter::Stats RateLimiter::GetStats() const {
   stats.tracked_clients = tracked;
   stats.evicted_clients = evicted_clients_.load(std::memory_order_relaxed);
   return stats;
-}
-
-void RateLimiter::ResetStats() {
-  // Keep enabled AllowRequest counter updates on one side of the reset. The
-  // disabled fast path updates only allowed_requests_ atomically and does not
-  // take mutex_. GetStats derives total_requests from the two counter values.
-  std::lock_guard<std::mutex> lock(mutex_);
-  allowed_requests_.store(0, std::memory_order_relaxed);
-  blocked_requests_.store(0, std::memory_order_relaxed);
 }
 
 void RateLimiter::Clear() {
