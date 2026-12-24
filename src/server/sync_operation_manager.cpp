@@ -1284,7 +1284,10 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         publish_cancelled_after_rollback(roll_back_swap("sync_cancelled"));
         return;
       }
+      // The new table is final: an exception from here on must not move the reader that follows it.
       live_state_swapped = false;
+      replication_was_running = false;
+      reader_repositioned = false;
       if (replication_started) {
         reader->ForgetReplayObstacles();
       }

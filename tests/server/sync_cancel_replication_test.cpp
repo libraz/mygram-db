@@ -618,13 +618,10 @@ TEST_F(SyncCancelReplicationTest, StopDuringCatchupWaitCancelsInsteadOfCompletin
   manager.reset();
 }
 
-/**
- * @brief A worker that throws after publishing the snapshot leaves neither it nor results computed from it
- */
-TEST_F(SyncCancelReplicationTest, AnExceptionAfterTheSwapDropsTheResultsCachedFromTheSnapshot) {
-  using Server = mysql::testing::FakeMysqlServer;
+/// A source whose test_table has two rows and whose executed position is ...:1-9.
+mysql::testing::FakeMysqlServer::Session TwoRowSource() {
   using Row = std::vector<std::optional<std::string>>;
-  Server::Session session;
+  mysql::testing::FakeMysqlServer::Session session;
   session.answers = {
       {"gtid_mode", {Row{"ON"}}},
       {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
@@ -632,7 +629,14 @@ TEST_F(SyncCancelReplicationTest, AnExceptionAfterTheSwapDropsTheResultsCachedFr
       {"gtid_executed", {Row{"00000000-0000-0000-0000-000000000001:1-9"}}},
       {"SHOW BINARY LOG STATUS", {Row{"00000000-0000-0000-0000-000000000001:1-9"}}, {"Executed_Gtid_Set"}},
       {"FROM `app`.`test_table`", {Row{"1", "new text"}, Row{"2", "new text"}}, {"id", "content"}}};
-  Server server({session});
+  return session;
+}
+
+/**
+ * @brief A worker that throws after publishing the snapshot leaves neither it nor results computed from it
+ */
+TEST_F(SyncCancelReplicationTest, AnExceptionAfterTheSwapDropsTheResultsCachedFromTheSnapshot) {
+  mysql::testing::FakeMysqlServer server({TwoRowSource()});
   config_->mysql.host = "127.0.0.1";
   config_->mysql.port = server.port();
   config_->mysql.password.clear();
@@ -679,6 +683,45 @@ TEST_F(SyncCancelReplicationTest, AnExceptionAfterTheSwapDropsTheResultsCachedFr
   EXPECT_EQ(live.doc_store->Size(), 1U);
   EXPECT_TRUE(mock_reader_->IsRunning());
   EXPECT_EQ(mock_reader_->GetCurrentGTID(), saved);
+}
+
+/**
+ * @brief An error after COMPLETED was published does not move the reader that follows the new table
+ */
+TEST_F(SyncCancelReplicationTest, AnExceptionAfterCompletionLeavesTheReaderWhereTheNewTableNeedsIt) {
+  mysql::testing::FakeMysqlServer server({TwoRowSource()});
+  config_->mysql.host = "127.0.0.1";
+  config_->mysql.port = server.port();
+  config_->mysql.password.clear();
+
+  auto& live = *table_contexts_["test_table"];
+  live.config.database = "app";
+  live.config.text_source.column = "content";
+  mock_reader_->SetRunning(false);
+  mock_reader_->SetGtid("00000000-0000-0000-0000-000000000001:1-5");
+  mock_reader_->SetReplayObstacle(mysql::ReplayObstacle::kUndecodableEvent);
+
+  SyncOperationManager manager(table_contexts_ptrs_, config_.get(), mock_reader_.get());
+  std::string position_at_completion;
+  manager.SetCompletionCallback([&](const std::string&) {
+    if (position_at_completion.empty()) {
+      position_at_completion = mock_reader_->GetCurrentGTID();
+      throw std::runtime_error("table could not be marked initialized");
+    }
+  });
+  ASSERT_TRUE(manager.StartSync("test_table"));
+  ASSERT_TRUE(manager.WaitForCompletion(20));
+
+  const std::string status = manager.GetSyncStatus();
+  ASSERT_EQ(position_at_completion, "00000000-0000-0000-0000-000000000001:1-9") << status;
+  EXPECT_EQ(mock_reader_->GetCurrentGTID(), position_at_completion);
+  EXPECT_TRUE(mock_reader_->IsRunning());
+  EXPECT_EQ(live.doc_store->Size(), 2U);
+  EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
+
+  ASSERT_TRUE(manager.StartSync("test_table"));
+  ASSERT_TRUE(manager.WaitForCompletion(20));
+  EXPECT_NE(manager.GetSyncStatus().find("status=COMPLETED"), std::string::npos) << manager.GetSyncStatus();
 }
 
 }  // namespace
