@@ -1,7 +1,7 @@
 #!/bin/bash
 # test-diff.sh - Run the fast tests built from the files that git reports as changed
 #
-# A changed file newer than build/compile_commands.json or its objects runs every fast test: build first.
+# Every fast test runs when a changed file is newer than build/compile_commands.json (written by configuring) or its objects.
 #
 # Usage:
 #   ./support/dev/test-diff.sh [OPTIONS] [COMMIT_RANGE]
