@@ -150,7 +150,7 @@ FilterMap DocumentStore::MaterializeFiltersLocked(const DocumentFilterValues& va
   filters.reserve(values.entries.size());
   for (const auto& [column_id, value] : values.entries) {
     if (column_id < filter_column_names_.size()) {
-      filters.emplace(filter_column_names_[column_id], CopyFilterValue(value));
+      filters.emplace(std::string(filter_column_names_[column_id]), CopyFilterValue(value));
     }
   }
   return filters;

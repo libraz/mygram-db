@@ -160,8 +160,9 @@ void Index::AddDocumentBatch(const std::vector<DocumentItem>& documents) {
     }
 
     // Build term->docs mapping
-    for (const auto& ngram : ngrams) {
-      term_to_docs[ngram].push_back(doc.doc_id);
+    for (auto& ngram : ngrams) {
+      // Moved in: a key copy that throws inside a slot leaves the table unusable
+      term_to_docs[std::move(ngram)].push_back(doc.doc_id);
     }
     indexed_doc_ids.push_back(doc.doc_id);
   }

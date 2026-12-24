@@ -56,9 +56,10 @@ void Index::Optimize(uint64_t total_docs) {
   absl::flat_hash_map<std::string, uint64_t> snapshot_versions;
   {
     std::shared_lock<std::shared_mutex> lock(postings_mutex_);
+    // Keys are copied before the insert: a copy that throws inside a slot leaves the table unusable
     for (const auto& [term, posting] : term_postings_) {
-      snapshot[term] = posting;                      // Copy shared_ptr (reference counting)
-      snapshot_versions[term] = posting->Version();  // Capture version at snapshot time
+      snapshot[std::string(term)] = posting;                      // Copy shared_ptr (reference counting)
+      snapshot_versions[std::string(term)] = posting->Version();  // Capture version at snapshot time
     }
   }
   // Lock released - AddDocument/RemoveDocument can now proceed
@@ -69,7 +70,7 @@ void Index::Optimize(uint64_t total_docs) {
   absl::flat_hash_map<std::string, std::shared_ptr<PostingList>> optimized_postings;
   for (const auto& [term, posting] : snapshot) {
     // Clone creates an optimized copy without modifying the original
-    optimized_postings[term] = posting->Clone(total_docs);
+    optimized_postings[std::string(term)] = posting->Clone(total_docs);
   }
 
   // Step 2: Atomically swap the old index with the new optimized index

@@ -600,7 +600,8 @@ Expected<void, Error> Index::LoadFromData(std::string all_data) {
             MakeError(ErrorCode::kStorageCorrupted, "Posting list payload has unconsumed trailing bytes", term));
       }
 
-      if (!new_postings.try_emplace(term, std::move(posting)).second) {
+      // try_emplace moves from term only when it inserts, so a duplicate can still be named
+      if (!new_postings.try_emplace(std::move(term), std::move(posting)).second) {
         mygram::utils::StructuredLog()
             .Event("index_io_error")
             .Field("type", "duplicate_term")

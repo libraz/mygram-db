@@ -381,11 +381,13 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
                                       "Failed to read primary key data at document " + std::to_string(i), context));
     }
 
-    if (!new_doc_id_to_pk.emplace(doc_id, primary_key_str).second) {
+    // Copied before the inserts: a copy that throws inside a slot leaves the table unusable
+    std::string lookup_key(primary_key_str);
+    if (!new_doc_id_to_pk.emplace(doc_id, std::move(primary_key_str)).second) {
       return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kStorageCorrupted,
                                       "Duplicate document ID " + std::to_string(doc_id) + " in snapshot", context));
     }
-    if (!new_pk_to_doc_id.emplace(primary_key_str, doc_id).second) {
+    if (!new_pk_to_doc_id.emplace(std::move(lookup_key), doc_id).second) {
       return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kStorageCorrupted,
                                       "Duplicate primary key in snapshot at document " + std::to_string(i), context));
     }
