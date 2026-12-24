@@ -11,13 +11,9 @@
 #include <chrono>
 #include <iostream>
 
-using namespace mygramdb::index;
+#include "posting_list_test_fixture.h"
 
-class PostingListTest : public ::testing::Test {
- protected:
-  void SetUp() override {}
-  void TearDown() override {}
-};
+using namespace mygramdb::index;
 
 /**
  * @brief Test Size() returns correct value for fixed-width delta encoded strategy
@@ -765,19 +761,6 @@ TEST_F(PostingListTest, OptimizeRoundTripPreservesData) {
 // =============================================================================
 // Iterator consistency tests (forward and reverse)
 // =============================================================================
-
-/**
- * @brief Helper to create a PostingList in Roaring bitmap strategy
- *
- * Forces conversion to Roaring by using a very low threshold and calling
- * Optimize() with a small total_docs value to achieve high density.
- */
-static PostingList CreateRoaringPostingList(const std::vector<DocId>& doc_ids) {
-  PostingList posting(0.01);  // Very low threshold to force Roaring
-  posting.AddBatch(doc_ids);
-  posting.Optimize(static_cast<uint64_t>(doc_ids.size()));  // density = 1.0 >> 0.01
-  return posting;
-}
 
 /**
  * @brief Test forward iteration produces correct sorted results (Roaring)
