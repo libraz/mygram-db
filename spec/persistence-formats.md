@@ -92,7 +92,7 @@ A `kTableData` section's payload has the same shape as one V1 table entry — na
 
 V2 flags (`src/storage/dump_format.h`): `kWithStatistics = 0x8`, `kWithCRC = 0x10`, `kHasBM25Data = 0x20`, `kHasSynonymData = 0x80`. `WriteDumpV2` sets `kWithCRC`, plus `kWithStatistics` when statistics are supplied (`src/storage/dump_format_v2.cpp`). `kHasBM25Data` and `kHasSynonymData` are never set and never read.
 
-On POSIX, table sections are streamed straight to the file descriptor and their envelope CRC and length are patched back afterwards (`src/storage/dump_format_v2.cpp`); on Windows the section is buffered in memory first. The resulting bytes are identical.
+Table sections are streamed straight to the file descriptor, and their envelope CRC and length are patched back afterwards (`src/storage/dump_format_v2.cpp`).
 
 ### 1.4 What changed between V1 and V2
 

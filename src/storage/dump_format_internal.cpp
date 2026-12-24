@@ -5,6 +5,7 @@
 
 #include "storage/dump_format_internal.h"
 
+#include <unistd.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -16,10 +17,6 @@
 #include "storage/dump_load_access.h"
 #include "utils/structured_log.h"
 
-#ifndef _WIN32
-#include <unistd.h>
-#endif
-
 namespace mygramdb::storage::dump_internal {
 
 using mygram::utils::ErrorCode;
@@ -27,7 +24,6 @@ using mygram::utils::MakeError;
 using mygram::utils::MakeUnexpected;
 using mygram::utils::StructuredLog;
 
-#ifndef _WIN32
 FdStreambuf::FdStreambuf(int fd) : fd_(fd) {
   setp(buffer_.data(), buffer_.data() + buffer_.size());
 }
@@ -157,7 +153,6 @@ Expected<uint32_t, Error> CalculateCRC32RangeFd(int fd, off_t start_offset, uint
   }
   return crc;
 }
-#endif
 
 uint32_t CalculateCRC32Streaming(std::ifstream& input, uint64_t file_size, size_t crc_offset) {
   constexpr size_t kChunkSize = 1024 * 1024;

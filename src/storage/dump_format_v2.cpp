@@ -8,6 +8,8 @@
 
 #include "storage/dump_format_v2.h"
 
+#include <sys/stat.h>
+#include <unistd.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -29,13 +31,6 @@
 #include "utils/binary_io.h"
 #include "utils/fd_guard.h"
 #include "utils/structured_log.h"
-
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace mygramdb::storage::dump_v2 {
 
@@ -277,7 +272,6 @@ Expected<uint64_t, Error> GetV2SectionDataLength(std::ostringstream& section_str
   return section_length;
 }
 
-#ifndef _WIN32
 Expected<void, Error> WriteStreamingTableSection(std::ostream& output_stream, int file_descriptor,
                                                  const std::string& table_name, index::Index* index,
                                                  DocumentStore* doc_store,
@@ -437,7 +431,6 @@ Expected<void, Error> WriteStreamingTableSection(std::ostream& output_stream, in
   }
   return {};
 }
-#endif
 
 }  // namespace
 
@@ -645,7 +638,6 @@ Expected<void, Error> WriteDumpV2(
       }
     }
 
-#ifndef _WIN32
     // SECURITY: Validate dump directory is not a symlink
     if (!parent_dir.empty() && std::filesystem::exists(parent_dir)) {
       if (std::filesystem::is_symlink(parent_dir)) {
@@ -683,16 +675,6 @@ Expected<void, Error> WriteDumpV2(
       LogStorageError("create_stream", temp_filepath, "Failed to create stream from file descriptor");
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
     }
-#else
-    std::error_code error_code;
-    std::filesystem::remove(temp_filepath, error_code);
-
-    std::ofstream ofs(temp_filepath, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-      LogStorageError("open_temp_file", temp_filepath, "Failed to open for writing");
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-    }
-#endif
 
     // Track section count
     uint32_t section_count = 0;
@@ -807,7 +789,6 @@ Expected<void, Error> WriteDumpV2(
       const uint64_t table_memory = index_memory + doc_store->MemoryUsage();
       WrittenTableSection written;
 
-#ifndef _WIN32
       if (auto result = WriteStreamingTableSection(ofs, file_descriptor, table_name, index, doc_store, table_stats,
                                                    temp_filepath, written);
           !result) {
@@ -820,97 +801,6 @@ Expected<void, Error> WriteDumpV2(
         LogStorageError("write_table_section", temp_filepath, result.error().message());
         return result;
       }
-#else
-      // Serialize table data into a single buffer
-      std::ostringstream table_stream;
-
-      // Table name
-      if (!dump_v1::internal::WriteString(table_stream, table_name,
-                                          dump_format_limits::container::kMaxTableContextNameLength)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
-
-      // Table statistics (optional)
-      if (table_stats != nullptr && table_stats->count(table_name) > 0) {
-        std::ostringstream ts_stream;
-        if (auto result = dump_v1::SerializeTableStatistics(ts_stream, table_stats->at(table_name)); !result) {
-          return result;
-        }
-        std::string ts_data = ts_stream.str();
-        if (ts_data.size() > kMaxStatsSectionLength) {
-          return MakeUnexpected(
-              MakeError(ErrorCode::kStorageDumpWriteError, "Table statistics section exceeds maximum size"));
-        }
-        auto ts_len = static_cast<uint32_t>(ts_data.size());
-        if (!WriteBinary(table_stream, ts_len)) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-        }
-        table_stream.write(ts_data.data(), static_cast<std::streamsize>(ts_data.size()));
-      } else {
-        uint32_t ts_len = 0;
-        if (!WriteBinary(table_stream, ts_len)) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-        }
-      }
-
-      // Index data
-      {
-        std::ostringstream index_stream;
-        if (auto index_result = index->SaveToStream(index_stream); !index_result) {
-          StructuredLog()
-              .Event("storage_error")
-              .Field("operation", "save_index")
-              .Field("filepath", temp_filepath)
-              .Field("table", table_name)
-              .Field("error", index_result.error().message())
-              .Error();
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-        }
-        std::string index_data = index_stream.str();
-        auto index_len = static_cast<uint64_t>(index_data.size());
-        written.index_length = index_len;
-        if (!WriteBinary(table_stream, index_len)) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-        }
-        table_stream.write(index_data.data(), static_cast<std::streamsize>(index_data.size()));
-      }
-
-      // DocStore data
-      {
-        std::ostringstream doc_stream;
-        if (auto result = doc_store->SaveToStream(doc_stream, ""); !result) {
-          StructuredLog()
-              .Event("storage_error")
-              .Field("operation", "save_documents")
-              .Field("filepath", temp_filepath)
-              .Field("table", table_name)
-              .Field("error", result.error().message())
-              .Error();
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, result.error().message()));
-        }
-        std::string doc_data = doc_stream.str();
-        auto doc_len = static_cast<uint64_t>(doc_data.size());
-        written.document_length = doc_len;
-        written.document_prefix = doc_data.substr(0, kDocumentSectionHeaderBytes);
-        if (!WriteBinary(table_stream, doc_len)) {
-          return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-        }
-        table_stream.write(doc_data.data(), static_cast<std::streamsize>(doc_data.size()));
-      }
-
-      // Write entire table as one section envelope
-      written.section_length = static_cast<uint64_t>(table_stream.tellp());
-      if (auto result =
-              ValidateTableSectionRestorable(written, staged_memory_bytes, index_memory, table_memory, restore_limits);
-          !result) {
-        LogStorageError("write_table_section", temp_filepath, result.error().message());
-        return result;
-      }
-      if (auto result = WriteSectionEnvelope(ofs, dump_format::SectionType::kTableData, table_stream); !result) {
-        LogStorageError("write_table_section", temp_filepath, result.error().message());
-        return result;
-      }
-#endif
       staged_memory_bytes += table_memory;
       ++section_count;
       ++tables_processed;
@@ -924,7 +814,6 @@ Expected<void, Error> WriteDumpV2(
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
     }
 
-#ifndef _WIN32
     // Calculate file size from the verified fd and patch header fields in place.
     // Reopening temp_filepath by name here would reintroduce a TOCTOU window.
     // NOLINTNEXTLINE(cppcoreguidelines-pro-type-member-init): stat struct is filled by fstat()
@@ -955,67 +844,6 @@ Expected<void, Error> WriteDumpV2(
     if (!dump_internal::WriteBinaryAt(file_descriptor, calculated_crc, kV2HeaderFileCRC32Offset)) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write file CRC32"));
     }
-#else
-    ofs.close();
-    if (!ofs.good()) {
-      LogStorageError("write_dump_v2", temp_filepath, "Stream error during write");
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-    }
-
-    // Calculate file size
-    std::ifstream ifs_size(temp_filepath, std::ios::binary | std::ios::ate);
-    if (!ifs_size) {
-      LogStorageError("reopen_file", temp_filepath, "Failed to reopen for size calculation");
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-    }
-    uint64_t file_size = static_cast<uint64_t>(ifs_size.tellg());
-    ifs_size.close();
-
-    {
-      std::fstream update_stream(temp_filepath, std::ios::in | std::ios::out | std::ios::binary);
-      if (!update_stream) {
-        LogStorageError("open_file", temp_filepath, "Failed to open for header update");
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
-
-      update_stream.seekp(kV2HeaderTotalFileSizeOffset);
-      if (!WriteBinary(update_stream, file_size)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write total_file_size"));
-      }
-      update_stream.seekp(kV2HeaderSectionCountOffset);
-      if (!WriteBinary(update_stream, section_count)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write section_count"));
-      }
-      update_stream.close();
-    }
-
-    std::ifstream ifs(temp_filepath, std::ios::binary);
-    if (!ifs) {
-      LogStorageError("reopen_file", temp_filepath, "Failed to reopen for CRC calculation");
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-    }
-    const auto crc_offset = static_cast<size_t>(kV2HeaderFileCRC32Offset);
-    uint32_t calculated_crc = dump_internal::CalculateCRC32Streaming(ifs, file_size, crc_offset);
-    ifs.close();
-
-    {
-      std::fstream update_stream(temp_filepath, std::ios::in | std::ios::out | std::ios::binary);
-      if (!update_stream) {
-        LogStorageError("open_file", temp_filepath, "Failed to open for CRC update");
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
-
-      update_stream.seekp(kV2HeaderFileCRC32Offset);
-      if (!WriteBinary(update_stream, calculated_crc)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Failed to write file CRC32"));
-      }
-
-      update_stream.close();
-      if (!update_stream.good()) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Stream error during header update"));
-      }
-    }
-#endif
 
     // Atomic commit
     if (auto result = writer.Commit(); !result) {

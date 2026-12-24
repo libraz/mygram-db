@@ -5,6 +5,9 @@
 
 #include "storage/dump_format_v1.h"
 
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
@@ -22,13 +25,6 @@
 #include "utils/binary_io.h"
 #include "utils/fd_guard.h"
 #include "utils/structured_log.h"
-
-#ifdef _WIN32
-#include <io.h>
-#else
-#include <sys/stat.h>
-#include <unistd.h>
-#endif
 
 namespace mygramdb::storage::dump_v1 {
 
@@ -49,7 +45,6 @@ using internal::WriteString;
 using mygram::utils::ReadBinary;
 using mygram::utils::WriteBinary;
 
-#ifndef _WIN32
 template <typename WritePayload>
 Expected<void, Error> WriteSizedPayloadToFd(std::ostream& output_stream, int file_descriptor,
                                             WritePayload&& write_payload) {
@@ -89,8 +84,6 @@ Expected<void, Error> WriteSizedPayloadToFd(std::ostream& output_stream, int fil
   }
   return {};
 }
-
-#endif
 
 Expected<uint64_t, Error> BytesRemaining(std::istream& input_stream, uint64_t file_size) {
   const std::streampos position = input_stream.tellg();
@@ -358,7 +351,6 @@ Expected<void, Error> WriteDumpV1(
           .Info();
     }
 
-#ifndef _WIN32
     // SECURITY: Validate dump directory exists and is not itself a symlink
     // Note: We allow symlinks in parent paths (like /var -> /private/var on macOS)
     // but not in the final directory component
@@ -403,18 +395,6 @@ Expected<void, Error> WriteDumpV1(
       LogStorageError("create_stream", temp_filepath, "Failed to create stream from file descriptor");
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
     }
-#else
-    // Windows: Use standard file opening (symlink attacks less common on Windows)
-    // Remove any existing temp file
-    std::error_code error_code;
-    std::filesystem::remove(temp_filepath, error_code);
-
-    std::ofstream ofs(temp_filepath, std::ios::binary | std::ios::trunc);
-    if (!ofs) {
-      LogStorageError("open_temp_file", temp_filepath, "Failed to open for writing");
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-    }
-#endif
 
     // Write fixed file header
     ofs.write(dump_format::kMagicNumber.data(), 4);
@@ -537,7 +517,6 @@ Expected<void, Error> WriteDumpV1(
         }
       }
 
-#ifndef _WIN32
       if (auto result = WriteSizedPayloadToFd(ofs, file_descriptor,
                                               [&](std::ostream& stream) -> Expected<void, Error> {
                                                 if (auto index_result = index->SaveToStream(stream); !index_result) {
@@ -556,29 +535,7 @@ Expected<void, Error> WriteDumpV1(
           !result) {
         return result;
       }
-#else
-      // Save index to stringstream where fd-based length patching is unavailable.
-      std::ostringstream index_stream;
-      if (auto index_result = index->SaveToStream(index_stream); !index_result) {
-        StructuredLog()
-            .Event("storage_error")
-            .Field("operation", "save_index")
-            .Field("filepath", temp_filepath)
-            .Field("table", table_name)
-            .Field("error", index_result.error().message())
-            .Error();
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
 
-      std::string index_data = index_stream.str();
-      auto index_len = static_cast<uint64_t>(index_data.size());
-      if (!WriteBinary(ofs, index_len)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
-      ofs.write(index_data.data(), static_cast<std::streamsize>(index_len));
-#endif
-
-#ifndef _WIN32
       if (auto result = WriteSizedPayloadToFd(
               ofs, file_descriptor,
               [&](std::ostream& stream) -> Expected<void, Error> {
@@ -597,27 +554,6 @@ Expected<void, Error> WriteDumpV1(
           !result) {
         return result;
       }
-#else
-      // Save document store to stringstream where fd-based length patching is unavailable.
-      std::ostringstream doc_stream;
-      if (auto result = doc_store->SaveToStream(doc_stream, ""); !result) {
-        StructuredLog()
-            .Event("storage_error")
-            .Field("operation", "save_documents")
-            .Field("filepath", temp_filepath)
-            .Field("table", table_name)
-            .Field("error", result.error().message())
-            .Error();
-        return result;
-      }
-
-      std::string doc_data = doc_stream.str();
-      auto doc_len = static_cast<uint64_t>(doc_data.size());
-      if (!WriteBinary(ofs, doc_len)) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
-      ofs.write(doc_data.data(), static_cast<std::streamsize>(doc_len));
-#endif
 
       StructuredLog().Event("dump_table_saved").Field("table", table_name).Debug();
     }

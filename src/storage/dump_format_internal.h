@@ -5,6 +5,8 @@
 
 #pragma once
 
+#include <sys/types.h>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -29,16 +31,11 @@
 #include "utils/error.h"
 #include "utils/expected.h"
 
-#ifndef _WIN32
-#include <sys/types.h>
-#endif
-
 namespace mygramdb::storage::dump_internal {
 
 using mygram::utils::Error;
 using mygram::utils::Expected;
 
-#ifndef _WIN32
 /**
  * Buffered output over an already-open descriptor. The caller owns the fd.
  */
@@ -77,7 +74,6 @@ bool WriteBinaryAt(int fd, T value, off_t offset) {
 
 Expected<uint32_t, Error> CalculateCRC32StreamingFd(int fd, uint64_t file_size, size_t crc_offset);
 Expected<uint32_t, Error> CalculateCRC32RangeFd(int fd, off_t start_offset, uint64_t length);
-#endif
 
 uint32_t CalculateCRC32Streaming(std::ifstream& input, uint64_t file_size, size_t crc_offset);
 
