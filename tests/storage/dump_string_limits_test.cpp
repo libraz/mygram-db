@@ -183,55 +183,16 @@ TEST(DumpStringLimitsTest, ConfigHostExceedsMaxLength) {
 // ---------------------------------------------------------------------------
 
 TEST(DumpStringLimitsTest, TableNameAtMaxIdentifierLength) {
-  // Construct a stream that starts with a table_name at exactly kMaxIdentifierLength
-  // This tests the table_name read in ReadDumpV1's table data section
-  std::string table_name(kMaxIdentifierLength, 't');
+  mygramdb::config::Config config;
+  config.tables.emplace_back().name = std::string(kMaxIdentifierLength, 't');
+  std::stringstream stream(std::ios::in | std::ios::out | std::ios::binary);
+  ASSERT_TRUE(SerializeConfig(stream, config));
 
-  // Build a minimal table config binary stream
-  std::ostringstream oss(std::ios::binary);
-  WriteLengthPrefixedString(oss, table_name);  // table name
-  // primary_key
-  WriteLengthPrefixedString(oss, "id");
-  // text_source.column
-  WriteLengthPrefixedString(oss, "content");
-  // concat_size = 0
-  uint32_t zero = 0;
-  WriteBinary(oss, zero);
-  // delimiter
-  WriteLengthPrefixedString(oss, " ");
-  // required_filters count = 0
-  WriteBinary(oss, zero);
-  // filters count = 0
-  WriteBinary(oss, zero);
-  // ngram_size
-  uint32_t ngram = 2;
-  WriteBinary(oss, ngram);
-  // kanji_ngram_size
-  WriteBinary(oss, zero);
-  // posting.block_size
-  WriteBinary(oss, zero);
-  // posting.freq_bits
-  WriteBinary(oss, zero);
-  // posting.use_roaring
-  WriteLengthPrefixedString(oss, "auto");
-
-  std::string data = oss.str();
-  std::istringstream iss(data, std::ios::binary);
-
-  // Deserialize table config directly (it's an internal function, but we
-  // can test via a full config deserialization path).
-  // Instead, we test ReadHeaderV1 + table name via a crafted stream that
-  // just has the table name as a length-prefixed string read.
-  // Actually, the simplest approach: verify that the table name at max length
-  // round-trips through a full WriteDumpV1/ReadDumpV1 cycle.
-
-  // For a focused unit test, we just verify the constants are set correctly.
-  EXPECT_EQ(kMaxIdentifierLength, 1024u);
-  EXPECT_EQ(kMaxConfigValueLength, 4096u);
-  EXPECT_EQ(kMaxPathLength, 8192u);
-  EXPECT_EQ(kMaxNormalizedTextLength, 16u * 1024u * 1024u);
-  EXPECT_EQ(kMaxOriginalTextLength, 16u * 1024u * 1024u);
-  EXPECT_EQ(kMaxGeneralStringLength, 1024u * 1024u);
+  mygramdb::config::Config loaded;
+  const auto result = DeserializeConfig(stream, loaded);
+  ASSERT_TRUE(result) << result.error().message();
+  ASSERT_EQ(loaded.tables.size(), 1U);
+  EXPECT_EQ(loaded.tables[0].name, config.tables[0].name);
 }
 
 // ---------------------------------------------------------------------------
