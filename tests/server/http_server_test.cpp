@@ -5,6 +5,7 @@
 
 #include "server/http_server.h"
 
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <httplib.h>
 #include <netinet/in.h>
@@ -35,19 +36,41 @@ namespace {
 int FindListeningDescriptor(int port) {
   constexpr int kMaxScannedDescriptor = 1024;
   for (int fd = 0; fd < kMaxScannedDescriptor; ++fd) {
-    int listening = 0;
-    socklen_t length = sizeof(listening);
-    if (::getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &length) != 0 || listening == 0) {
-      continue;
-    }
     sockaddr_in addr{};
     socklen_t addr_len = sizeof(addr);
-    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0 && addr.sin_family == AF_INET &&
-        ntohs(addr.sin_port) == port) {
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) != 0 || addr.sin_family != AF_INET ||
+        ntohs(addr.sin_port) != port) {
+      continue;
+    }
+    // A connection accepted on the port has a peer. SO_ACCEPTCONN cannot be read on macOS.
+    addr_len = sizeof(addr);
+    if (::getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) != 0) {
       return fd;
     }
   }
   return -1;
+}
+
+/// Make every later accept() on @p listener fail with an error that no retry can clear.
+bool BreakListener(int listener, int port) {
+  const int other = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
+  if (other < 0) {
+    return false;
+  }
+  const bool replaced = ::dup2(other, listener) == listener;
+  ::close(other);
+  // On Linux an accept() already waiting keeps the old listener until a client arrives.
+  const int client = ::socket(AF_INET, SOCK_STREAM, 0);
+  if (client < 0) {
+    return false;
+  }
+  sockaddr_in addr{};
+  addr.sin_family = AF_INET;
+  addr.sin_port = htons(static_cast<uint16_t>(port));
+  addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  (void)::connect(client, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr));
+  ::close(client);
+  return replaced;
 }
 
 }  // namespace
@@ -318,8 +341,7 @@ TEST_F(HttpServerStartupTest, ListenerFailureIsLoggedAndTheServerCanRestart) {
 
   {
     mygramdb::testing::LogCapture capture;
-    // accept() now fails with an error that no retry can clear.
-    ASSERT_EQ(::shutdown(listener, SHUT_RDWR), 0);
+    ASSERT_TRUE(BreakListener(listener, cfg.port));
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
     while (server.IsRunning() && std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
