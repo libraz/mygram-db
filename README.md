@@ -36,6 +36,9 @@ RPM (EL9/EL10) and DEB (Ubuntu 22.04/24.04) packages for x86_64 and arm64 are at
 sudo dnf install https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm
 sudo dnf install ./mygramdb-*.el9.x86_64.rpm
 
+# RHEL / AlmaLinux / Rocky Linux 10 (AppStream provides the client library)
+sudo dnf install ./mygramdb-*.el10.x86_64.rpm
+
 # Ubuntu
 sudo apt install ./mygramdb_*_amd64.deb
 ```
