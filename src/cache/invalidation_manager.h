@@ -206,7 +206,7 @@ class InvalidationManager {
   // incarnation of the same canonical key.
   std::unordered_map<CacheEntryIdentity, InvalidationMetadata> entry_metadata_;
 
-  // The resident generation of each key. Promotion refuses a second one; pending
+  // The resident generation of each key. Promotion replaces an older one; pending
   // registrations are not listed here.
   std::unordered_map<CacheKey, CacheEntryIdentity> resident_identities_;
 
