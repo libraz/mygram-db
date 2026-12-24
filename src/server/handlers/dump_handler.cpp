@@ -467,9 +467,10 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
 
   std::string gtid;
   storage::dump_format::IntegrityError integrity_error;
+  bool installed = false;
   mygram::utils::Expected<void, mygram::utils::Error> result;
   try {
-    result = InstallDump(filepath, gtid, integrity_error);
+    result = InstallDump(filepath, gtid, integrity_error, installed);
   } catch (const std::exception& e) {
     result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(
         mygram::utils::ErrorCode::kStorageDumpReadError, std::string("Dump load raised an exception: ") + e.what()));
@@ -489,7 +490,9 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
     return ResponseFormatter::FormatLoadResponse(ResponseFormatter::SanitizeDelimitedField(filepath));
   }
 
-  std::string error_msg = "Failed to load dump from " + filepath + ": " + result.error().message();
+  std::string error_msg = installed ? "Loaded dump from " + filepath + ", but replication could not be restarted: "
+                                    : "Failed to load dump from " + filepath + ": ";
+  error_msg += result.error().message();
   if (!integrity_error.message.empty()) {
     error_msg += " (" + integrity_error.message + ")";
   }
@@ -505,7 +508,8 @@ std::string DumpHandler::HandleDumpLoad(const query::Query& query) {
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
-    const std::string& filepath, std::string& gtid, storage::dump_format::IntegrityError& integrity_error) {
+    const std::string& filepath, std::string& gtid, storage::dump_format::IntegrityError& integrity_error,
+    bool& installed) {
   std::string previous_gtid;
 
 #ifdef USE_MYSQL
@@ -683,6 +687,7 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
 
   // The restart below waits for MySQL, and the replication worker it starts takes these locks.
   generation_locks.clear();
+  installed = result.has_value();
 
 #ifdef USE_MYSQL
   if (result) {

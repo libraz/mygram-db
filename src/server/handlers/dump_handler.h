@@ -91,9 +91,11 @@ class DumpHandler : public CommandHandler {
    * @param filepath Path of the dump to load
    * @param[out] gtid Position recorded in the dump
    * @param[out] integrity_error Detail of an integrity failure
+   * @param[out] installed Set once the tables hold the dump, also when the call then fails to resume replication
    */
-  mygram::utils::Expected<void, mygram::utils::Error> InstallDump(
-      const std::string& filepath, std::string& gtid, storage::dump_format::IntegrityError& integrity_error);
+  mygram::utils::Expected<void, mygram::utils::Error> InstallDump(const std::string& filepath, std::string& gtid,
+                                                                  storage::dump_format::IntegrityError& integrity_error,
+                                                                  bool& installed);
 };
 
 }  // namespace mygramdb::server

@@ -362,6 +362,7 @@ TEST_F(DumpHandlerGtidTest, DumpLoadReportsErrorWhenReplicationRestartFails) {
   mock_binlog_reader_->SetRunningForTest(true);
   mock_binlog_reader_->ResetTestFlags();
   mock_binlog_reader_->SetStartFailureForTest(true);
+  ASSERT_TRUE(table_ctx_->doc_store->AddDocument("live-only").has_value());
 
   query::Query load_query;
   load_query.type = query::QueryType::DUMP_LOAD;
@@ -369,7 +370,12 @@ TEST_F(DumpHandlerGtidTest, DumpLoadReportsErrorWhenReplicationRestartFails) {
   const std::string response = handler_->Handle(load_query, conn_ctx_);
 
   EXPECT_TRUE(response.find("ERROR") == 0) << response;
-  EXPECT_NE(response.find("mock Start failure"), std::string::npos) << response;
+  EXPECT_NE(response.find("Loaded dump from " + test_filepath_ +
+                          ", but replication could not be restarted: mock Start failure"),
+            std::string::npos)
+      << response;
+  EXPECT_TRUE(table_ctx_->doc_store->GetDocId("pk1").has_value());
+  EXPECT_FALSE(table_ctx_->doc_store->GetDocId("live-only").has_value());
   EXPECT_TRUE(mock_binlog_reader_->WasStopCalled());
   EXPECT_TRUE(mock_binlog_reader_->WasStartCalled());
   EXPECT_FALSE(mock_binlog_reader_->IsRunning());
