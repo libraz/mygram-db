@@ -434,6 +434,8 @@ class BinlogReader final : public IBinlogReader {
   }
 
  private:
+  friend struct BinlogReaderTestAccess;
+
   /** Recovery class published by reader/worker processing paths. */
   enum class ProcessingFailureKind : uint8_t { kNone = 0, kTransientTransport = 1, kDeterministic = 2 };
 
