@@ -73,6 +73,20 @@ ssize_t SendFromQueue(int fd, std::deque<std::string>& queue, size_t front_offse
   return ::sendmsg(fd, &message, kSendFlags);
 }
 
+/// Log an exception that ended a drain task. Out of memory is a likely cause, so the line may be lost.
+void LogDrainException(const char* event, int fd, const char* what) {
+  try {
+    mygram::utils::StructuredLog log;
+    log.Event(event).Field("fd", static_cast<int64_t>(fd));
+    if (what != nullptr) {
+      log.Field("error", what);
+    }
+    log.Error();
+  } catch (...) {
+    // Dropped.
+  }
+}
+
 void BestEffortSendError(int fd, std::string_view message, mygram::utils::ErrorCode code) {
   std::string response = ResponseFormatter::FormatError(message, code);
   response.append(kResponseTerminator, kResponseTerminatorLen);
@@ -562,7 +576,7 @@ bool ReactorConnection::DeferCloseToWriteDrainLocked() {
 
 bool ReactorConnection::SubmitDrainTaskToPool(std::string_view failure_event) {
   auto self = shared_from_this();
-  if (thread_pool_->Submit([self]() { self->DrainTask(); })) {
+  if (thread_pool_->Submit([self]() { self->RunDrainTask(); })) {
     return true;
   }
 
@@ -766,12 +780,29 @@ bool ReactorConnection::ScheduleDrainTask() {
   return SubmitDrainTaskToPool("reactor_drain_submit_failed");
 }
 
+void ReactorConnection::RunDrainTask() {
+  try {
+    DrainTask();
+  } catch (...) {
+    // The rescheduling or the close itself failed. A connection left with
+    // drain_scheduled_ set would count as busy and never be reaped.
+    MarkClosingImmediately();
+    drain_scheduled_.store(false, std::memory_order_release);
+    if (reactor_ != nullptr) {
+      reactor_->Unregister(fd_, this);
+    }
+  }
+}
+
 void ReactorConnection::DrainTask() {
   size_t frames_in_turn = 0;
   try {
     while (!closing_.load(std::memory_order_acquire)) {
       std::string frame;
       size_t frame_budget_bytes = 0;
+      // Before the pop: refilling the queue after it can throw.
+      auto frame_budget_guard =
+          mygram::utils::ScopeGuard([this, &frame_budget_bytes]() { ReleaseBudget(frame_budget_bytes); });
       ReadAppendStatus resume_status = ReadAppendStatus::kOk;
       bool lookup_follows = false;
       {
@@ -783,7 +814,7 @@ void ReactorConnection::DrainTask() {
         // this worker. When the pool refuses, this task carries on.
         if (frames_in_turn == kDrainFrameBudget) {
           frames_in_turn = 0;
-          if (thread_pool_->Submit([self = shared_from_this()]() { self->DrainTask(); })) {
+          if (thread_pool_->Submit([self = shared_from_this()]() { self->RunDrainTask(); })) {
             return;
           }
         }
@@ -796,8 +827,6 @@ void ReactorConnection::DrainTask() {
         lookup_follows =
             frames_in_turn < kDrainFrameBudget && !pending_frames_.empty() && IsPointLookup(pending_frames_.front());
       }
-      auto frame_budget_guard =
-          mygram::utils::ScopeGuard([this, frame_budget_bytes]() { ReleaseBudget(frame_budget_bytes); });
       if (resume_status != ReadAppendStatus::kOk) {
         (void)CloseWithReadRejection(resume_status);
         break;
@@ -820,17 +849,10 @@ void ReactorConnection::DrainTask() {
       }
     }
   } catch (const std::exception& error) {
-    mygram::utils::StructuredLog()
-        .Event("reactor_drain_exception")
-        .Field("fd", static_cast<int64_t>(fd_))
-        .Field("error", error.what())
-        .Error();
+    LogDrainException("reactor_drain_exception", fd_, error.what());
     (void)CloseWithError("Internal server error", mygram::utils::ErrorCode::kInternalError);
   } catch (...) {
-    mygram::utils::StructuredLog()
-        .Event("reactor_drain_unknown_exception")
-        .Field("fd", static_cast<int64_t>(fd_))
-        .Error();
+    LogDrainException("reactor_drain_unknown_exception", fd_, nullptr);
     (void)CloseWithError("Internal server error", mygram::utils::ErrorCode::kInternalError);
   }
 

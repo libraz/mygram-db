@@ -31,7 +31,16 @@ using mygram::utils::MakeUnexpected;
 
 namespace {
 constexpr size_t kReadyEventReserve = 64;
+
+/// Log an exception the event loop survives. Out of memory is the likely cause, so the line may be lost.
+void LogLoopException(const char* what) {
+  try {
+    mygram::utils::StructuredLog().Event("reactor_event_loop_exception").Field("error", what).Error();
+  } catch (...) {
+    // Dropped.
+  }
 }
+}  // namespace
 
 IoReactor::IoReactor(ReactorConfig cfg)
     : config_(std::move(cfg)),
@@ -262,8 +271,17 @@ Expected<void, Error> IoReactor::Register(std::shared_ptr<ReactorConnection> con
     connection_entry.connection = conn;
     connection_entry.interest = reactor::event::kReadable;
     connection_entry.registration_token = registration_token;
-    auto [it, inserted] = connections_.emplace(fd, std::move(connection_entry));
+    bool inserted = false;
+    try {
+      connection_fds_by_token_.emplace(registration_token, fd);
+      inserted = connections_.emplace(fd, std::move(connection_entry)).second;
+    } catch (...) {
+      connection_fds_by_token_.erase(registration_token);
+      (void)mux_->Remove(fd);
+      throw;
+    }
     if (!inserted) {
+      connection_fds_by_token_.erase(registration_token);
       // Lost the race against a concurrent Register with the same fd. Pull
       // our entry back out of the multiplexer to avoid leaking interest.
       // Rollback failure is not itself fatal — the duplicate-fd error is
@@ -284,7 +302,6 @@ Expected<void, Error> IoReactor::Register(std::shared_ptr<ReactorConnection> con
       }
       return MakeUnexpected(MakeError(ErrorCode::kInternalError, "IoReactor::Register duplicate fd (race)"));
     }
-    connection_fds_by_token_.emplace(registration_token, fd);
   }
 
   return {};
@@ -397,38 +414,49 @@ void IoReactor::EventLoop() {
   ready.reserve(kReadyEventReserve);
 
   while (running_.load(std::memory_order_acquire)) {
-    Expected<void, Error> poll_result;
-    {
-      // Hold the mux mutex for the duration of Poll so that concurrent
-      // Add/Modify/Remove calls do not race with the backend's internal
-      // state. The shared EventMultiplexer contract is single-threaded.
-      std::shared_lock<std::shared_mutex> mux_lock(mux_lifecycle_);
-      if (!mux_) {
-        break;
-      }
-      poll_result = mux_->Poll(config_.poll_timeout_ms, ready);
+    // Readiness is level-triggered, so events lost to an exception are reported again.
+    try {
+      RunLoopIteration(ready);
+    } catch (const std::exception& error) {
+      LogLoopException(error.what());
+    } catch (...) {
+      LogLoopException("unknown exception");
     }
-    if (!poll_result) {
-      // Promoted from Warn to Error: a poll syscall failure indicates a real
-      // I/O multiplexer fault that should raise operator alerts; the reactor
-      // continues but events may be dropped until the next successful poll.
-      mygram::utils::StructuredLog().Event("reactor_poll_failed").FieldError(poll_result.error()).Error();
-      continue;
-    }
-    for (const auto& ev : ready) {
-      DispatchEvent(ev);
-    }
+  }
+}
 
-    // Reap idle connections at most once per `reaper_interval_sec`. Running
-    // in-loop avoids spawning a dedicated reaper thread; the cost is one
-    // shared-lock acquisition per interval over connections_, which is
-    // negligible compared to Poll itself.
-    if ((config_.idle_timeout_sec > 0 || config_.initial_read_timeout_sec > 0) && config_.reaper_interval_sec > 0) {
-      const auto now = std::chrono::steady_clock::now();
-      if (now - last_reaper_run_ >= std::chrono::seconds(config_.reaper_interval_sec)) {
-        last_reaper_run_ = now;
-        ReapIdleConnections();
-      }
+void IoReactor::RunLoopIteration(std::vector<reactor::ReadyEvent>& ready) {
+  Expected<void, Error> poll_result;
+  {
+    // Hold the mux mutex for the duration of Poll so that concurrent
+    // Add/Modify/Remove calls do not race with the backend's internal
+    // state. The shared EventMultiplexer contract is single-threaded.
+    std::shared_lock<std::shared_mutex> mux_lock(mux_lifecycle_);
+    if (!mux_) {
+      return;
+    }
+    poll_result = mux_->Poll(config_.poll_timeout_ms, ready);
+  }
+  if (!poll_result) {
+    // Promoted from Warn to Error: a poll syscall failure indicates a real
+    // I/O multiplexer fault that should raise operator alerts; the reactor
+    // continues but events may be dropped until the next successful poll.
+    mygram::utils::StructuredLog().Event("reactor_poll_failed").FieldError(poll_result.error()).Error();
+    return;
+  }
+  for (const auto& ev : ready) {
+    DispatchEvent(ev);
+  }
+
+  // Reap idle connections at most once per `reaper_interval_sec`. Running
+  // in-loop avoids spawning a dedicated reaper thread; the cost is one
+  // shared-lock acquisition per interval over connections_, which is
+  // negligible compared to Poll itself.
+  if ((config_.idle_timeout_sec > 0 || config_.initial_read_timeout_sec > 0) && config_.reaper_interval_sec > 0) {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last_reaper_run_ >= std::chrono::seconds(config_.reaper_interval_sec)) {
+      last_reaper_run_ = now;
+      ReapIdleConnections();
     }
   }
 }
@@ -502,25 +530,31 @@ void IoReactor::DispatchEvent(const reactor::ReadyEvent& ev) {
   }
 
   bool keep = true;
-  // Hard error events short-circuit straight to OnError: the socket is no
-  // longer usable for either read or write.
-  if ((ev.events & reactor::event::kError) != 0) {
+  try {
+    // Hard error events short-circuit straight to OnError: the socket is no
+    // longer usable for either read or write.
+    if ((ev.events & reactor::event::kError) != 0) {
+      keep = conn->OnError();
+    } else {
+      // Hangup alone (EV_EOF on kqueue / EPOLLRDHUP on epoll) means the peer
+      // half-closed the write side of its socket. The *read* side of the
+      // server->client direction is still open, and the kernel may still have
+      // buffered payload bytes waiting to be drained. Fall through into
+      // OnReadable: its recv()==0 path sets read_eof_, finishes processing
+      // any pending frames, flushes the response via the drain task, and
+      // only then unregisters. Treating kHangup as a fatal error here causes
+      // the server to drop half-closed clients' responses on the floor.
+      if ((ev.events & (reactor::event::kReadable | reactor::event::kHangup)) != 0 && keep && !conn->HasReadEof()) {
+        keep = conn->OnReadable();
+      }
+      if ((ev.events & reactor::event::kWritable) != 0 && keep) {
+        keep = conn->OnWritable();
+      }
+    }
+  } catch (const std::exception& error) {
+    // The frames read so far may be half queued, so the connection cannot go on.
+    LogLoopException(error.what());
     keep = conn->OnError();
-  } else {
-    // Hangup alone (EV_EOF on kqueue / EPOLLRDHUP on epoll) means the peer
-    // half-closed the write side of its socket. The *read* side of the
-    // server->client direction is still open, and the kernel may still have
-    // buffered payload bytes waiting to be drained. Fall through into
-    // OnReadable: its recv()==0 path sets read_eof_, finishes processing
-    // any pending frames, flushes the response via the drain task, and
-    // only then unregisters. Treating kHangup as a fatal error here causes
-    // the server to drop half-closed clients' responses on the floor.
-    if ((ev.events & (reactor::event::kReadable | reactor::event::kHangup)) != 0 && keep && !conn->HasReadEof()) {
-      keep = conn->OnReadable();
-    }
-    if ((ev.events & reactor::event::kWritable) != 0 && keep) {
-      keep = conn->OnWritable();
-    }
   }
 
   if (!keep) {

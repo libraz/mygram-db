@@ -173,6 +173,9 @@ class ConnectionAcceptor {
    */
   void AcceptLoop();
 
+  /// Check an accepted socket against the ACL and the limit and hand it to the reactor. Closes it otherwise.
+  void AdmitClient(int client_fd);
+
   /**
    * @brief Set socket options on the listening socket (SO_REUSEADDR, SO_KEEPALIVE)
    * @param socket_fd Socket file descriptor

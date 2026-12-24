@@ -220,6 +220,8 @@ class IoReactor {
 
  private:
   void EventLoop();
+  /// Poll once, dispatch what is ready, and reap when due. @p ready is a reused buffer.
+  void RunLoopIteration(std::vector<reactor::ReadyEvent>& ready);
   void DispatchEvent(const reactor::ReadyEvent& ev);
 
   /// Sweep the connection table and close any connection that exceeded either

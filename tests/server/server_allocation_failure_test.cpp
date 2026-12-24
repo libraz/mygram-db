@@ -1,21 +1,22 @@
 /**
  * @file server_allocation_failure_test.cpp
- * @brief Running out of memory leaves the bookkeeping of the server consistent
+ * @brief Running out of memory costs one connection, not the server or its bookkeeping
  *
  * Built as its own binary because it replaces the global operator new.
  */
 
-#include <gtest/gtest.h>
+#include <arpa/inet.h>
+#include <netinet/in.h>
 
-#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
 #include <limits>
 #include <new>
-#include <string>
 
+#include "reactor_connection_fixture.h"
 #include "server/rate_limiter.h"
+#include "server/tcp_server.h"
 
 namespace {
 
@@ -102,6 +103,18 @@ void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
 namespace mygramdb::server {
 namespace {
 
+template <typename Condition>
+bool WaitUntil(Condition&& condition) {
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!condition()) {
+    if (std::chrono::steady_clock::now() > deadline) {
+      return false;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  return true;
+}
+
 TEST(RateLimiterAllocationFailureTest, ClientIsTrackedWholeOrNotAtAll) {
   // Longer than a small string, so each copy of it allocates.
   const std::string client = "2001:0db8:0000:0000:0000:0000:0000:0001";
@@ -122,6 +135,127 @@ TEST(RateLimiterAllocationFailureTest, ClientIsTrackedWholeOrNotAtAll) {
     EXPECT_TRUE(limiter.AllowRequest(client));
     EXPECT_TRUE(limiter.AllowRequest(other));
     EXPECT_EQ(limiter.GetTrackedClientCount(), 1U);
+  }
+}
+
+class TcpServerAllocationFailureTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ServerConfig config;
+    config.port = 0;
+    config.host = "127.0.0.1";
+    config.allow_cidrs = {"127.0.0.1/32"};
+    // A connection counted twice or never uncounted leaves no room for the next one.
+    config.max_connections = 1;
+    server_ = std::make_unique<TcpServer>(config, std::unordered_map<std::string, TableContext*>{});
+    ASSERT_TRUE(server_->Start());
+  }
+
+  void TearDown() override {
+    g_plan.Disarm();
+    EXPECT_TRUE(server_->Stop());
+  }
+
+  int Connect() const {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in address{};
+    address.sin_family = AF_INET;
+    address.sin_port = htons(server_->GetPort());
+    address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    EXPECT_EQ(::connect(fd, reinterpret_cast<const sockaddr*>(&address), sizeof(address)), 0);
+    return fd;
+  }
+
+  /// Whether a new connection is answered, and leaves nothing behind.
+  bool Serves() const {
+    const int fd = Connect();
+    const bool sent = ::send(fd, "BOGUS\r\n", 7, 0) == 7;
+    const bool answered = sent && WaitReadable(fd) && ReceiveAvailable(fd).rfind("ERROR 3", 0) == 0;
+    ::close(fd);
+    return answered && WaitUntil([this] { return server_->GetConnectionCount() == 0; });
+  }
+
+  std::unique_ptr<TcpServer> server_;
+};
+
+TEST_F(TcpServerAllocationFailureTest, ReadBufferGrowthCostsOneConnection) {
+  ASSERT_TRUE(Serves());
+  const int fd = Connect();
+  constexpr size_t kGrowth = 32768;
+  const std::string tail(4 * kGrowth, 'x');
+  g_plan.Arm(kGrowth, ReactorConnection::kMaxReadBufferBytes, 1, 0, 1);
+  ASSERT_EQ(::send(fd, tail.data(), tail.size(), 0), static_cast<ssize_t>(tail.size()));
+  EXPECT_TRUE(WaitUntil([] { return g_plan.refused > 0; }));
+  g_plan.Disarm();
+  EXPECT_TRUE(WaitUntil([this] { return server_->GetConnectionCount() == 0; }));
+  ::close(fd);
+  EXPECT_TRUE(Serves());
+}
+
+TEST_F(TcpServerAllocationFailureTest, AcceptingCostsOneConnection) {
+  ASSERT_TRUE(Serves());
+  // The connection object starts the plan; no other allocation of the accept thread has its size.
+  constexpr size_t kObject = sizeof(ReactorConnection);
+  int64_t failing = 0;
+  for (bool refused = true; refused; ++failing) {
+    SCOPED_TRACE(failing);
+    g_plan.Arm(kObject, kObject + 64, 1, failing, 1);
+    const int fd = Connect();
+    ASSERT_TRUE(WaitUntil([] { return g_plan.occurrence <= 0; }));
+    // Closed by the server when refused, else idle.
+    (void)WaitReadable(fd, 50);
+    refused = g_plan.refused > 0;
+    g_plan.Disarm();
+    ::close(fd);
+    ASSERT_TRUE(WaitUntil([this] { return server_->GetConnectionCount() == 0; }));
+    ASSERT_TRUE(Serves());
+  }
+  // The object, two entries in the multiplexer and two in the reactor.
+  EXPECT_GT(failing, 5);
+}
+
+class DrainAllocationFailureTest : public ReactorConnectionTest {
+ protected:
+  /// Refuse @p refusals allocations in a row from the one that refills the frame queue in the drain worker.
+  void FailRefill(int64_t refusals) {
+    constexpr size_t kFrameBytes = 500;
+    std::string requests;
+    for (int i = 0; i < 8; ++i) {
+      requests += std::string(kFrameBytes, 'x') + "\r\n";
+    }
+    IoReactor reactor{ReactorConfig{}};
+    std::atomic<int> closed{0};
+    reactor.SetCloseCallback([&closed](int /*fd*/) { ++closed; });
+    ASSERT_TRUE(reactor.Start());
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    auto conn = ReactorConnection::Create(fds[1], &reactor, harness_.dispatcher.get(), pool_.get(), nullptr,
+                                          ReactorConnection::kDefaultMaxWriteQueueBytes, nullptr,
+                                          /*max_pending_frames=*/4);
+    const std::weak_ptr<ReactorConnection> alive = conn;
+    WriteAll(fds[0], requests);
+    // The event loop queues three frames and pauses; the fourth is extracted by the drain worker.
+    g_plan.Arm(kFrameBytes + 1, kFrameBytes + 1, 4, 0, refusals);
+    ASSERT_TRUE(reactor.Register(std::move(conn)));
+    EXPECT_TRUE(WaitUntil([] { return g_plan.refused > 0; }));
+    EXPECT_TRUE(WaitUntil([&closed] { return closed == 1; }));
+    g_plan.Disarm();
+    EXPECT_EQ(reactor.ConnectionCount(), 0U);
+    EXPECT_TRUE(WaitUntil([&alive] { return alive.expired(); }));
+    EXPECT_EQ(reactor.MemoryBudget()->UsedBytes(), 0U);
+    reactor.Stop();
+    ::close(fds[0]);
+  }
+};
+
+TEST_F(DrainAllocationFailureTest, FailedRefillGivesBackTheSharedBudget) {
+  FailRefill(1);
+}
+
+TEST_F(DrainAllocationFailureTest, ConnectionIsClosedWhenTheFailureCannotBeLogged) {
+  for (int64_t refusals = 2; refusals <= 12; ++refusals) {
+    SCOPED_TRACE(refusals);
+    FailRefill(refusals);
   }
 }
 

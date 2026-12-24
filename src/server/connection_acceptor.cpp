@@ -32,6 +32,7 @@
 #include "server/socket_utils.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/fd_guard.h"
 #include "utils/network_utils.h"
 #include "utils/structured_log.h"
 
@@ -433,16 +434,20 @@ void ConnectionAcceptor::AcceptLoop() {
         continue;  // Transient, retry immediately
       }
       const bool needs_backoff = socket_utils::AcceptErrorNeedsBackoff(err);
-      const auto decision = accept_error_log_limiter_.Record(std::to_string(err));
-      if (decision.should_log) {
-        mygram::utils::StructuredLog log;
-        if (err == EMFILE || err == ENFILE) {
-          log.Event("accept_fd_exhaustion").Field("errno", static_cast<int64_t>(err));
-        } else {
-          log.Event("accept_failed").Field(log_fields::kFieldError, strerror(err));
+      try {
+        const auto decision = accept_error_log_limiter_.Record(std::to_string(err));
+        if (decision.should_log) {
+          mygram::utils::StructuredLog log;
+          if (err == EMFILE || err == ENFILE) {
+            log.Event("accept_fd_exhaustion").Field("errno", static_cast<int64_t>(err));
+          } else {
+            log.Event("accept_failed").Field(log_fields::kFieldError, strerror(err));
+          }
+          log.Field("suppressed_since_last_log", decision.suppressed_count).Error();
+          exhaustion_logged = exhaustion_logged || needs_backoff;
         }
-        log.Field("suppressed_since_last_log", decision.suppressed_count).Error();
-        exhaustion_logged = exhaustion_logged || needs_backoff;
+      } catch (...) {
+        // Out of memory: the log line is dropped, the loop goes on.
       }
       if (needs_backoff) {
         // Stop() notifies stop_cv_, so shutdown never waits out the backoff.
@@ -453,111 +458,125 @@ void ConnectionAcceptor::AcceptLoop() {
       continue;
     }
 
-    // Paired with a logged failure, so a server hovering at the limit cannot flood the log.
-    if (exhaustion_logged) {
-      exhaustion_logged = false;
-      mygram::utils::StructuredLog().Event("accept_resumed").Info();
-    }
-
-    // The ACL runs before the capacity check so a peer outside the allow
-    // list is always counted and logged as an ACL denial.
-    std::string client_ip = "unix";
-    if (!IsUnixSocket()) {
-      // Convert client IP to string for ACL checks
-      client_ip = mygram::utils::GetPeerIP(client_fd);
-      if (client_ip == "unknown") {
-        mygram::utils::StructuredLog().Event("client_address_parse_failed").Warn();
+    try {
+      AdmitClient(client_fd);
+      // Paired with a logged failure, so a server hovering at the limit cannot flood the log.
+      if (exhaustion_logged) {
+        exhaustion_logged = false;
+        mygram::utils::StructuredLog().Event("accept_resumed").Info();
       }
-
-      if (!mygram::utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
-        if (stats_ != nullptr) {
-          stats_->IncrementRequestsDeniedAclTcp();
-        }
-        const auto decision = acl_denial_log_limiter_.Record(client_ip);
-        if (decision.should_log) {
-          mygram::utils::StructuredLog()
-              .Event("connection_rejected_acl")
-              .Field(log_fields::kFieldClientIp, client_ip)
-              .Field("suppressed_since_last_log", decision.suppressed_count)
-              .Warn();
-        }
-        close(client_fd);
-        continue;
+    } catch (const std::exception& error) {
+      // A client not handed over is closed. Out of memory is the likely cause, so the line may be lost.
+      try {
+        mygram::utils::StructuredLog().Event("accept_exception").Field(log_fields::kFieldError, error.what()).Error();
+      } catch (...) {
+        // Dropped.
       }
-    }
-
-    // SECURITY: Check connection limit before any per-connection setup to prevent resource exhaustion
-    {
-      std::lock_guard<std::mutex> lock(fds_mutex_);
-      if (static_cast<int>(active_fds_.size()) >= config_.max_connections) {
-        if (stats_ != nullptr) {
-          stats_->IncrementRequestsDeniedConnectionLimitTcp();
-        }
-        const auto decision = connection_limit_log_limiter_.Record(client_ip);
-        if (decision.should_log) {
-          mygram::utils::StructuredLog()
-              .Event("connection_limit_reached")
-              .Field(log_fields::kFieldClientIp, client_ip)
-              .Field("active_connections", static_cast<uint64_t>(active_fds_.size()))
-              .Field("max_connections", static_cast<uint64_t>(config_.max_connections))
-              .Field("suppressed_since_last_log", decision.suppressed_count)
-              .Warn();
-        }
-        close(client_fd);
-        continue;
-      }
-    }
-
-    SetClientSocketOptions(client_fd);
-
-    // Track connection
-    {
-      std::lock_guard<std::mutex> lock(fds_mutex_);
-      active_fds_.insert(client_fd);
-    }
-
-    // Reactor I/O model: hand off inline on the accept thread. The reactor
-    // takes ownership of the fd on success; on failure we emit SERVER_BUSY
-    // and close the fd here. The active_fds_ entry stays until IoReactor's
-    // close callback invokes RemoveConnection.
-    if (!reactor_handler_) {
-      // Misconfiguration: reactor handler must be installed before Start().
-      // Close the fd and keep looping so the server does not silently leak.
-      mygram::utils::StructuredLog()
-          .Event("no_reactor_handler")
-          .Field(log_fields::kFieldError, "reactor handler not installed before accept loop started")
-          .Error();
-      close(client_fd);
-      RemoveConnection(client_fd);
-      continue;
-    }
-
-    const bool accepted = reactor_handler_(client_fd);
-    if (!accepted) {
-      mygram::utils::StructuredLog()
-          .Event("reactor_register_rejected")
-          .Field(log_fields::kFieldFd, static_cast<int64_t>(client_fd))
-          .Warn();
-      const std::string busy_response =
-          ResponseFormatter::FormatError("SERVER_BUSY Server is too busy, please try again later",
-                                         mygram::utils::ErrorCode::kServerBusy) +
-          "\r\n";
-      // Best-effort BUSY notification: the fd is closed immediately after, so a
-      // partial write or a peer that has already closed (EPIPE/ECONNRESET) is
-      // acceptable. MSG_NOSIGNAL prevents SIGPIPE on Linux when the peer is gone;
-      // on macOS the SO_NOSIGPIPE socket option set in SetSocketOptions handles it.
-#ifdef MSG_NOSIGNAL
-      const ssize_t sent = send(client_fd, busy_response.data(), busy_response.size(), MSG_NOSIGNAL);
-#else
-      const ssize_t sent = send(client_fd, busy_response.data(), busy_response.size(), 0);
-#endif
-      (void)sent;
-      close(client_fd);
-      RemoveConnection(client_fd);
     }
   }
 
   mygram::utils::StructuredLog().Event("accept_loop_exited").Debug();
+}
+
+void ConnectionAcceptor::AdmitClient(int client_fd) {
+  // Every way out but the hand-off to the reactor closes the socket, an exception included.
+  auto refusal_guard = mygram::utils::ScopeGuard([this, client_fd]() {
+    close(client_fd);
+    RemoveConnection(client_fd);
+  });
+
+  // The ACL runs before the capacity check so a peer outside the allow
+  // list is always counted and logged as an ACL denial.
+  std::string client_ip = "unix";
+  if (!IsUnixSocket()) {
+    // Convert client IP to string for ACL checks
+    client_ip = mygram::utils::GetPeerIP(client_fd);
+    if (client_ip == "unknown") {
+      mygram::utils::StructuredLog().Event("client_address_parse_failed").Warn();
+    }
+
+    if (!mygram::utils::IsIPAllowed(client_ip, config_.parsed_allow_cidrs)) {
+      if (stats_ != nullptr) {
+        stats_->IncrementRequestsDeniedAclTcp();
+      }
+      const auto decision = acl_denial_log_limiter_.Record(client_ip);
+      if (decision.should_log) {
+        mygram::utils::StructuredLog()
+            .Event("connection_rejected_acl")
+            .Field(log_fields::kFieldClientIp, client_ip)
+            .Field("suppressed_since_last_log", decision.suppressed_count)
+            .Warn();
+      }
+      return;
+    }
+  }
+
+  // SECURITY: Check connection limit before any per-connection setup to prevent resource exhaustion
+  {
+    std::lock_guard<std::mutex> lock(fds_mutex_);
+    if (static_cast<int>(active_fds_.size()) >= config_.max_connections) {
+      if (stats_ != nullptr) {
+        stats_->IncrementRequestsDeniedConnectionLimitTcp();
+      }
+      const auto decision = connection_limit_log_limiter_.Record(client_ip);
+      if (decision.should_log) {
+        mygram::utils::StructuredLog()
+            .Event("connection_limit_reached")
+            .Field(log_fields::kFieldClientIp, client_ip)
+            .Field("active_connections", static_cast<uint64_t>(active_fds_.size()))
+            .Field("max_connections", static_cast<uint64_t>(config_.max_connections))
+            .Field("suppressed_since_last_log", decision.suppressed_count)
+            .Warn();
+      }
+      return;
+    }
+  }
+
+  SetClientSocketOptions(client_fd);
+
+  // Track connection
+  {
+    std::lock_guard<std::mutex> lock(fds_mutex_);
+    active_fds_.insert(client_fd);
+  }
+
+  // Reactor I/O model: hand off inline on the accept thread. The reactor
+  // takes ownership of the fd on success; on failure we emit SERVER_BUSY
+  // and close the fd here. The active_fds_ entry stays until IoReactor's
+  // close callback invokes RemoveConnection.
+  if (!reactor_handler_) {
+    // Misconfiguration: reactor handler must be installed before Start().
+    // Refuse the connection so the server does not silently leak.
+    mygram::utils::StructuredLog()
+        .Event("no_reactor_handler")
+        .Field(log_fields::kFieldError, "reactor handler not installed before accept loop started")
+        .Error();
+    return;
+  }
+
+  const bool accepted = reactor_handler_(client_fd);
+  if (accepted) {
+    refusal_guard.Release();
+  } else {
+    mygram::utils::StructuredLog()
+        .Event("reactor_register_rejected")
+        .Field(log_fields::kFieldFd, static_cast<int64_t>(client_fd))
+        .Warn();
+    const std::string busy_response =
+        ResponseFormatter::FormatError("SERVER_BUSY Server is too busy, please try again later",
+                                       mygram::utils::ErrorCode::kServerBusy) +
+        "\r\n";
+    // Best-effort BUSY notification: the fd is closed immediately after, so a
+    // partial write or a peer that has already closed (EPIPE/ECONNRESET) is
+    // acceptable. MSG_NOSIGNAL prevents SIGPIPE on Linux when the peer is gone;
+    // on macOS the SO_NOSIGPIPE socket option set in SetSocketOptions handles it.
+#ifdef MSG_NOSIGNAL
+    const ssize_t sent = send(client_fd, busy_response.data(), busy_response.size(), MSG_NOSIGNAL);
+#else
+    const ssize_t sent = send(client_fd, busy_response.data(), busy_response.size(), 0);
+#endif
+    (void)sent;
+  }
 }
 
 bool ConnectionAcceptor::SetSocketOptions(int socket_fd) const {

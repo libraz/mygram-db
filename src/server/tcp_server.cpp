@@ -24,6 +24,7 @@
 #include "server/http_server.h"
 #include "server/server_lifecycle_manager.h"
 #include "server/socket_utils.h"
+#include "utils/fd_guard.h"
 #include "utils/network_utils.h"
 
 #ifdef USE_MYSQL
@@ -342,14 +343,17 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
       // makes the connection visible to the event loop, which may close a
       // short-lived peer before Register() returns to this accept thread.
       stats_ptr->IncrementConnections();
-      auto reg = reactor_ptr->Register(conn);
-      if (reg.has_value()) {
-        stats_ptr->IncrementTotalConnections();
-        return true;
+      // Register() can also throw; the acceptor then closes the fd, as for a refusal.
+      auto refusal_guard = mygram::utils::ScopeGuard([stats_ptr, &conn]() {
+        stats_ptr->DecrementConnections();
+        (void)conn->ReleaseFd();
+      });
+      if (!reactor_ptr->Register(conn)) {
+        return false;
       }
-      stats_ptr->DecrementConnections();
-      (void)conn->ReleaseFd();
-      return false;
+      refusal_guard.Release();
+      stats_ptr->IncrementTotalConnections();
+      return true;
     });
   }
 

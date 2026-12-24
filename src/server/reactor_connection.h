@@ -450,6 +450,9 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
    */
   void DrainTask();
 
+  /// What the pool runs: DrainTask(), and the close of the connection when it throws.
+  void RunDrainTask();
+
   /**
    * @brief Drain the write queue via non-blocking gathered sends until the queue
    *        is empty or the socket reports EAGAIN. Must be called with
