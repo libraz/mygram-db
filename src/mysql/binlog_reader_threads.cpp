@@ -41,27 +41,6 @@ static constexpr uint8_t kMariaDbGtidXaFlags = 0x40 | 0x80;
 /// Offset of event_length in the common event header.
 static constexpr size_t kEventLengthOffset = 9;
 
-bool IsRowsEventType(mybinlog::EventType event_type) {
-  switch (event_type) {
-    case mybinlog::EventType::kWriteRowsEventV1:
-    case mybinlog::EventType::kUpdateRowsEventV1:
-    case mybinlog::EventType::kDeleteRowsEventV1:
-    case mybinlog::EventType::kWriteRowsEvent:
-    case mybinlog::EventType::kUpdateRowsEvent:
-    case mybinlog::EventType::kDeleteRowsEvent:
-    case mybinlog::EventType::kPartialUpdateRowsEvent:
-    case mybinlog::EventType::kMariaDBWriteRowsCompressedEvent:
-    case mybinlog::EventType::kMariaDBUpdateRowsCompressedEvent:
-    case mybinlog::EventType::kMariaDBDeleteRowsCompressedEvent:
-    case mybinlog::EventType::kMariaDBWriteRowsCompressedEventV1:
-    case mybinlog::EventType::kMariaDBUpdateRowsCompressedEventV1:
-    case mybinlog::EventType::kMariaDBDeleteRowsCompressedEventV1:
-      return true;
-    default:
-      return false;
-  }
-}
-
 BinlogReader::PositionEventAction BinlogReader::ObservePositionEvent(mybinlog::EventType event_type,
                                                                      const unsigned char* event_buffer,
                                                                      unsigned long event_length) {
@@ -750,7 +729,7 @@ void BinlogReader::ReaderThreadFunc() {
           // transaction's eventual COMMIT for GTID progress, but do not parse or
           // apply the row image. Non-target tables in the same replay interval
           // continue through the normal path.
-          if (IsRowsEventType(event_type)) {
+          if (mybinlog::IsRowsEvent(event_type)) {
             const auto table_id = BinlogEventParser::RowsEventTableId(event_buffer, event_length);
             if (table_id.has_value() && schema_cache_.IsSuppressed(*table_id)) {
               continue;
@@ -996,7 +975,7 @@ void BinlogReader::ReaderThreadFunc() {
 
 bool BinlogReader::IsMonitoredRowsEventParseFailure(mybinlog::EventType event_type, const unsigned char* buffer,
                                                     unsigned long length) const {
-  if (!IsRowsEventType(event_type)) {
+  if (!mybinlog::IsRowsEvent(event_type)) {
     return false;
   }
   // An event too short to name its table may belong to a monitored one.
