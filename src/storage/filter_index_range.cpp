@@ -127,8 +127,8 @@ IntegerValue ComparedInteger(const T& value) {
   }
 }
 
-/// Union of @p parts, which is not empty; null when it cannot be allocated.
-/// roaring_bitmap_or_many() dereferences null in that case.
+/// Union of @p parts, which is not empty; null when the copy of the first part cannot be allocated.
+/// CRoaring does not report a failed allocation inside the in-place unions, so those are not checked.
 mygram::utils::RoaringBitmapPtr UnionOf(const std::vector<const roaring_bitmap_t*>& parts) {
   mygram::utils::RoaringBitmapPtr merged(roaring_bitmap_copy(parts.front()));
   if (merged) {
