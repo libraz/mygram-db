@@ -7,10 +7,14 @@
  */
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <string>
 #include <thread>
+#include <vector>
 
 #include "config/config.h"
 #include "index/index.h"
@@ -26,7 +30,8 @@ class AtomicWriteTest : public ::testing::Test {
  protected:
   void SetUp() override {
     // Create test directory
-    test_dir_ = "/tmp/mygram_atomic_write_test_" + std::to_string(std::time(nullptr));
+    // One directory per process, so two runs on one host do not remove each other's files.
+    test_dir_ = "/tmp/mygram_atomic_write_test_" + std::to_string(::getpid());
     fs::create_directories(test_dir_);
 
     // Create test data
@@ -46,6 +51,14 @@ class AtomicWriteTest : public ::testing::Test {
     // Clean up test directory
     std::error_code ec;
     fs::remove_all(test_dir_, ec);
+  }
+
+  std::vector<std::string> DirectoryEntries() const {
+    std::vector<std::string> names;
+    for (const auto& entry : fs::directory_iterator(test_dir_)) {
+      names.push_back(entry.path().filename().string());
+    }
+    return names;
   }
 
   std::string test_dir_;
@@ -82,7 +95,6 @@ TEST_F(AtomicWriteTest, SuccessfulWriteProducesValidFile) {
  */
 TEST_F(AtomicWriteTest, NoTempFileAfterSuccessfulWrite) {
   std::string dump_path = test_dir_ + "/test.dmp";
-  std::string temp_path = dump_path + ".tmp";
   std::string gtid = "test-gtid-12345";
 
   mygramdb::config::Config config;
@@ -93,19 +105,41 @@ TEST_F(AtomicWriteTest, NoTempFileAfterSuccessfulWrite) {
   auto result = WriteDumpV1(dump_path, gtid, config, table_contexts);
   ASSERT_TRUE(result.has_value()) << "Write should succeed";
 
-  // Verify temp file doesn't exist
-  EXPECT_FALSE(fs::exists(temp_path)) << "Temp file should not exist after successful write";
-
-  // Verify final file exists
-  EXPECT_TRUE(fs::exists(dump_path)) << "Final dump file should exist";
+  // The temp file's name is not predictable, so nothing but the dump may be there.
+  EXPECT_EQ(DirectoryEntries(), std::vector<std::string>{"test.dmp"});
 }
 
 /**
- * @test Verify that existing file is preserved on write failure
- *
- * This test verifies that if write fails, the original file is not corrupted.
+ * @test Verify that a write that fails leaves the existing file as it was
  */
 TEST_F(AtomicWriteTest, ExistingFilePreservedOnFailure) {
+  const std::string dump_path = test_dir_ + "/test.dmp";
+  const auto content = [&dump_path] {
+    std::ifstream file(dump_path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+
+  mygramdb::config::Config config;
+  std::unordered_map<std::string, std::pair<mygramdb::index::Index*, DocumentStore*>> table_contexts;
+  table_contexts["test_table"] = {index_.get(), doc_store_.get()};
+  ASSERT_TRUE(WriteDumpV1(dump_path, "gtid-version-1", config, table_contexts).has_value());
+  const std::string original = content();
+  ASSERT_FALSE(original.empty());
+
+  // No temp file can be created beside the dump.
+  fs::permissions(test_dir_, fs::perms::owner_read | fs::perms::owner_exec);
+  const auto result = WriteDumpV1(dump_path, "gtid-version-2", config, table_contexts);
+  fs::permissions(test_dir_, fs::perms::owner_all);
+
+  EXPECT_FALSE(result.has_value());
+  EXPECT_TRUE(content() == original);
+  EXPECT_EQ(DirectoryEntries(), std::vector<std::string>{"test.dmp"});
+}
+
+/**
+ * @test Verify that a second write to the same path replaces the first dump
+ */
+TEST_F(AtomicWriteTest, SecondWriteReplacesTheExistingFile) {
   std::string dump_path = test_dir_ + "/test.dmp";
   std::string gtid_v1 = "gtid-version-1";
   std::string gtid_v2 = "gtid-version-2";
