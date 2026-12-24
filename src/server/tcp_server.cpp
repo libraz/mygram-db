@@ -240,14 +240,6 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
 #endif
   handler_context_ = std::move(components.handler_context);
 
-  // Update HandlerContext pointer to point to TcpServer-owned variable_manager
-  // (The original pointer in HandlerContext pointed to the components.variable_manager
-  // which would become invalid after this scope)
-  handler_context_->variable_manager = variable_manager_.get();
-
-  // Set dump progress tracking pointer
-  handler_context_->dump_progress = &dump_progress_;
-
   // Wire the shutdown flag through to handlers so that long-running workers
   // (DumpSaveWorker, DumpLoadWorker) can skip post-operation binlog Start()
   // when TcpServer::Stop() has been called. Setting this BEFORE the
@@ -317,12 +309,8 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
     ConnectionAcceptor* accept_ptr = acceptor_.get();
     ServerStats* close_stats_ptr = &stats_;
     reactor_->SetCloseCallback([accept_ptr, close_stats_ptr](int fd) {
-      if (accept_ptr != nullptr) {
-        accept_ptr->RemoveConnection(fd);
-      }
-      if (close_stats_ptr != nullptr) {
-        close_stats_ptr->DecrementConnections();
-      }
+      accept_ptr->RemoveConnection(fd);
+      close_stats_ptr->DecrementConnections();
     });
   }
   {
