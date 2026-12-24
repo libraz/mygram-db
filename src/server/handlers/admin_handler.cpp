@@ -149,7 +149,7 @@ std::string AdminHandler::HandleConfigVerify(const std::string& filepath) const 
   // Security: restrict to relative paths to avoid reading arbitrary filesystem
   // paths through CONFIG VERIFY. The check is performed before symlink
   // resolution so that the user-visible argument is what we evaluate.
-  if (!filepath.empty() && filepath[0] == '/') {
+  if (filepath[0] == '/') {
     return ResponseFormatter::FormatError("CONFIG VERIFY: absolute paths not allowed",
                                           mygram::utils::ErrorCode::kInvalidArgument);
   }
@@ -241,8 +241,7 @@ std::string AdminHandler::HandleConfigVerify(const std::string& filepath) const 
 
   // Logged at WARN: this is a client-input validation failure (user supplied
   // a bad YAML), not a server-side system error, so it should not raise
-  // operator alerts. Event renamed from "server_error" to "config_verify_failed"
-  // for clearer attribution.
+  // operator alerts.
   auto reject = [&filepath](const mygram::utils::Error& error) {
     mygram::utils::StructuredLog()
         .Event("config_verify_failed")
@@ -255,8 +254,7 @@ std::string AdminHandler::HandleConfigVerify(const std::string& filepath) const 
   };
 
   // Try to load and validate the configuration file
-  auto config_result = config::LoadConfigForValidationWithSchemaText(
-      canonical_path, ctx_.full_config != nullptr ? ctx_.full_config->custom_schema : std::string{});
+  auto config_result = config::LoadConfigForValidationWithSchemaText(canonical_path, ctx_.full_config->custom_schema);
   if (!config_result) {
     return reject(config_result.error());
   }
@@ -268,7 +266,7 @@ std::string AdminHandler::HandleConfigVerify(const std::string& filepath) const 
   }
 #endif
 
-  config::Config test_config = *config_result;
+  const config::Config& test_config = *config_result;
 
   // Build summary information
   std::ostringstream summary;
