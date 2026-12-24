@@ -131,6 +131,7 @@ Prometheus + Grafana dashboard for monitoring MygramDB instances.
 
 - MygramDB with HTTP API enabled (`api.http.enable: true`)
 - Prometheus scraping the `/metrics` endpoint
+- When `api.admin_token` is set, that token as the bearer credential of the scrape job (`authorization.credentials_file`). Without it `/metrics` leaves out the replication metrics, and the replication panels show no data
 
 **Import:**
 
