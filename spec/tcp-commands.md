@@ -80,12 +80,13 @@ TCP keepalive is applied per accepted socket: enabled by default, 60 s idle, 20 
 
 ### 1.4 Admission control before any command is parsed
 
-1. **Connection limit** — `api.tcp.max_connections` (default 10000). Exceeding it closes the
+1. **Network ACL** — `network.allow_cidrs`. A peer outside the allow list is closed with no
+   response. Not applied on Unix domain sockets
+   (`src/server/connection_acceptor.cpp`). It is checked before the connection limit, so a
+   denied peer is always counted as an ACL denial.
+2. **Connection limit** — `api.tcp.max_connections` (default 10000). Exceeding it closes the
    accepted socket immediately with no response
    (`src/server/connection_acceptor.cpp`, `src/server/server_types.h`).
-2. **Network ACL** — `network.allow_cidrs`. A peer outside the allow list is closed with no
-   response. Not applied on Unix domain sockets
-   (`src/server/connection_acceptor.cpp`).
 
 ---
 
