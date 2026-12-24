@@ -666,6 +666,7 @@ TEST(LogHoldFailureTest, SinkThatCannotWriteLosesItsLinesOnly) {
       const auto working = std::make_shared<RecordingSink>();
       const mygramdb::testing::ScopedDefaultLogger scope(
           std::make_shared<spdlog::logger>("failing", spdlog::sinks_init_list{failing, working}));
+      testing::internal::CaptureStderr();
       {
         ScopedLogHold hold;
         LogOneOfEach();
@@ -673,11 +674,31 @@ TEST(LogHoldFailureTest, SinkThatCannotWriteLosesItsLinesOnly) {
           EXPECT_NO_THROW(LogManager::Instance().SetFormat(LogFormat::JSON));
         }
       }
+      const auto reported = SplitLines(testing::internal::GetCapturedStderr());
+      ASSERT_EQ(reported.size(), 1U);
+      EXPECT_EQ(reported[0].rfind("[*** LOG ERROR ***] [", 0), 0U) << reported[0];
+      const std::string reason = out_of_memory ? std::bad_alloc().what() : "no space left";
+      EXPECT_NE(reported[0].find("] [failing] " + reason), std::string::npos) << reported[0];
       EXPECT_EQ(failing->attempts, 2U);
       EXPECT_EQ(working->records.size(), 2U);
       EXPECT_EQ(spdlog::default_logger()->sinks().size(), 2U);
     }
   }
+}
+
+TEST(LogHoldFailureTest, FullHoldReportsASinkThatCannotWriteOnce) {
+  const auto failing = std::make_shared<FailingSink>(false);
+  const mygramdb::testing::ScopedDefaultLogger scope(std::make_shared<spdlog::logger>("failing", failing));
+  testing::internal::CaptureStderr();
+  {
+    ScopedLogHold hold;
+    for (size_t index = 0; index < ScopedLogHold::kMaxLines + 2; ++index) {
+      spdlog::info("{}", index);
+    }
+  }
+  const auto reported = SplitLines(testing::internal::GetCapturedStderr());
+  EXPECT_EQ(reported.size(), 1U);
+  EXPECT_EQ(failing->attempts, ScopedLogHold::kMaxLines + 2);
 }
 
 TEST_P(LogFormatTest, HeldLinesReachTheSinkInstalledByStartup) {

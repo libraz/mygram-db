@@ -12,8 +12,12 @@
 #include <spdlog/sinks/base_sink.h>
 #include <spdlog/sinks/rotating_file_sink.h>
 
+#include <array>
 #include <chrono>
+#include <cstdio>
 #include <cstdlib>
+#include <ctime>
+#include <exception>
 #include <iterator>
 #include <utility>
 #include <vector>
@@ -112,12 +116,27 @@ class LogManager::HoldingSink final : public spdlog::sinks::base_sink<std::mutex
 
  private:
   /// Drops a line that cannot be written, as a logger does: a full disk must not end the start.
-  static void TryWrite(spdlog::sinks::sink& sink, const spdlog::details::log_msg& line) {
+  void TryWrite(spdlog::sinks::sink& sink, const spdlog::details::log_msg& line) {
     try {
       sink.log(line);
       sink.flush();
+    } catch (const std::exception& ex) {
+      ReportOnce(line, ex.what());
     } catch (...) {
+      ReportOnce(line, "unknown exception");
     }
+  }
+
+  /// Prints what a logger prints for a line it cannot write, for the first one only. Allocates nothing.
+  void ReportOnce(const spdlog::details::log_msg& line, const char* reason) {
+    if (std::exchange(failure_reported_, true)) {
+      return;
+    }
+    const std::tm local = spdlog::details::os::localtime();
+    std::array<char, 32> time{};
+    std::strftime(time.data(), time.size(), "%Y-%m-%d %H:%M:%S", &local);
+    std::fprintf(stderr, "[*** LOG ERROR ***] [%s] [%.*s] %s\n", time.data(), static_cast<int>(line.logger_name.size()),
+                 line.logger_name.data(), reason);
   }
 
   void WriteLocked(const std::vector<spdlog::sink_ptr>& sinks) {
@@ -132,6 +151,7 @@ class LogManager::HoldingSink final : public spdlog::sinks::base_sink<std::mutex
   std::vector<spdlog::sink_ptr> targets_;
   std::vector<spdlog::details::log_msg_buffer> lines_;
   bool passing_through_ = false;
+  bool failure_reported_ = false;
 };
 
 LogManager& LogManager::Instance() {

@@ -285,6 +285,8 @@ TEST_F(ProcessExitStatus, FailedServerStartExitsWithTheStatusOfItsStage) {
     const auto full_disk =
         RunProcess({"-c", WriteConfig(Path("dumps"), MissingSynonyms(), "logging:\n  file: /dev/full\n")});
     EXPECT_EQ(full_disk.status, 78);
+    EXPECT_NE(full_disk.err.find("[*** LOG ERROR ***]"), std::string::npos) << full_disk.err;
+    EXPECT_NE(full_disk.err.find("/dev/full"), std::string::npos) << full_disk.err;
   }
 
   const auto dump_dir = RunProcess({"-c", WriteConfig(under_file)});
