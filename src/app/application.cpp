@@ -33,6 +33,30 @@ bool IsGracefulStartupCancellation(const mygram::utils::Error& error, bool shutd
 }
 
 namespace {
+
+void LogApplicationError(const char* type, const char* phase, const mygram::utils::Error& error) {
+  mygram::utils::StructuredLog()
+      .Event("application_error")
+      .Field("type", type)
+      .Field("phase", phase)
+      .Field("error", error.to_string())
+      .Error();
+}
+
+/// Logs why a startup stage ended and returns the exit status; a shutdown request is no failure.
+int EndFailedStartup(const StartupFailure& failure, const char* stage, const char* type) {
+  if (IsGracefulStartupCancellation(failure.error, SignalManager::IsShutdownRequested())) {
+    mygram::utils::StructuredLog()
+        .Event("application_startup_cancelled")
+        .Field("phase", stage)
+        .Field("reason", "shutdown_requested")
+        .Info();
+    return 0;
+  }
+  LogApplicationError(type, "startup", failure.error);
+  return ExitStatusFor(failure.kind);
+}
+
 constexpr int kShutdownCheckIntervalMs = 100;  // Shutdown check interval (ms)
 
 #ifdef USE_MYSQL
@@ -146,12 +170,8 @@ int Application::Run() {
   if (!pre_file_result) {
     config_manager_->ApplyLogFormat();
     const bool root_rejected = pre_file_result.error().code() == mygram::utils::ErrorCode::kPermissionDenied;
-    mygram::utils::StructuredLog()
-        .Event("application_error")
-        .Field("type", root_rejected ? "root_privilege_check_failed" : "daemon_path_resolution_failed")
-        .Field("phase", "startup")
-        .Field("error", pre_file_result.error().to_string())
-        .Error();
+    LogApplicationError(root_rejected ? "root_privilege_check_failed" : "daemon_path_resolution_failed", "startup",
+                        pre_file_result.error());
     return ExitStatusFor(root_rejected ? StartupFailureKind::kConfiguration : StartupFailureKind::kRuntime);
   }
 
@@ -159,12 +179,7 @@ int Application::Run() {
   auto logging_result = config_manager_->ApplyLoggingConfig();
   log_hold_.reset();
   if (!logging_result) {
-    mygram::utils::StructuredLog()
-        .Event("application_error")
-        .Field("type", "logging_config_failed")
-        .Field("phase", "startup")
-        .Field("error", logging_result.error().to_string())
-        .Error();
+    LogApplicationError("logging_config_failed", "startup", logging_result.error());
     return kExitFailure;
   }
 
@@ -174,65 +189,27 @@ int Application::Run() {
   // Daemonize if requested (must be done before opening files/sockets)
   auto daemon_result = DaemonizeIfRequested();
   if (!daemon_result) {
-    mygram::utils::StructuredLog()
-        .Event("application_error")
-        .Field("type", "daemonization_failed")
-        .Field("phase", "startup")
-        .Field("error", daemon_result.error().to_string())
-        .Error();
+    LogApplicationError("daemonization_failed", "startup", daemon_result.error());
     return kExitFailure;
   }
 
   // Verify dump directory permissions
   auto dump_check = VerifyDumpDirectory();
   if (!dump_check) {
-    mygram::utils::StructuredLog()
-        .Event("application_error")
-        .Field("type", "dump_directory_verification_failed")
-        .Field("phase", "startup")
-        .Field("error", dump_check.error().to_string())
-        .Error();
+    LogApplicationError("dump_directory_verification_failed", "startup", dump_check.error());
     return kExitFailure;
   }
 
   // Initialize components
   auto init_result = Initialize();
   if (!init_result) {
-    if (IsGracefulStartupCancellation(init_result.error().error, SignalManager::IsShutdownRequested())) {
-      mygram::utils::StructuredLog()
-          .Event("application_startup_cancelled")
-          .Field("phase", "initialization")
-          .Field("reason", "shutdown_requested")
-          .Info();
-      return 0;
-    }
-    mygram::utils::StructuredLog()
-        .Event("application_error")
-        .Field("type", "initialization_failed")
-        .Field("phase", "startup")
-        .Field("error", init_result.error().error.to_string())
-        .Error();
-    return ExitStatusFor(init_result.error().kind);
+    return EndFailedStartup(init_result.error(), "initialization", "initialization_failed");
   }
 
   // Start servers
   auto start_result = Start();
   if (!start_result) {
-    if (IsGracefulStartupCancellation(start_result.error().error, SignalManager::IsShutdownRequested())) {
-      mygram::utils::StructuredLog()
-          .Event("application_startup_cancelled")
-          .Field("phase", "server_startup")
-          .Field("reason", "shutdown_requested")
-          .Info();
-      return 0;
-    }
-    mygram::utils::StructuredLog()
-        .Event("application_error")
-        .Field("type", "server_startup_failed")
-        .Field("phase", "startup")
-        .Field("error", start_result.error().error.to_string())
-        .Error();
-    return ExitStatusFor(start_result.error().kind);
+    return EndFailedStartup(start_result.error(), "server_startup", "server_startup_failed");
   }
 
   // Run main loop (blocks until shutdown signal)
@@ -241,12 +218,7 @@ int Application::Run() {
   // Graceful shutdown
   auto stop_result = Stop();
   if (!stop_result) {
-    mygram::utils::StructuredLog()
-        .Event("application_error")
-        .Field("type", "shutdown_incomplete")
-        .Field("phase", "shutdown")
-        .Field("error", stop_result.error().to_string())
-        .Error();
+    LogApplicationError("shutdown_incomplete", "shutdown", stop_result.error());
     return kExitFailure;
   }
 
