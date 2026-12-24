@@ -346,7 +346,7 @@ def main() -> None:
     parser.add_argument(
         "--mysql-port",
         type=int,
-        default=int(os.environ.get("MYSQL_PORT", "13306")),
+        default=int(os.environ.get("MYSQL_PORT", "23306")),
     )
     parser.add_argument(
         "--mysql-user",
