@@ -400,6 +400,22 @@ if(USE_MYSQL AND MYSQL_FOUND)
     PROPERTIES RESOURCE_LOCK mysql_connection
   )
 
+  # ROWS event tests: layout offsets and the events a row image becomes
+  add_executable(binlog_rows_event_test
+    binlog_rows_event_test.cpp
+  )
+
+  target_link_libraries(binlog_rows_event_test
+    mygramdb_mysql
+    GTest::gtest_main
+  )
+
+  gtest_discover_tests(binlog_rows_event_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES RESOURCE_LOCK mysql_connection
+  )
+
   # Binlog filter validation tests (SECURITY: Input validation)
   add_executable(binlog_filter_validation_test
     binlog_filter_validation_test.cpp
