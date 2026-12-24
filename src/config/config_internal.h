@@ -131,4 +131,9 @@ std::string GetConfigValueWithEnvOverride(const std::optional<std::string>& json
 mygram::utils::Expected<MysqlConfig, mygram::utils::Error> ParseMysqlConfig(const nlohmann::json& json_obj,
                                                                             bool apply_environment_overrides);
 
+/**
+ * @brief Parse table configuration from JSON
+ */
+mygram::utils::Expected<TableConfig, mygram::utils::Error> ParseTableConfig(const nlohmann::json& json_obj);
+
 }  // namespace mygramdb::config::internal

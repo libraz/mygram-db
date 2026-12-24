@@ -27,6 +27,7 @@ add_library(mygramdb_config STATIC
   config.cpp
   config_mysql.cpp
   config_network.cpp
+  config_tables.cpp
   config_yaml.cpp
   config_loader.cpp
   config_validator.cpp

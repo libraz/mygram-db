@@ -138,32 +138,32 @@ Each element requires `name` and `text_source`. Table identity is `(database, na
 
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
 |---|---|---|---|---|---|
-| `tables[].name` | string | minLength 1, no NUL, quotable SQL identifier | (none — required) | startup-only | `src/config/config.cpp` |
-| `tables[].database` | string | minLength 1, no NUL, quotable SQL identifier | value of `mysql.database` | startup-only | `src/config/config.cpp` |
-| `tables[].primary_key` | string | minLength 1, no NUL, quotable SQL identifier | `id` | startup-only | `src/config/config.cpp` |
-| `tables[].text_source.column` | string | minLength 1, no NUL, quotable SQL identifier; exactly one of `column`/`concat` required | `""` | startup-only | `src/config/config.cpp`, `src/config/config-schema.json` |
-| `tables[].text_source.concat` | string[] | minItems 2, each minLength 1, no NUL, quotable SQL identifier | `[]` | startup-only | `src/config/config.cpp`, `src/config/config-schema.json` |
+| `tables[].name` | string | minLength 1, no NUL, quotable SQL identifier | (none — required) | startup-only | `src/config/config_tables.cpp` |
+| `tables[].database` | string | minLength 1, no NUL, quotable SQL identifier | value of `mysql.database` | startup-only | `src/config/config.cpp`, `src/config/config_tables.cpp` |
+| `tables[].primary_key` | string | minLength 1, no NUL, quotable SQL identifier | `id` | startup-only | `src/config/config_tables.cpp` |
+| `tables[].text_source.column` | string | minLength 1, no NUL, quotable SQL identifier; exactly one of `column`/`concat` required | `""` | startup-only | `src/config/config_tables.cpp`, `src/config/config-schema.json` |
+| `tables[].text_source.concat` | string[] | minItems 2, each minLength 1, no NUL, quotable SQL identifier | `[]` | startup-only | `src/config/config_tables.cpp`, `src/config/config-schema.json` |
 | `tables[].text_source.delimiter` | string | any | `" "` (single space) | startup-only | `src/config/config-schema.json` |
-| `tables[].required_filters[].name` | string | minLength 1, no NUL, quotable SQL identifier | (none — required) | startup-only | `src/config/config.cpp` |
-| `tables[].required_filters[].type` | string | `tinyint`, `tinyint_unsigned`, `smallint`, `smallint_unsigned`, `mediumint`, `mediumint_unsigned`, `int`, `int_unsigned`, `bigint`, `bigint_unsigned`, `double`, `string`, `varchar`, `text`, `datetime`, `date`, `timestamp`, `time`, `boolean` | (none — required) | startup-only | `src/config/config.cpp`, `src/config/config-schema.json` |
-| `tables[].required_filters[].op` | string | `=`, `!=`, `<`, `>`, `<=`, `>=`, `IS NULL`, `IS NOT NULL`; `boolean` type restricted to `=`, `!=`, `IS NULL`, `IS NOT NULL` | (none — required) | startup-only | `src/config/config.cpp` |
-| `tables[].required_filters[].value` | string \| number \| boolean | must be absent for `IS NULL`/`IS NOT NULL`, present otherwise; empty string permitted only for `string`/`varchar`/`text`; an unquoted `true` or `false` is stored as `1` or `0` in both formats, and is refused for `string`/`varchar`/`text`. Quote a value meant as text: an unquoted `1.50` stays `1.50` from YAML but becomes `1.5` from JSON | (none) | startup-only | `src/config/config.cpp` |
+| `tables[].required_filters[].name` | string | minLength 1, no NUL, quotable SQL identifier | (none — required) | startup-only | `src/config/config_tables.cpp` |
+| `tables[].required_filters[].type` | string | `tinyint`, `tinyint_unsigned`, `smallint`, `smallint_unsigned`, `mediumint`, `mediumint_unsigned`, `int`, `int_unsigned`, `bigint`, `bigint_unsigned`, `double`, `string`, `varchar`, `text`, `datetime`, `date`, `timestamp`, `time`, `boolean` | (none — required) | startup-only | `src/config/config_tables.cpp`, `src/config/config-schema.json` |
+| `tables[].required_filters[].op` | string | `=`, `!=`, `<`, `>`, `<=`, `>=`, `IS NULL`, `IS NOT NULL`; `boolean` type restricted to `=`, `!=`, `IS NULL`, `IS NOT NULL` | (none — required) | startup-only | `src/config/config_tables.cpp` |
+| `tables[].required_filters[].value` | string \| number \| boolean | must be absent for `IS NULL`/`IS NOT NULL`, present otherwise; empty string permitted only for `string`/`varchar`/`text`; an unquoted `true` or `false` is stored as `1` or `0` in both formats, and is refused for `string`/`varchar`/`text`. Quote a value meant as text: an unquoted `1.50` stays `1.50` from YAML but becomes `1.5` from JSON | (none) | startup-only | `src/config/config_tables.cpp` |
 | `tables[].required_filters[].bitmap_index` | boolean | — | `false` | startup-only · unread | `src/config/config-schema.json` |
-| `tables[].filters[].name` | string | minLength 1, no NUL, quotable SQL identifier | (none — required) | startup-only | `src/config/config.cpp` |
-| `tables[].filters[].type` | string | same enum as `required_filters[].type` | (none — required) | startup-only | `src/config/config.cpp` |
+| `tables[].filters[].name` | string | minLength 1, no NUL, quotable SQL identifier | (none — required) | startup-only | `src/config/config_tables.cpp` |
+| `tables[].filters[].type` | string | same enum as `required_filters[].type` | (none — required) | startup-only | `src/config/config_tables.cpp` |
 | `tables[].filters[].dict_compress` | boolean | — | `false` | startup-only · unread | `src/config/config-schema.json` |
 | `tables[].filters[].bitmap_index` | boolean | — | `false` | startup-only · unread | `src/config/config-schema.json` |
 | `tables[].filters[].bucket` | string | `minute`, `hour`, `day` | `""` | startup-only · unread | `src/config/config-schema.json` |
 | `tables[].ngram_size` | integer | 1–10 | `2`, or `index.ngram_size` when that legacy key is present | startup-only | `src/config/config-schema.json`, inheritance at `src/config/config.cpp` |
-| `tables[].kanji_ngram_size` | integer | 0–10; `0` means inherit the effective `ngram_size` | effective `ngram_size` | startup-only | `src/config/config.cpp` |
+| `tables[].kanji_ngram_size` | integer | 0–10; `0` means inherit the effective `ngram_size` | effective `ngram_size` | startup-only | `src/config/config.cpp`, `src/config/config_tables.cpp` |
 | `tables[].cross_boundary_ngrams` | boolean | — | `true` | startup-only | `src/config/config-schema.json` |
 | `tables[].posting.block_size` | integer | 8–1024 | `128` | startup-only · unread | `src/config/config-schema.json` |
 | `tables[].posting.freq_bits` | integer | `0`, `4`, `8` | `0` | startup-only · unread | `src/config/config-schema.json` |
 | `tables[].posting.use_roaring` | string | `auto`, `always`, `never` | `auto` | startup-only · unread | `src/config/config-schema.json` |
 | `tables[].synonyms.enable` | boolean | — | `false` | startup-only | `src/config/config-schema.json` |
-| `tables[].synonyms.file` | string | minLength 1, no `..` component, no NUL; required when `enable` is true | `""` | startup-only | `src/config/config.cpp`, `src/config/config-schema.json` |
+| `tables[].synonyms.file` | string | minLength 1, no `..` component, no NUL; required when `enable` is true | `""` | startup-only | `src/config/config_tables.cpp`, `src/config/config-schema.json` |
 
-`tables[].kanji_ngram_size` applies only to CJK ideographs; kana and other scripts use `ngram_size` (`src/utils/string_utils.cpp`). A column named in both `required_filters` and `filters` must carry the same `type` in both places; conflicting types are a hard failure (`src/config/config.cpp`). `tables[].where_clause` is not accepted: the schema rejects it as an unknown property, and the parser carries an explicit rejection with a migration message (`src/config/config.cpp`).
+`tables[].kanji_ngram_size` applies only to CJK ideographs; kana and other scripts use `ngram_size` (`src/utils/string_utils.cpp`). A column named in both `required_filters` and `filters` must carry the same `type` in both places; conflicting types are a hard failure (`src/config/config_tables.cpp`). `tables[].where_clause` is not accepted: the schema rejects it as an unknown property, and the parser carries an explicit rejection with a migration message (`src/config/config_tables.cpp`).
 
 ## Ingestion value limits
 
@@ -518,22 +518,22 @@ The process exits with the status for the stage that fails. Config-file problems
 
 **Tables**
 
-- Table name, database, primary key, text-source column, concat column, or filter name that is empty or not a quotable identifier — `src/config/config.cpp`
-- Filter type `enum` or `set` — `src/config/config.cpp`
-- Filter type `float` — `src/config/config.cpp`
-- Any other unsupported filter type — `src/config/config.cpp`. The parser's unsupported-type and missing-required-filter-type diagnostics list all nineteen supported types in schema order.
-- `kanji_ngram_size` outside 0–10 — `src/config/config.cpp`
-- `where_clause` present — `src/config/config.cpp`
-- Invalid required-filter operator — `src/config/config.cpp`
-- Boolean required filter with an ordering operator — `src/config/config.cpp`
-- `value` present with `IS NULL`/`IS NOT NULL`, or absent with any other operator — `src/config/config.cpp`
-- Empty `value` on a non-string filter type — `src/config/config.cpp`
-- Boolean `value` on a `string`, `varchar` or `text` filter — `src/config/config.cpp`
-- `value` given as an array, object, or null — `src/config/config.cpp`
+- Table name, database, primary key, text-source column, concat column, or filter name that is empty or not a quotable identifier — `src/config/config_tables.cpp`
+- Filter type `enum` or `set` — `src/config/config_tables.cpp`
+- Filter type `float` — `src/config/config_tables.cpp`
+- Any other unsupported filter type — `src/config/config_tables.cpp`. The parser's unsupported-type and missing-required-filter-type diagnostics list all nineteen supported types in schema order.
+- `kanji_ngram_size` outside 0–10 — `src/config/config_tables.cpp`
+- `where_clause` present — `src/config/config_tables.cpp`
+- Invalid required-filter operator — `src/config/config_tables.cpp`
+- Boolean required filter with an ordering operator — `src/config/config_tables.cpp`
+- `value` present with `IS NULL`/`IS NOT NULL`, or absent with any other operator — `src/config/config_tables.cpp`
+- Empty `value` on a non-string filter type — `src/config/config_tables.cpp`
+- Boolean `value` on a `string`, `varchar` or `text` filter — `src/config/config_tables.cpp`
+- `value` given as an array, object, or null — `src/config/config_tables.cpp`
 - A required-filter value that cannot be converted to the declared type, such as `value: "abc"` for `type: int` — `ValidateRequiredFilterValues` in `src/mysql/required_filter_predicate.cpp`. MySQL-enabled builds check these values during normal config loading, `-t`, and TCP `CONFIG VERIFY`, without connecting to the source. The check reports 1004 (`kConfigInvalidValue`).
-- Same filter column declared with two different types — `src/config/config.cpp`
-- `synonyms.enable: true` with an empty `synonyms.file` — `src/config/config.cpp`
-- `..` component or NUL in `synonyms.file` — `src/config/config.cpp`
+- Same filter column declared with two different types — `src/config/config_tables.cpp`
+- `synonyms.enable: true` with an empty `synonyms.file` — `src/config/config_tables.cpp`
+- `..` component or NUL in `synonyms.file` — `src/config/config_tables.cpp`
 - Two tables with the same `(database, name)` identity — `src/config/config.cpp`
 
 **Configured columns, checked against MySQL when replication starts**

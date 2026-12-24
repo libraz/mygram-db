@@ -206,7 +206,7 @@ a required-filter comparison or evaluates one.
 
 The ingest paths also handle resolution errors defensively. If an initial-load predicate cannot be rendered, the load fails with `kStorageSnapshotBuildFailed` (5009). If a required predicate cannot be resolved during replication, the row is rejected. A missing decoded filter value is evaluated under the rules in §3.4 when the raw value is available. A required-filter column absent from the row altogether rejects the row. (`src/loader/initial_loader.cpp`, `src/mysql/binlog_filter_evaluator.cpp`.)
 
-The schema constrains the JSON shape of `value` to a string, a number, or a boolean. `ParseRequiredFilterConfig` checks whether the operator requires or forbids a value and whether an empty value is accepted (`src/config/config.cpp`). `ValidateRequiredFilterValues` in `src/mysql/required_filter_predicate.cpp` applies the declared comparison domain after parsing. For example, it rejects `value: "abc"` for `type: int` with 1004. This check concerns the configured threshold. Values found in source rows follow §3.4.
+The schema constrains the JSON shape of `value` to a string, a number, or a boolean. `ParseRequiredFilterConfig` checks whether the operator requires or forbids a value and whether an empty value is accepted (`src/config/config_tables.cpp`). `ValidateRequiredFilterValues` in `src/mysql/required_filter_predicate.cpp` applies the declared comparison domain after parsing. For example, it rejects `value: "abc"` for `type: int` with 1004. This check concerns the configured threshold. Values found in source rows follow §3.4.
 
 Two literal encoders build the right-hand side. `EncodeMySQLStringLiteral` renders bytes as
 `_utf8mb4 X'<hex>'`, a byte-exact character literal that keeps the column's implicit
@@ -222,18 +222,18 @@ the operator, and the verdict is the column's NULL state. They agree for every t
 
 ### 3.2 Per-type table
 
-`type` accepts the nineteen values in the two filter enums in `src/config/config-schema.json`. `SupportedFilterTypes` in `src/config/config.cpp` lists the same names in schema order for validation and diagnostics. The schema accepts eight operators. Config loading restricts `boolean` to `=`, `!=`, `IS NULL`, and `IS NOT NULL`.
+`type` accepts the nineteen values in the two filter enums in `src/config/config-schema.json`. `SupportedFilterTypes` in `src/config/config_tables.cpp` lists the same names in schema order for validation and diagnostics. The schema accepts eight operators. Config loading restricts `boolean` to `=`, `!=`, `IS NULL`, and `IS NOT NULL`.
 
 **`float`, `enum` and `set` are not filter types.** None of the three appears in the schema
 enum, so a configuration naming one fails to load with `kConfigValidationError` (1002) and
 the message `instance not found in required enum`. `ValidateFilterType`
-(`src/config/config.cpp`) refuses them a second time with `kConfigInvalidValue`
+(`src/config/config_tables.cpp`) refuses them a second time with `kConfigInvalidValue`
 (1004) and states the reason: a `FLOAT` column is rendered to six significant digits in a
 result set while a binlog row image carries the whole stored value, and `ENUM`/`SET` labels
 are not available from binlog row events without extra metadata, so in either case the
 initial load and replication would filter the same row differently. A `DOUBLE` column with
 `type: double` is the supported approximate-numeric filter. Both gates apply to the optional
-`filters` list as well as to `required_filters` (`src/config/config.cpp`).
+`filters` list as well as to `required_filters` (`src/config/config_tables.cpp`).
 
 Each accepted type maps to one domain, and the domain fixes both renderings. Below, `V` is
 the configured value and `` `c` `` the quoted column. Every citation in this table is
@@ -244,7 +244,7 @@ the configured value and `` `c` `` the quoted column. Every citation in this tab
 | `string`, `varchar`, `text` | bytes | `` CAST(`c` AS BINARY) op _utf8mb4 X'<hex V>' `` | byte-exact lexicographic compare against `V` |
 | `tinyint`…`bigint`, and every `_unsigned` width below `bigint_unsigned` | signed 64-bit | `` `c` op <decimal> ``, re-rendered from the parsed target | stored value widened to `int64_t`, `V` parsed as `int64_t` |
 | `bigint_unsigned` | unsigned 64-bit | `` `c` op <decimal> `` | `uint64_t` compare, `V` parsed as `uint64_t` |
-| `float` | single-precision — unreachable | **Rejected at configuration load** with `kConfigValidationError` (1002) from the schema enum and `kConfigInvalidValue` (1004) from `ValidateFilterType` (`src/config/config.cpp`); the domain is implemented in `Resolve`, `SqlRenderer` and `MembershipTest` and would emit `` `c` op CAST(<double literal> AS FLOAT) ``, but no configuration reaches it | not reached |
+| `float` | single-precision — unreachable | **Rejected at configuration load** with `kConfigValidationError` (1002) from the schema enum and `kConfigInvalidValue` (1004) from `ValidateFilterType` (`src/config/config_tables.cpp`); the domain is implemented in `Resolve`, `SqlRenderer` and `MembershipTest` and would emit `` `c` op CAST(<double literal> AS FLOAT) ``, but no configuration reaches it | not reached |
 | `double` | IEEE double | `` `c` op <double literal> `` | exact `double` compare |
 | `boolean` | 1/0 | `` `c` op 1 `` or `` `c` op 0 `` | `V` lowercased, then `1`/`true` → true and `0`/`false` → false |
 | `datetime`, `date` | wall clock | bare-column bounds (below) against whole-second literals `_utf8mb4 X'<YYYY-MM-DD HH:MM:SS>'`, `V` resolved to an instant and written back in `mysql.datetime_timezone` | epoch compare against the epoch the column's wall clock was read as |
