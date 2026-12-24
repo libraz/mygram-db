@@ -1170,6 +1170,10 @@ class PendingByteCapTest : public ReactorConnectionTest {
       payload += "COUNT " + table + " " + std::string(1400, 'a') + "\r\n";
       expected_ += "OK " + table + "\r\n";
     }
+    // The worker is held until this write returns, so the part the server
+    // leaves unread at the pause must fit the socket buffer (8 KiB on macOS).
+    const int send_buffer_bytes = static_cast<int>(payload.size() * 2);
+    ASSERT_EQ(::setsockopt(peer_fd_, SOL_SOCKET, SO_SNDBUF, &send_buffer_bytes, sizeof(send_buffer_bytes)), 0);
     WriteAll(peer_fd_, payload);
     ASSERT_TRUE(WaitUntil([this] { return conn_->ReadPausedForTest() || conn_->IsClosing(); }));
     ASSERT_FALSE(conn_->IsClosing()) << "a frame that fits the cap closed the connection";
