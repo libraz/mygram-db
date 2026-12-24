@@ -583,6 +583,10 @@ OK FACET <returned_value_count> <total_distinct_values>\r\n
 \r\n
 ```
 
+Values are listed by count, highest first; values with equal counts follow in ascending order of
+the value, numbers and times by numeric value and strings by their bytes
+(`src/storage/filter_index.cpp`).
+
 Values are sanitized per §11.2. The `#`-prefixed lines appear only in debug mode
 (`src/server/handlers/facet_handler.cpp`). The body already ends with `\r\n`, so the
 frame ends `\r\n\r\n`.

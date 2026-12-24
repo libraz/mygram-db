@@ -802,18 +802,46 @@ TEST_F(FilterIndexOrderedTest, PresentSpansContainerBoundaries) {
   EXPECT_EQ(Present("c"), (std::vector<DocId>{70000}));
 }
 
-TEST_F(FilterIndexOrderedTest, FacetTiesStayInSerializedByteOrder) {
-  // int16 -1 serializes as FF FF and 1 as 01 00: typed order puts -1 first, byte order puts 1 first.
-  AddColumn({int16_t{-1}, int16_t{1}, int16_t{256}, int16_t{256}});
-  const auto counts = index_.GetColumnValueCounts("c");
-  ASSERT_EQ(counts.size(), 3U);
-  EXPECT_EQ(counts[0].first, FilterIndex::SerializeFilterValue(FilterValue{int16_t{256}}));
-  EXPECT_EQ(counts[1].first, FilterIndex::SerializeFilterValue(FilterValue{int16_t{1}}));
-  EXPECT_EQ(counts[2].first, FilterIndex::SerializeFilterValue(FilterValue{int16_t{-1}}));
+TEST_F(FilterIndexOrderedTest, FacetTiesFollowAscendingValues) {
+  const auto expect_order = [this](const std::string& column, const std::vector<FilterValue>& expected) {
+    SCOPED_TRACE(column);
+    std::vector<std::string> keys;
+    for (const auto& value : expected) {
+      keys.push_back(FilterIndex::SerializeFilterValue(value));
+    }
+    const auto counts = index_.GetColumnValueCounts(column);
+    std::vector<std::string> actual;
+    for (const auto& entry : counts) {
+      actual.push_back(entry.first);
+    }
+    EXPECT_EQ(actual, keys);
 
-  auto all = MakeEmptyRoaring();
-  roaring_bitmap_add_range(all.get(), 1, 5);
-  EXPECT_EQ(index_.GetColumnValueCountsFiltered("c", all.get()), counts);
+    auto all = MakeEmptyRoaring();
+    roaring_bitmap_add_range(all.get(), 1, 1000);
+    EXPECT_EQ(index_.GetColumnValueCountsFiltered(column, all.get()), counts);
+  };
+  // Keys are little-endian, so the bytes of 256 come before those of 1, and those of -1 last.
+  const std::vector<std::pair<std::string, std::vector<FilterValue>>> columns{
+      {"int16", {int16_t{-1}, int16_t{1}, int16_t{256}}},
+      {"time", {TimeValue{-3600}, TimeValue{1}, TimeValue{256}}},
+      {"double", {-2.0, 0.5, 256.0}},
+      {"string", {std::string("a"), std::string("b"), std::string("ba")}},
+      // Integers of one column stored under several types compare by value.
+      {"mixed", {int64_t{-5}, int32_t{1}, uint8_t{2}, int64_t{3}, uint64_t{UINT64_MAX}}},
+  };
+  DocId doc_id = 1;
+  for (const auto& [column, values] : columns) {
+    for (auto value = values.rbegin(); value != values.rend(); ++value) {
+      Add(doc_id++, {{column, *value}});
+    }
+  }
+  for (const auto& [column, values] : columns) {
+    expect_order(column, values);
+  }
+
+  // The count still comes first.
+  Add(doc_id++, {{"int16", int16_t{256}}});
+  expect_order("int16", {int16_t{256}, int16_t{-1}, int16_t{1}});
 }
 
 TEST(FilterOperandsTest, ConvertsTheLiteralOncePerComparisonClass) {

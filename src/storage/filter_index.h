@@ -146,12 +146,12 @@ class FilterIndex {
   /// Serialize FilterValue to a comparable string key (type tag + value bytes)
   static std::string SerializeFilterValue(const FilterValue& value);
 
-  /// Get all (serialized_value, doc_count) pairs for a column, sorted by count DESC.
+  /// Get all (serialized_value, doc_count) pairs for a column, by count descending, then by value ascending.
   /// Returns empty vector if column not found.
   [[nodiscard]] std::vector<std::pair<std::string, uint64_t>> GetColumnValueCounts(const std::string& column) const;
 
   /// Get (serialized_value, doc_count) pairs for a column, filtered by a result bitmap.
-  /// Only includes values with non-zero count after filtering. Sorted by count DESC.
+  /// Only includes values with non-zero count after filtering, in the order of GetColumnValueCounts.
   /// @param column Filter column name
   /// @param filter_bitmap Roaring bitmap of allowed doc_ids (e.g., search results)
   [[nodiscard]] std::vector<std::pair<std::string, uint64_t>> GetColumnValueCountsFiltered(

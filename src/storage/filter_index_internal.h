@@ -82,10 +82,6 @@ struct IntegerValue {
   friend bool operator<(const IntegerValue& lhs, const IntegerValue& rhs) {
     return lhs.negative != rhs.negative ? lhs.negative : lhs.bits < rhs.bits;
   }
-  template <typename H>
-  friend H AbslHashValue(H state, const IntegerValue& value) {
-    return H::combine(std::move(state), value.negative, value.bits);
-  }
 };
 
 /// The integer a stored value holds; nullopt for every other type, TIME included.

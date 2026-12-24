@@ -239,6 +239,7 @@ Success: `200`, `application/json`.
 ```
 
 - `count` is the number of returned facet entries after pagination (`src/server/http_server.cpp`).
+- `facets` is in the order `FACET` lists values (`spec/tcp-commands.md` §8.4).
 - `total_count` is the number of distinct values before pagination (`src/server/http_server.cpp`, `src/server/search_pipeline.cpp`).
 
 Errors: as `/search`, plus three of this route's own (all 400):

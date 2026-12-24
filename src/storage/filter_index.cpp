@@ -18,7 +18,7 @@
 #include <variant>
 #include <vector>
 
-#include "absl/container/flat_hash_map.h"
+#include "absl/container/btree_map.h"
 #include "storage/filter_index_internal.h"
 #include "utils/fd_guard.h"
 #include "utils/roaring_staged_edit.h"
@@ -487,7 +487,7 @@ size_t FilterIndex::MemoryUsage() const {
 namespace {
 
 /**
- * One entry per distinct value with a non-zero count, by count descending.
+ * One entry per distinct value with a non-zero count, by count descending, then by value ascending.
  *
  * Integers equal in value share one entry whatever type each is stored as; the
  * entry carries the key that comes first in the value map.
@@ -497,33 +497,34 @@ std::vector<std::pair<std::string, uint64_t>> CollectValueCounts(const ValueMap&
   std::vector<std::pair<std::string, uint64_t>> result;
   result.reserve(values.size());
 
-  // Keys order by type first, so a single-type column has the same tag at both ends.
-  const bool may_repeat_values = !values.empty() && values.begin()->first[0] != std::prev(values.end())->first[0];
-  absl::flat_hash_map<internal::IntegerValue, size_t> entry_of_integer;
+  // Keys order by type first, so a single-type column has the same tag at both ends and is in value order already.
+  const bool mixed_types = !values.empty() && values.begin()->first[0] != std::prev(values.end())->first[0];
+  absl::btree_map<internal::IntegerValue, std::pair<std::string, uint64_t>> integers;
   for (const auto& [serialized_value, bitmap] : values) {
     const uint64_t count = count_of(bitmap.get());
     if (count == 0) {
       continue;
     }
-    if (may_repeat_values) {
+    if (mixed_types) {
       const std::string_view key = serialized_value;
       const auto value = internal::DecodeFixedWidthValue(static_cast<uint8_t>(key[0]), key.substr(1));
       const auto integer = value ? internal::IntegerOf(*value) : std::nullopt;
       if (integer) {
-        const auto [entry, inserted] = entry_of_integer.try_emplace(*integer, result.size());
-        if (!inserted) {
-          result[entry->second].second += count;
-          continue;
-        }
+        integers.try_emplace(*integer, std::string(serialized_value), 0).first->second.second += count;
+        continue;
       }
     }
     result.emplace_back(serialized_value, count);
   }
+  std::vector<std::pair<std::string, uint64_t>> leading;
+  leading.reserve(integers.size());
+  for (auto& [integer, entry] : integers) {
+    (void)integer;
+    leading.push_back(std::move(entry));
+  }
+  result.insert(result.begin(), std::make_move_iterator(leading.begin()), std::make_move_iterator(leading.end()));
 
-  // Count descending, then serialized bytes ascending: ties do not follow the typed order of the value map
-  std::sort(result.begin(), result.end(), [](const auto& a, const auto& b) {
-    return a.second != b.second ? a.second > b.second : a.first < b.first;
-  });
+  std::stable_sort(result.begin(), result.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
   return result;
 }
 
