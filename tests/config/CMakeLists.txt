@@ -57,6 +57,23 @@ gtest_discover_tests(config_network_test
   PROPERTIES RESOURCE_LOCK config_file_io
 )
 
+# The tables section: n-gram sizes, text sources, synonyms and filters
+add_executable(config_tables_test
+  config_tables_test.cpp
+)
+
+target_link_libraries(config_tables_test PRIVATE
+  mygramdb_config
+  GTest::gtest_main
+)
+
+# RESOURCE_LOCK: Prevent parallel execution to avoid config file I/O conflicts
+gtest_discover_tests(config_tables_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK config_file_io
+)
+
 add_test(
   NAME DockerEntrypoint.ConfigSurfaceAndEscaping
   COMMAND sh
