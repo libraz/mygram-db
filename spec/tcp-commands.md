@@ -1073,10 +1073,12 @@ the same reason carries the same text in the `error` field of `SYNC STATUS`
 
 Such a stop leaves the index as it was. The position does not advance past the statement,
 `GET /health/ready` answers `503`, and the rows indexed before the stop stay searchable until a
-`SYNC` of the table replaces them. This holds for `2012`, for example after `DROP TABLE`,
-`RENAME TABLE` or `DROP DATABASE`, and for the `2017` of a statement that changes rows without row
-events (partition and tablespace maintenance, `CREATE OR REPLACE TABLE`, `ALTER IGNORE TABLE`; see
-"DDL that changes rows without row events" in `spec/config-keys.md`).
+`SYNC` of the table replaces them. This holds for every stop with `2012`: a statement that drops or
+renames a table, drops or replaces its database, or drops or renames a configured column (see
+"Dropped or renamed tables" and the two entries after it in `spec/config-keys.md`), or a table that
+no longer meets the table requirements. It also holds for the `2017` of a statement that changes
+rows without row events (partition and tablespace maintenance, `CREATE OR REPLACE TABLE`,
+`ALTER IGNORE TABLE`; see "DDL that changes rows without row events" in `spec/config-keys.md`).
 
 With no binlog reader configured the body is `OK REPLICATION\r\nstatus: not_configured\r\nEND`
 (`src/server/response_formatter.cpp`). In non-MySQL builds it is
@@ -1151,7 +1153,7 @@ OK SYNC_STATUS\r\nstatus=IDLE message="No sync operation performed"\r\nEND\r\n
 - the source's GTID history was reset (MySQL only; a MariaDB server is identified by `server_id` alone, which cannot tell a reset from another server);
 - an event after it stopped replication with `2017`;
 - two separate runs stopped on the same damaged event;
-- the `DROP`, `RENAME` or `DROP DATABASE` statements and the row events that failed on every retry, which stopped replication after it, together affect this table and at least one other configured table.
+- the statements that stopped replication with `2012` as described under "Dropped or renamed tables" and the two entries after it in `spec/config-keys.md`, and the row events that failed on every retry, which stopped replication after it, together affect this table and at least one other configured table.
 
 In that case the other tables do not receive the skipped transactions. The server logs `sync_skipping_undecodable_interval` with the cause in `reason`, and each of the other tables needs its own `SYNC`. The cause survives a failed or cancelled `SYNC` and is forgotten when a `SYNC` completes or the process restarts.
 
