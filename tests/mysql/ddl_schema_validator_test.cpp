@@ -3,9 +3,13 @@
 #include <gtest/gtest.h>
 
 #include <cstdlib>
+#include <optional>
+#include <string>
+#include <vector>
 
 #ifdef USE_MYSQL
 
+#include "fake_mysql_server.h"
 #include "mysql/connection.h"
 #include "mysql/ddl_classifier.h"
 #include "mysql_test_helpers.h"
@@ -279,6 +283,52 @@ Connection::Config MakeIntegrationConnectionConfig() {
   config.password = std::getenv("MYSQL_PASSWORD") == nullptr ? "" : std::getenv("MYSQL_PASSWORD");
   config.database = std::getenv("MYSQL_DATABASE") == nullptr ? "test" : std::getenv("MYSQL_DATABASE");
   return config;
+}
+
+/// A source whose generated-column query lists only @p remaining after SHOW FULL COLUMNS listed id, content and extra.
+mygram::utils::Expected<ConfiguredTableSchema, mygram::utils::Error> CaptureWhileColumnsVanish(
+    const std::vector<std::string>& remaining) {
+  using Row = std::vector<std::optional<std::string>>;
+  const auto shown = [](const char* name, const char* type) {
+    return Row{name, type, "utf8mb4_0900_ai_ci", "NO", "", std::nullopt, "", "", ""};
+  };
+  testing::FakeMysqlServer::Session session;
+  std::vector<Row> generation;
+  for (const auto& name : remaining) {
+    generation.push_back({name, "", ""});
+  }
+  session.answers = {{"SHOW FULL COLUMNS", {shown("id", "bigint"), shown("content", "text"), shown("extra", "int")}},
+                     {"GENERATION_EXPRESSION", generation},
+                     {"REFERENTIAL_CONSTRAINTS", {}},
+                     {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                     {"IS_NULLABLE", {Row{"NO"}}}};
+  testing::FakeMysqlServer server({session});
+
+  Connection::Config config;
+  config.host = "127.0.0.1";
+  config.port = server.port();
+  config.user = "test";
+  Connection connection(config);
+  if (auto connected = connection.Connect(); !connected) {
+    return mygram::utils::MakeUnexpected(connected.error());
+  }
+  config::TableConfig table_config;
+  table_config.database = "app";
+  table_config.name = "articles";
+  table_config.primary_key = "id";
+  table_config.text_source.column = "content";
+  return DDLSchemaValidator::Capture(connection, table_config);
+}
+
+TEST(DDLSchemaValidatorTest, AColumnThatIsNotConfiguredMayVanishDuringTheCapture) {
+  const auto unchanged = CaptureWhileColumnsVanish({"id", "content", "extra"});
+  ASSERT_TRUE(unchanged) << unchanged.error().message();
+
+  const auto dropped = CaptureWhileColumnsVanish({"id", "content"});
+  ASSERT_TRUE(dropped) << dropped.error().message();
+  EXPECT_EQ(dropped->columns.size(), 2U);
+
+  EXPECT_FALSE(CaptureWhileColumnsVanish({"id", "extra"})) << "a configured column vanished";
 }
 
 TEST(DDLSchemaValidatorIntegrationTest, RejectsBinaryConfiguredColumnReportedByMySQL) {

@@ -311,9 +311,6 @@ Expected<ConfiguredTableSchema, Error> DDLSchemaValidator::Capture(Connection& c
     columns.push_back({Field(row, lengths, 0), Field(row, lengths, 1), Field(row, lengths, 2),
                        Field(row, lengths, 3) == "YES", Field(row, lengths, 4), "", ""});
   }
-  if (auto generated = CaptureGeneratedColumns(connection, table_config, columns); !generated) {
-    return MakeUnexpected(generated.error());
-  }
 
   auto unique = connection.ValidateUniqueColumn(table_config.database, table_config.name, table_config.primary_key);
   if (!unique) {
@@ -322,7 +319,15 @@ Expected<ConfiguredTableSchema, Error> DDLSchemaValidator::Capture(Connection& c
   if (auto foreign_keys = ValidateNoCascadingForeignKeys(connection, table_config); !foreign_keys) {
     return MakeUnexpected(foreign_keys.error());
   }
-  return ValidateMetadata(table_config, columns, true);
+  auto schema = ValidateMetadata(table_config, columns, true);
+  if (!schema) {
+    return schema;
+  }
+  // Only the configured columns: any other may vanish between the two statements without mattering.
+  if (auto generated = CaptureGeneratedColumns(connection, table_config, schema->columns); !generated) {
+    return MakeUnexpected(generated.error());
+  }
+  return schema;
 }
 
 std::vector<std::string> ConfiguredColumnNames(const config::TableConfig& table_config) {
