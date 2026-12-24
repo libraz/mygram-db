@@ -163,6 +163,12 @@ struct ServerShutdownActions {
  */
 [[nodiscard]] std::function<void()> MakeBinlogReaderStopAction(mysql::IBinlogReader* binlog_reader);
 
+/// The first shutdown action that failed.
+struct ShutdownFailure {
+  const char* component;  ///< Component the action belongs to, a string literal
+  mygram::utils::Error error;
+};
+
 /**
  * @brief Run every configured shutdown action in dependency-safe order.
  *
@@ -170,7 +176,7 @@ struct ServerShutdownActions {
  * retained, but later actions still execute so replication and MySQL resources
  * never remain live solely because an earlier step failed.
  */
-Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const ServerShutdownActions& actions);
+Expected<void, ShutdownFailure> StopServerComponentsBestEffort(const ServerShutdownActions& actions);
 
 /**
  * @brief Bounded retry policy for the initial startup MySQL connection.

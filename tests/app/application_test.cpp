@@ -885,13 +885,17 @@ TEST(ServerOrchestratorShutdownTest, TcpFailureStillTearsDownEveryDependentCompo
   auto result = mygramdb::app::StopServerComponentsBestEffort(actions);
 
   ASSERT_FALSE(result.has_value());
-  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kTimeout);
+  EXPECT_STREQ(result.error().component, "tcp_server");
+  EXPECT_EQ(result.error().error.code(), mygram::utils::ErrorCode::kTimeout);
   EXPECT_EQ(calls, (std::vector<std::string>{"begin", "http", "tcp", "binlog", "mysql"}));
 }
 
 TEST(ServerOrchestratorShutdownTest, AStepThatThrowsDoesNotKeepTheLaterOnesFromRunning) {
   const std::vector<std::string> steps = {"begin", "http", "tcp", "binlog", "mysql"};
-  for (const auto& failing : steps) {
+  const std::vector<std::string> components = {"tcp_server", "http_server", "tcp_server", "binlog_reader",
+                                               "mysql_connection"};
+  for (size_t i = 0; i < steps.size(); ++i) {
+    const std::string& failing = steps[i];
     SCOPED_TRACE(failing);
     std::vector<std::string> calls;
     const auto step = [&calls, &failing](const char* name) {
@@ -915,8 +919,10 @@ TEST(ServerOrchestratorShutdownTest, AStepThatThrowsDoesNotKeepTheLaterOnesFromR
     const auto result = mygramdb::app::StopServerComponentsBestEffort(actions);
 
     ASSERT_FALSE(result.has_value()) << "an incomplete stop is not a graceful one";
-    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kInternalError);
-    EXPECT_NE(result.error().message().find("no memory"), std::string::npos) << result.error().message();
+    EXPECT_EQ(result.error().component, components[i]);
+    const auto& error = result.error().error;
+    EXPECT_EQ(error.code(), mygram::utils::ErrorCode::kInternalError);
+    EXPECT_NE(error.message().find("no memory"), std::string::npos) << error.message();
     EXPECT_EQ(calls, steps);
   }
 }
@@ -961,7 +967,7 @@ TEST(ServerOrchestratorShutdownTest, MissingComponentsAreSkippedAndSuccessfulShu
 
   auto result = mygramdb::app::StopServerComponentsBestEffort(actions);
 
-  ASSERT_TRUE(result.has_value()) << result.error().to_string();
+  ASSERT_TRUE(result.has_value()) << result.error().error.to_string();
   EXPECT_EQ(calls, (std::vector<std::string>{"tcp", "mysql"}));
 }
 

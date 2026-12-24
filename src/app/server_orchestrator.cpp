@@ -133,9 +133,9 @@ std::function<void()> MakeBinlogReaderStopAction(mysql::IBinlogReader* binlog_re
   };
 }
 
-Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const ServerShutdownActions& actions) {
-  Expected<void, mygram::utils::Error> first_error;
-  const auto run = [&first_error](const auto& action) {
+Expected<void, ShutdownFailure> StopServerComponentsBestEffort(const ServerShutdownActions& actions) {
+  Expected<void, ShutdownFailure> first_failure;
+  const auto run = [&first_failure](const char* component, const auto& action) {
     if (!action) {
       return;
     }
@@ -161,16 +161,16 @@ Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const Server
     } catch (...) {
       // Goes on with the error as it is.
     }
-    if (first_error) {
-      first_error = mygram::utils::MakeUnexpected(std::move(error));
+    if (first_failure) {
+      first_failure = mygram::utils::MakeUnexpected(ShutdownFailure{component, std::move(error)});
     }
   };
-  run(actions.begin_shutdown);
-  run(actions.stop_http_server);
-  run(actions.stop_tcp_server);
-  run(actions.stop_binlog_reader);
-  run(actions.close_mysql_connection);
-  return first_error;
+  run("tcp_server", actions.begin_shutdown);
+  run("http_server", actions.stop_http_server);
+  run("tcp_server", actions.stop_tcp_server);
+  run("binlog_reader", actions.stop_binlog_reader);
+  run("mysql_connection", actions.close_mysql_connection);
+  return first_failure;
 }
 
 bool ShouldStartBinlogReaderOnServerStart(const mysql::IBinlogReader* binlog_reader, bool restores_dump) {
@@ -484,11 +484,11 @@ Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
     mygram::utils::LogOrDrop([&stop_result]() {
       mygram::utils::StructuredLog()
           .Event("server_stop_incomplete")
-          .Field("component", "tcp_server")
-          .FieldError(stop_result.error())
+          .Field("component", stop_result.error().component)
+          .FieldError(stop_result.error().error)
           .Error();
     });
-    return stop_result;
+    return mygram::utils::MakeUnexpected(std::move(stop_result.error().error));
   }
 
   LogStopStep("all_components_stopped");
