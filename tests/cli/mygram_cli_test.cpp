@@ -1075,6 +1075,16 @@ TEST_F(CliPrintResponseTest, DocResponseUnescapesServerEscapeSequences) {
   EXPECT_EQ(output.find(R"(\x21)"), std::string::npos);
 }
 
+TEST_F(CliPrintResponseTest, DocResponseDecodesAQuotedPrimaryKey) {
+  StdoutCapture capture;
+  PrintResponse(R"(OK DOC "a b=" title="c d")");
+  PrintResponse(R"(OK DOC "k=\"v\"" n=1)");
+  std::string output = capture.GetOutput();
+
+  EXPECT_NE(output.find("DOC a b= title=c d\n"), std::string::npos) << output;
+  EXPECT_NE(output.find("DOC k=\"v\" n=1\n"), std::string::npos) << output;
+}
+
 TEST_F(CliPrintResponseTest, DocResponseShowsMalformedQuotedValueAsReceived) {
   StdoutCapture capture;
   PrintResponse(R"(OK DOC 42 ok="a b" bad="x\xZZ")");

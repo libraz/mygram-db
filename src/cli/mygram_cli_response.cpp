@@ -64,16 +64,28 @@ bool StartsWith(std::string_view str, std::string_view prefix) {
 }
 
 /**
- * @brief Decode the quoted `key="..."` values of a DOC body for display
+ * @brief Decode the primary key and the quoted `key="..."` values of a DOC body for display
  *
  * Uses ParseWireToken, the decoder the client library applies to the same
- * values (spec/tcp-commands.md §11.1). A malformed value is shown as received.
+ * values (spec/tcp-commands.md §11.1). A malformed key or value is shown as received.
  */
 std::string DecodeGetDocBodyForDisplay(std::string_view body) {
   std::string result;
   result.reserve(body.size());
 
-  for (size_t i = 0; i < body.size(); ++i) {
+  // "DOC <primary key>" precedes the values; a key may itself hold `="`.
+  size_t start = 0;
+  std::string verb;
+  std::string primary_key;
+  if (size_t pos = 0; lib::detail::ParseWireToken(body, pos, verb) && pos < body.size()) {
+    if (!lib::detail::ParseWireToken(body, pos, primary_key)) {
+      return std::string(body);
+    }
+    result += verb + ' ' + primary_key;
+    start = pos;
+  }
+
+  for (size_t i = start; i < body.size(); ++i) {
     result += body[i];
     if (body[i] != '=' || i + 1 >= body.size() || body[i + 1] != '"') {
       continue;
