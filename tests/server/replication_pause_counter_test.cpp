@@ -14,6 +14,7 @@
 #include <future>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include "mysql/binlog_reader_interface.h"
 #include "server/replication_pause_guard.h"
@@ -290,4 +291,110 @@ TEST_F(ReplicationPauseScopeTest, ReleaseWithoutPublishWakesDrainedGtidWaiter) {
   EXPECT_TRUE(first.Release());
   EXPECT_EQ(waiter.wait_for(std::chrono::seconds(1)), std::future_status::ready);
   EXPECT_EQ(waiter.get(), "");
+}
+
+// ============================================================================
+// Replication-pause counter coordinates concurrent
+// pause requests so that binlog Stop()/Start() are not called more than once
+// across overlapping operations.
+// ============================================================================
+
+/**
+ * @brief Direct unit test of a replication-pause counter instance.
+ *
+ * The counter is the substrate that DumpSaveWorker, HandleDumpLoad, and
+ * SnapshotScheduler::TakeSnapshot share to dedup binlog Stop()/Start()
+ * across concurrent operations. We exercise it without touching real
+ * dump operations so the test stays fast and deterministic.
+ */
+TEST(ReplicationPauseCounterTest, FirstPauserDetectedOnce) {
+  rp::Counter counter;
+  EXPECT_FALSE(counter.IsPaused());
+
+  // First pauser sees the 0->1 transition.
+  EXPECT_TRUE(counter.RequestPause());
+  EXPECT_TRUE(counter.IsPaused());
+
+  // Subsequent pausers do NOT see a 0->1 transition.
+  EXPECT_FALSE(counter.RequestPause());
+  EXPECT_FALSE(counter.RequestPause());
+  EXPECT_TRUE(counter.IsPaused());
+
+  // Only the last releaser sees the 1->0 transition.
+  EXPECT_FALSE(counter.ReleasePause());
+  EXPECT_TRUE(counter.IsPaused());
+  EXPECT_FALSE(counter.ReleasePause());
+  EXPECT_TRUE(counter.IsPaused());
+  EXPECT_TRUE(counter.ReleasePause());
+  EXPECT_FALSE(counter.IsPaused());
+}
+
+/**
+ * @brief Counter behaves correctly under concurrent Pause/Release pairs.
+ *
+ * N threads first all call RequestPause, then a barrier ensures every
+ * thread has paused before any thread releases. This guarantees the
+ * counter goes 0->1->2->...->N->...->1->0, so we can deterministically
+ * assert the "exactly one first-pauser, exactly one last-releaser"
+ * contract regardless of scheduling jitter on slower runners (coverage
+ * builds, sanitizers).
+ */
+TEST(ReplicationPauseCounterTest, ConcurrentPauseReleaseHasExactlyOneFirstAndLast) {
+  rp::Counter counter;
+  constexpr int kThreads = 32;
+  std::atomic<int> first_pauser_count{0};
+  std::atomic<int> last_releaser_count{0};
+  std::atomic<int> paused_count{0};
+  std::atomic<bool> start{false};
+
+  std::vector<std::thread> workers;
+  workers.reserve(kThreads);
+  for (int i = 0; i < kThreads; ++i) {
+    workers.emplace_back([&]() {
+      while (!start.load(std::memory_order_acquire)) {
+        std::this_thread::yield();
+      }
+      if (counter.RequestPause()) {
+        first_pauser_count.fetch_add(1, std::memory_order_relaxed);
+      }
+      // Barrier: wait until every thread has paused before any thread releases.
+      paused_count.fetch_add(1, std::memory_order_acq_rel);
+      while (paused_count.load(std::memory_order_acquire) < kThreads) {
+        std::this_thread::yield();
+      }
+      if (counter.ReleasePause()) {
+        last_releaser_count.fetch_add(1, std::memory_order_relaxed);
+      }
+    });
+  }
+
+  start.store(true, std::memory_order_release);
+  for (auto& t : workers) {
+    t.join();
+  }
+
+  EXPECT_EQ(first_pauser_count.load(), 1) << "Exactly one thread must observe the 0->1 transition";
+  EXPECT_EQ(last_releaser_count.load(), 1) << "Exactly one thread must observe the 1->0 transition";
+  EXPECT_FALSE(counter.IsPaused()) << "Counter must be drained back to 0 after all releases";
+}
+
+/**
+ * @brief Defensive: an unbalanced ReleasePause does not return true.
+ *
+ * Production callers must always pair RequestPause with ReleasePause,
+ * but if a programming bug causes an unbalanced release the counter
+ * defends against persistent negative state. We verify that the
+ * defensive ReleasePause returns false (so callers will not erroneously
+ * call binlog Start) and that the counter is restored to 0.
+ */
+TEST(ReplicationPauseCounterTest, UnbalancedReleaseReturnsFalseAndKeepsCounterNonNegative) {
+  rp::Counter counter;
+
+  EXPECT_FALSE(counter.ReleasePause()) << "Unbalanced ReleasePause must not report 'last releaser'";
+  EXPECT_FALSE(counter.IsPaused()) << "Counter must remain at 0 after defensive recovery";
+
+  // A normal pause/release pair after the defensive recovery still works.
+  EXPECT_TRUE(counter.RequestPause());
+  EXPECT_TRUE(counter.ReleasePause());
+  EXPECT_FALSE(counter.IsPaused());
 }
