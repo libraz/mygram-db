@@ -166,7 +166,7 @@ TEST_F(BinlogReaderFixture, UnsupportedRuntimeEventsStopBeforeGtidAdvance) {
     const auto decoded_type = static_cast<mybinlog::EventType>(wire_event[4]);
 
     reader_->should_stop_.store(false, std::memory_order_release);
-    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:17");
+    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
     ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(decoded_type));
     EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
     EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-17");
@@ -314,7 +314,7 @@ TEST_F(BinlogReaderFixture, RowsReplacingDdlStopsWithTheUndecodableCode) {
   for (const auto& query : queries) {
     SCOPED_TRACE(query);
     reader_->should_stop_.store(false, std::memory_order_release);
-    reader_->SetCurrentGTID("3e11fa47-71ca-11e1-9e33-c80aa9429562:17");
+    reader_->SetCurrentGTID("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-17");
     const auto event = BinlogEvent::CreateDDL(table_config_, query, "3e11fa47-71ca-11e1-9e33-c80aa9429562:18");
     ASSERT_EQ(event.ddl_type, DDLType::kRowsReplaced);
 
@@ -498,29 +498,36 @@ TEST_F(BinlogReaderFixture, TableMapNamesMatchCaseInsensitivelyOnlyWhenTheSource
 }
 
 /**
- * @brief A bare start position is widened once, so what the reader applies after it stays one range.
+ * @brief A position a source or a dump reported is used as written, so a hole below a transaction stays open.
  *
- * Applying 101 on top of a literal "uuid:100" would give "uuid:100-101"; a
- * reconnect from that asks the source for 1..99 again.
+ * Taking "uuid:7" for "uuid:1-7" would skip 1 to 6 when they arrive later.
  */
-TEST_F(BinlogReaderFixture, StartPositionIsWidenedOnceSoTheReopenPositionCoversEverythingApplied) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:100");
-  EXPECT_EQ(reader_->TakeResumePosition(), "ffffffff-0000-0000-0000-000000000001:1-100");
+TEST_F(BinlogReaderFixture, APositionWithAHoleIsUsedAsWritten) {
+  const std::string source_a = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
+  const std::string source_b = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb";
+  const std::string snapshot = source_a + ":1-100," + source_b + ":7";
 
-  BinlogEvent event = MakeEvent(BinlogEventType::INSERT, "101", 1, "text");
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(event));
-  BinlogEvent commit;
-  commit.type = BinlogEventType::COMMIT;
-  commit.gtid = event.gtid;
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(commit));
-
-  EXPECT_EQ(reader_->TakeResumePosition(), "ffffffff-0000-0000-0000-000000000001:1-101");
-
-  // The same holds for a start position given to the constructor, per source.
-  reader_config_.start_gtid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-7";
+  reader_->SetCurrentGTID(snapshot);
+  EXPECT_EQ(reader_->TakeResumePosition(), snapshot);
+  reader_config_.start_gtid = snapshot;
   ResetReader();
-  EXPECT_EQ(reader_->TakeResumePosition(),
-            "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-7");
+  EXPECT_EQ(reader_->TakeResumePosition(), snapshot);
+
+  for (int sequence = 1; sequence <= 6; ++sequence) {
+    SCOPED_TRACE(sequence);
+    BinlogEvent event = MakeEvent(BinlogEventType::INSERT, std::to_string(sequence), 1, "text");
+    event.gtid = source_b + ":" + std::to_string(sequence);
+    const auto covered = GtidPositionCovers(event.gtid, reader_->TakeResumePosition());
+    ASSERT_TRUE(covered);
+    EXPECT_FALSE(*covered) << "the source would not send it";
+    ASSERT_TRUE(reader_->ProcessQueuedEvent(event));
+    BinlogEvent commit;
+    commit.type = BinlogEventType::COMMIT;
+    commit.gtid = event.gtid;
+    ASSERT_TRUE(reader_->ProcessQueuedEvent(commit));
+    EXPECT_TRUE(doc_store_.GetDocId(std::to_string(sequence)).has_value());
+  }
+  EXPECT_EQ(reader_->TakeResumePosition(), source_a + ":1-100," + source_b + ":1-7");
 }
 
 /**
@@ -530,7 +537,7 @@ TEST_F(BinlogReaderFixture, StartPositionIsWidenedOnceSoTheReopenPositionCoversE
  * pending partial transaction would trip the commit check of the replay.
  */
 TEST_F(BinlogReaderFixture, ReopenDiscardsWhatThePreviousStreamQueued) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   BinlogEvent applied = MakeEvent(BinlogEventType::INSERT, "51", 1, "text");
   ASSERT_TRUE(reader_->ProcessQueuedEvent(applied));  // leaves 51 pending its COMMIT
   reader_->PushEvent(std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "52", 1, "text")));
@@ -772,7 +779,7 @@ TEST(BinlogReaderTest, Construction) {
   table_config.primary_key = "id";
 
   BinlogReader::Config reader_config;
-  reader_config.start_gtid = "ffffffff-0000-0000-0000-000000000001:1";
+  reader_config.start_gtid = "ffffffff-0000-0000-0000-000000000001:1-1";
   reader_config.queue_size = 1000;
   reader_config.server_id = 12345;  // Test server ID
 
@@ -799,7 +806,7 @@ TEST(BinlogReaderTest, InitialState) {
   table_config.name = "test_table";
 
   BinlogReader::Config reader_config;
-  reader_config.start_gtid = "3E11FA47-71CA-11E1-9E33-C80AA9429562:100";
+  reader_config.start_gtid = "3E11FA47-71CA-11E1-9E33-C80AA9429562:1-100";
   reader_config.server_id = 12345;  // Test server ID
 
   config::MysqlConfig mysql_config;  // Use default (UTC timezone)
@@ -960,7 +967,7 @@ TEST(BinlogReaderTest, DestructorCallsStop) {
   table_config.name = "test_table";
 
   BinlogReader::Config reader_config;
-  reader_config.start_gtid = "ffffffff-0000-0000-0000-000000000001:1";
+  reader_config.start_gtid = "ffffffff-0000-0000-0000-000000000001:1-1";
   reader_config.server_id = 12345;  // Test server ID
 
   // Create reader in a scope
@@ -994,7 +1001,7 @@ TEST_F(BinlogReaderFixture, MySqlCurrentGtidTracksAllUuids) {
 }
 
 TEST_F(BinlogReaderFixture, MySqlCurrentGtidPromotesSingleGtidToSet) {
-  reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:100");
+  reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100");
 
   EXPECT_TRUE(reader_->UpdateCurrentGTID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:7"));
 
@@ -1081,7 +1088,7 @@ TEST_F(BinlogReaderFixture, GtidNotUpdatedOnProcessEventFailure) {
   ResetReader();
 
   // Set initial GTID
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:100");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-100");
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-100");
 
   // Create an event with GTID "ffffffff-0000-0000-0000-000000000001:101"
@@ -1109,7 +1116,7 @@ TEST_F(BinlogReaderFixture, WorkerThreadGtidUpdateOnlyOnSuccess) {
   ResetReader();
 
   // Set initial state
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   uint64_t initial_processed = reader_->GetProcessedEvents();
 
   // Create and push a test event
@@ -1147,7 +1154,7 @@ TEST_F(BinlogReaderFixture, WorkerThreadGtidUpdateOnlyOnSuccess) {
 }
 
 TEST_F(BinlogReaderFixture, DmlGtidAdvancesOnlyAtCommitBoundary) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   uint64_t initial_processed = reader_->GetProcessedEvents();
 
   BinlogEvent event = MakeEvent(BinlogEventType::INSERT, "51", 1, "text");
@@ -1165,7 +1172,7 @@ TEST_F(BinlogReaderFixture, DmlGtidAdvancesOnlyAtCommitBoundary) {
 }
 
 TEST_F(BinlogReaderFixture, MismatchedCommitDoesNotDiscardPendingAppliedPosition) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   BinlogEvent event = MakeEvent(BinlogEventType::INSERT, "51", 1, "text");
   event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
   ASSERT_TRUE(reader_->ProcessQueuedEvent(event));
@@ -1198,14 +1205,14 @@ TEST_F(BinlogReaderFixture, PendingCommitPositionIsSerializedWithExplicitPositio
   });
   std::thread position_resetter([&] {
     for (int sequence = 1000; sequence < 1020; ++sequence) {
-      reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:" + std::to_string(sequence));
+      reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-" + std::to_string(sequence));
     }
   });
   worker.join();
   position_resetter.join();
   ASSERT_TRUE(processing_succeeded.load(std::memory_order_acquire));
 
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:2000");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-2000");
   BinlogEvent commit;
   commit.type = BinlogEventType::COMMIT;
   ASSERT_TRUE(reader_->ProcessQueuedEvent(commit));
@@ -1214,7 +1221,7 @@ TEST_F(BinlogReaderFixture, PendingCommitPositionIsSerializedWithExplicitPositio
 }
 
 TEST_F(BinlogReaderFixture, DdlGtidAdvancesImmediatelyAfterSuccess) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
 
   BinlogEvent ddl_event = BinlogEvent::CreateDDL(table_config_, "TRUNCATE TABLE articles");
   ddl_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
@@ -1224,7 +1231,7 @@ TEST_F(BinlogReaderFixture, DdlGtidAdvancesImmediatelyAfterSuccess) {
 }
 
 TEST_F(BinlogReaderFixture, UnsafeDdlDoesNotAdvanceGtidAndRequiresExplicitRecovery) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   BinlogEvent ddl_event = BinlogEvent::CreateDDL(table_config_, "RENAME TABLE articles TO articles_v2");
   ddl_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
 
@@ -1237,7 +1244,7 @@ TEST_F(BinlogReaderFixture, UnsafeDdlDoesNotAdvanceGtidAndRequiresExplicitRecove
   EXPECT_FALSE(restart_without_rebuild);
   EXPECT_NE(reader_->GetLastError().find("requires SYNC"), std::string::npos);
 
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:60");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-60");
   EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
   EXPECT_TRUE(reader_->GetLastError().empty());
 }
@@ -1254,7 +1261,7 @@ TEST_F(BinlogReaderFixture, AlterOnAConfiguredTableIsComparedAgainstTheStartupBa
 }
 
 TEST_F(BinlogReaderFixture, DroppedDatabaseStopsLikeADroppedTable) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   config::TableConfig in_app = table_config_;
   in_app.database = "app";
   BinlogEvent ddl_event = BinlogEvent::CreateDDL(in_app, "DROP SCHEMA IF EXISTS app");
@@ -1283,7 +1290,7 @@ TEST_F(BinlogReaderFixture, AlterTableRenameHaltsWithTheRenameDiagnosticInBothDi
   };
 
   for (const auto& query : queries) {
-    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:50");
+    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
     auto buffer = test::BinlogEventBuilder::BuildQueryEvent("testdb", query);
     TableMetadataCache cache;
     const std::unordered_map<std::string, server::TableContext*> table_contexts;
@@ -1661,7 +1668,7 @@ TEST_F(BinlogReaderFixture, MidTransactionFailureDoesNotAdvanceGtidToFailedTrans
 }
 
 TEST_F(BinlogReaderFixture, ProcessingFailureRejectsConcurrentCommitBeforeWorkerContinues) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-1");
 
   mygramdb::testing::DeterministicGate failure_published;
   reader_->SetAfterProcessingFailurePublishedHookForTest([&]() { failure_published.ArriveAndWait(); });

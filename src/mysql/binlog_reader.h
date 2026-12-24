@@ -332,6 +332,19 @@ class BinlogReader final : public IBinlogReader {
   }
 
   /**
+   * @brief Read a bare "uuid:N" an operator wrote as "through N", which is "uuid:1-N"
+   *
+   * Only for replication.start_from: gtid=<position>. A position reported by a
+   * source or read from a dump is exact, and widening it would skip what fills
+   * its holes later.
+   *
+   * @param gtid GTID set; each entry of a comma-separated set, tagged or not, is converted on its own
+   * @return The converted set. An entry that is already a range or carries several intervals is returned
+   *         unchanged, as are MariaDB positions, colon-less input and the empty string.
+   */
+  static std::string ConvertSingleGtidToRange(const std::string& gtid);
+
+  /**
    * @brief Get current GTID
    */
   std::string GetCurrentGTID() const override;
@@ -553,31 +566,6 @@ class BinlogReader final : public IBinlogReader {
   void FailClosedOnUnreplayableEvent(mygram::utils::ErrorCode code, const std::string& message,
                                      std::string_view failure_type = "unreplayable_binlog_event",
                                      std::string_view event_type_name = {});
-
-  /**
-   * @brief Widen a bare single GTID "uuid:N" to range "uuid:1-N"
-   *
-   * COM_BINLOG_DUMP_GTID semantics: "send events NOT in this set".
-   * A single GTID "uuid:101" means interval [101,102), so the source
-   * sends transactions 1-100 and 102+, causing duplicate delivery.
-   * Widening to "uuid:1-101" excludes all transactions 1 through 101.
-   *
-   * A start position enters the reader through this function exactly once
-   * (constructor and SetCurrentGTID), so later merges such as "uuid:1-101"
-   * plus 102 never produce a bare "uuid:N-M" interval the source would read
-   * as having a hole below N.
-   *
-   * A comma-separated set is split and each entry converted independently, so a
-   * multi-UUID position keeps the same exclusion semantics as a single one.
-   *
-   * @param gtid GTID string to convert
-   * A tagged entry "uuid:tag:N" widens the same way, to "uuid:tag:1-N".
-   *
-   * @return Converted GTID string. Entries that are already a range or carry
-   *         multiple intervals are returned unchanged, as are MariaDB
-   *         positions, colon-less input and the empty string.
-   */
-  static std::string ConvertSingleGtidToRange(const std::string& gtid);
 
   /**
    * @brief Reader thread function

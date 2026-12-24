@@ -56,7 +56,7 @@ TEST_F(BinlogReaderFixture, WorkerStopsOnUnevaluableReplayWatermarkWithoutSchema
  */
 TEST_F(BinlogReaderFixture, ClearingAnUnevaluableReplayWatermarkFailsClosed) {
   reader_->legacy_table_context_.replay_watermark->snapshot_gtid = kUnparsableWatermark;
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:10");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-10");
   reader_->should_stop_.store(false, std::memory_order_release);
 
   const auto advanced = reader_->UpdateCurrentGTID("ffffffff-0000-0000-0000-000000000001:11");
@@ -109,7 +109,7 @@ TEST_F(BinlogReaderFixture, EveryPathObservingOneUnevaluableFenceSharesOneRecove
 
   // The fence-clearing path: a commit that advances the applied position.
   const Observation clearing_path = observe([this] {
-    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:10");
+    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-10");
     EXPECT_FALSE(reader_->UpdateCurrentGTID("ffffffff-0000-0000-0000-000000000001:11"));
   });
 

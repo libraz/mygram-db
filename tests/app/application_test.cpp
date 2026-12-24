@@ -462,16 +462,16 @@ TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidPropagatesLat
   EXPECT_NE(result.error().message().find("SHOW BINARY LOG STATUS failed"), std::string::npos);
 }
 
-TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidKeepsExplicitGtid) {
+TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidKeepsAnExplicitRange) {
   bool latest_called = false;
   auto latest_provider = [&latest_called]() {
     latest_called = true;
     return mygram::utils::Expected<std::string, mygram::utils::Error>("latest");
   };
 
-  auto explicit_result = mygramdb::app::ResolveReplicationStartGtid("gtid=uuid:7", latest_provider);
+  auto explicit_result = mygramdb::app::ResolveReplicationStartGtid("gtid=uuid:1-7", latest_provider);
   ASSERT_TRUE(explicit_result) << explicit_result.error().to_string();
-  EXPECT_EQ(*explicit_result, "uuid:7");
+  EXPECT_EQ(*explicit_result, "uuid:1-7");
   EXPECT_FALSE(latest_called);
 }
 

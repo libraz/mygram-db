@@ -198,6 +198,8 @@ Expected<void, mygram::utils::Error> ConnectWithStartupRetry(
  * starts from that latest position until a load or a restored dump sets its own,
  * so an uninitialized server never replays retained history from an empty set.
  * An empty returned GTID remains valid for a genuinely fresh server.
+ * A bare UUID:N in `gtid=` means "through N" and comes back as UUID:1-N; a
+ * position read from the source is returned as it is.
  */
 Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::string_view start_from,
                                                                         const LatestGtidProvider& latest_provider);

@@ -210,7 +210,7 @@ The automatic loader retries source failures 2000, 2002, and 2004. It waits 5 se
 
 The server logs `server_listening` once when the listeners are open. It logs `server_ready` once, when all configured tables first have initial data and the listeners are open. If a startup dump restore initializes every table, this happens when the restore and its catch-up end. If an operator initializes the tables with `SYNC` or `DUMP LOAD`, it happens when the last table is initialized. Use `/health/ready` or the TCP `INFO` readiness fields for the current readiness verdict. An automatic load that gives up on a table logs `startup_load_abandoned` at error level. The entry identifies the table, error code, message, and budget used.
 
-A bare `UUID:N` or `UUID:tag:N` entry in a MySQL start position means "through N": the reader widens it to `UUID:1-N` or `UUID:tag:1-N` once, when the position enters the reader (`src/mysql/binlog_reader.cpp`, `src/mysql/binlog_reader_utils.cpp`), for each source separately. An entry that is already a range or carries several intervals is taken as written. Every later reconnect resumes from the applied position, which stays a single range from that start.
+A bare `UUID:N` or `UUID:tag:N` entry in `start_from: gtid=<position>` means "through N": startup widens it to `UUID:1-N` or `UUID:tag:1-N` (`src/app/server_orchestrator.cpp`, `src/mysql/binlog_reader_utils.cpp`), for each source separately. An entry that is already a range or carries several intervals is taken as written. A position read from the source or from a dump is always used as written, so a transaction missing from it is applied when it arrives. Every later reconnect resumes from the applied position.
 
 ## `memory`
 

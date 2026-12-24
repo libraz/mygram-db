@@ -222,7 +222,7 @@ TEST_F(BinlogReaderFixture, SkipsEventsMissingRequiredFilters) {
  * @brief Exercise GTID setters/getters
  */
 TEST_F(BinlogReaderFixture, TracksGtidUpdates) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:10");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-10");
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-10");
   EXPECT_GT(reader_->GetLastAppliedUnixTime(), 0);
   EXPECT_TRUE(reader_->UpdateCurrentGTID("ffffffff-0000-0000-0000-000000000001:11"));

@@ -155,7 +155,7 @@ TEST_F(BinlogReaderFixture, EveryFailClosedEventTypeStopsWithTheUndecodableCode)
     SCOPED_TRACE(std::string(mybinlog::EventTypeName(type)) + " (" + std::to_string(type_byte) + ")");
 
     reader_->should_stop_.store(false, std::memory_order_release);
-    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:17");
+    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
     ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(type));
 
     EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
@@ -178,7 +178,7 @@ TEST_F(BinlogReaderFixture, EveryFailClosedEventTypeStopsWithTheUndecodableCode)
  * and makes auto-positioning redeliver them on every reconnect.
  */
 TEST_F(BinlogReaderFixture, AnonymousGtidEventStopsWithoutAdvancingAnyPosition) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:17");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
   const int64_t applied_time_before = reader_->GetLastAppliedUnixTime();
   reader_->position_state_.ObserveReceivedGTID("ffffffff-0000-0000-0000-000000000001:17", false, false);
   reader_->should_stop_.store(false, std::memory_order_release);
@@ -208,7 +208,7 @@ TEST_F(BinlogReaderFixture, AnonymousGtidEventStopsWithoutAdvancingAnyPosition) 
  * surface still reports a running replica.
  */
 TEST_F(BinlogReaderFixture, IncidentEventStopsAndNamesTheOnlyRecovery) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:17");
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
   reader_->should_stop_.store(false, std::memory_order_release);
 
   ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(mybinlog::EventType::kIncidentEvent));

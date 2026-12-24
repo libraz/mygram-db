@@ -84,7 +84,7 @@ TEST(BinlogReaderTest, ServerStatsIntegration) {
   table_config.primary_key = "id";
 
   BinlogReader::Config reader_config;
-  reader_config.start_gtid = "ffffffff-0000-0000-0000-000000000001:1";
+  reader_config.start_gtid = "ffffffff-0000-0000-0000-000000000001:1-1";
 
   server::ServerStats stats;
 

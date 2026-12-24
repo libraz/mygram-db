@@ -62,7 +62,7 @@ class BinlogReaderFixture : public ::testing::Test {
 
   void SetUp() override {
     table_config_ = MakeDefaultTableConfig();
-    reader_config_.start_gtid = "ffffffff-0000-0000-0000-000000000001:1";
+    reader_config_.start_gtid = "ffffffff-0000-0000-0000-000000000001:1-1";
     reader_config_.queue_size = 2;
     reader_config_.reconnect_delay_ms = 10;
     reader_config_.server_id = 12345;

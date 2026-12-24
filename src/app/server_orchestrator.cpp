@@ -180,7 +180,12 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
   }
 
   if (start_from.substr(0, kGtidPrefix.size()) == kGtidPrefix) {
-    return std::string(start_from.substr(kGtidPrefix.size()));
+    std::string position(start_from.substr(kGtidPrefix.size()));
+#ifdef USE_MYSQL
+    return mysql::BinlogReader::ConvertSingleGtidToRange(position);
+#else
+    return position;
+#endif
   }
 
   return std::string{};
