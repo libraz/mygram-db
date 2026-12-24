@@ -258,13 +258,30 @@ target_link_libraries(dump_format_v2_test
 
 # RESOURCE_LOCK: Prevent parallel execution to avoid file I/O conflicts
 gtest_discover_tests(dump_format_v2_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK storage_io
+)
+
+# Limits on section lengths and restore memory in dump format V2
+add_executable(dump_format_v2_limits_test
+  dump_format_v2_limits_test.cpp
+)
+
+target_link_libraries(dump_format_v2_limits_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+# RESOURCE_LOCK: Prevent parallel execution to avoid file I/O conflicts
+gtest_discover_tests(dump_format_v2_limits_test
   TEST_FILTER "-*.LargeRestore*"
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
   PROPERTIES RESOURCE_LOCK storage_io
 )
 
-gtest_discover_tests(dump_format_v2_test
+gtest_discover_tests(dump_format_v2_limits_test
   TEST_FILTER "*.LargeRestore*"
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
