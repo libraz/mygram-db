@@ -21,6 +21,7 @@
 #include "loader/initial_loader.h"
 #include "mysql/connection.h"
 #include "storage/document_store.h"
+#include "utils/error.h"
 
 namespace mygramdb::loader {
 namespace {
@@ -74,6 +75,21 @@ bool Received(const FakeMysqlServer& server, const std::string& fragment) {
     std::this_thread::sleep_for(std::chrono::milliseconds(5));
   }
   return false;
+}
+
+/// What a load of the articles table from a source playing @p session fails with; nullopt when it loads.
+std::optional<mygram::utils::Error> LoadError(const FakeMysqlServer::Session& session) {
+  FakeMysqlServer server({session});
+  mysql::Connection connection(ConfigFor(server));
+  if (auto connected = connection.Connect(); !connected) {
+    ADD_FAILURE() << connected.error().to_string();
+    return std::nullopt;
+  }
+  index::Index index(1);
+  storage::DocumentStore store;
+  InitialLoader loader(connection, index, store, Articles());
+  auto loaded = loader.Load();
+  return loaded ? std::nullopt : std::optional<mygram::utils::Error>(loaded.error());
 }
 
 }  // namespace
@@ -133,6 +149,35 @@ TEST(InitialLoaderCancelTest, CancelEndsAWaitForASilentSource) {
     ASSERT_FALSE(loaded);
     EXPECT_EQ(loaded.error().message(), "Load cancelled");
   }
+}
+
+TEST(InitialLoaderErrorTest, AFailedGtidModeQueryNamesTheLoadStage) {
+  auto session = LoadableTable();
+  session.match = "gtid_mode";
+  session.error_code = 1227;  // ER_SPECIFIC_ACCESS_DENIED_ERROR
+  const auto error = LoadError(session);
+  ASSERT_TRUE(error.has_value());
+  EXPECT_EQ(error->code(), mygram::utils::ErrorCode::kPermissionDenied) << error->to_string();
+  EXPECT_EQ(error->message().rfind("Failed to check GTID mode: ", 0), 0U) << error->message();
+  EXPECT_NE(error->message().find("refused by the test"), std::string::npos) << error->message();
+}
+
+TEST(InitialLoaderErrorTest, ASourceWithoutGtidModeIsRefused) {
+  auto session = LoadableTable();
+  session.answers.front().rows = {Row{"OFF"}};
+  const auto error = LoadError(session);
+  ASSERT_TRUE(error.has_value());
+  EXPECT_EQ(error->code(), mygram::utils::ErrorCode::kStorageSnapshotBuildFailed) << error->to_string();
+  EXPECT_NE(error->message().find("GTID mode is not enabled"), std::string::npos) << error->message();
+}
+
+TEST(InitialLoaderErrorTest, ARowWithoutItsKeyFailsTheLoad) {
+  auto session = LoadableTable();
+  session.answers.back().rows.push_back(Row{std::nullopt, "third"});
+  const auto error = LoadError(session);
+  ASSERT_TRUE(error.has_value());
+  EXPECT_EQ(error->code(), mygram::utils::ErrorCode::kStorageSnapshotBuildFailed) << error->to_string();
+  EXPECT_NE(error->message().find("Primary key column 'id' is missing or NULL"), std::string::npos) << error->message();
 }
 
 TEST(InitialLoaderStreamTest, SourceThatClosesMidResultFailsTheLoadAndCountsTheFlushedRows) {

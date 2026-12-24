@@ -157,7 +157,9 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
   // Check if GTID mode is enabled
   auto gtid_mode_enabled = connection_.IsGTIDModeEnabled();
   if (!gtid_mode_enabled) {
-    return MakeUnexpected(LogLoadFailure("gtid_mode_query_failed", gtid_mode_enabled.error()));
+    return MakeUnexpected(LogLoadFailure(
+        "gtid_mode_query_failed", MakeError(gtid_mode_enabled.error().code(),
+                                            "Failed to check GTID mode: " + gtid_mode_enabled.error().message())));
   }
   if (!*gtid_mode_enabled) {
     return MakeUnexpected(LogLoadFailure("gtid_mode_disabled",
