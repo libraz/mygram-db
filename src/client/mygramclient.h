@@ -3,8 +3,10 @@
  * @brief C++ Client library for MygramDB
  *
  * This library provides a high-level C++ interface for connecting to and
- * querying MygramDB servers. It supports all MygramDB protocol commands
- * including SEARCH, COUNT, GET, INFO, and replication control.
+ * querying MygramDB servers. The common protocol commands, including SEARCH,
+ * COUNT, GET, INFO and replication control, have a method each; the others go
+ * through SendCommand(). AUTH is one of those, and must be sent again after
+ * every Connect().
  */
 
 #pragma once
@@ -206,14 +208,16 @@ struct CacheStatistics {
 /**
  * @brief Replication status
  *
- * Reflects the contents of the server's "OK REPLICATION" multi-line response.
+ * Carries the first four fields of the server's "OK REPLICATION" response.
  * Fields not emitted by the server (e.g. when replication is not configured)
- * remain at their default values.
+ * remain at their default values. The error fields (crc_errors,
+ * schema_incompatible, last_error_code, last_error) and the last-applied times
+ * are not carried; read them from SendCommand("REPLICATION STATUS").
  */
 struct ReplicationStatus {
   bool running = false;           ///< True when status == "running"
   std::string gtid;               ///< Current GTID position (from current_gtid)
-  std::string status_str;         ///< Raw status string ("running", "stopped", "not_configured", ...)
+  std::string status_str;         ///< "running", "stopped", "failed" or "not_configured"
   uint64_t processed_events = 0;  ///< Number of binlog events processed since start
   uint64_t queue_size = 0;        ///< Pending events waiting to be applied (0 when not running)
 };
@@ -241,7 +245,7 @@ struct ClientConfig {
 /**
  * @brief MygramDB client
  *
- * This class maintains a single TCP connection to a MygramDB server.
+ * This class maintains a single TCP or Unix socket connection to a MygramDB server.
  *
  * Thread-safety: concurrent calls into a single instance from multiple
  * threads are serialized internally by an internal mutex around

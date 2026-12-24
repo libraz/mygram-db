@@ -509,6 +509,9 @@ int mygramclient_load(MygramClient_C* client, const char* filepath, char** loade
 
 /**
  * @brief Replication status (C-compatible mirror of ReplicationStatus)
+ *
+ * The error fields and last-applied times of the reply are not carried; read
+ * them with mygramclient_send_command(client, "REPLICATION STATUS", &response).
  */
 typedef struct {
   int running;                // 1 if replication is active, 0 otherwise
@@ -516,7 +519,7 @@ typedef struct {
                               // free the whole struct via mygramclient_free_replication_status)
   uint64_t processed_events;  // Number of binlog events processed since start
   uint64_t queue_size;        // Pending events waiting to be applied
-  char* status_str;           // Raw status string ("running", "stopped", ...)
+  char* status_str;           // "running", "stopped", "failed" or "not_configured"
 } MygramReplicationStatus_C;
 
 /**

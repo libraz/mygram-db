@@ -107,6 +107,18 @@ threadごとにhandleを持たせてください。`mygramclient_get_last_error(
 `EnableDebug` / `DisableDebug` と同じく追跡されます。DUMP LOAD、DUMP VERIFY、
 OPTIMIZEの期限を選ぶkeywordは大文字小文字を区別せずに照合します。
 
+serverに `api.admin_token` が設定されている場合、管理commandの前に `AUTH` が必要です。
+専用のmethodはC++にもCにもありません。認証は接続ごとに保持されるため、接続するたびに
+`SendCommand` または `mygramclient_send_command` で `AUTH <token>` を送ってください。
+この2つのcallは `ERROR` 応答も文字列として返し、call自体は成功します。応答が
+`OK AUTHENTICATED` であることを確認してください。C++では `ParseServerErrorResponse` で
+`ERROR` 応答を `Error` に変換できます。
+
+`ReplicationStatus` と `MygramReplicationStatus_C` が持つのは、状態（`running`、
+`stopped`、`failed`、`not_configured` のいずれか）、現在のGTID、処理済みevent数、queueの
+長さです。error関連のfield（`crc_errors`、`schema_incompatible`、`last_error_code`、
+`last_error`）と最終適用時刻は、`REPLICATION STATUS` の生の応答から読み取ってください。
+
 C APIが返す文字列はNUL終端で、長さを持ちません。値そのものにNUL byteを含む
 primary key、field値、snippetは最初のNULで切れて見えます。callは成功を返すため、
 異なるkeyが同じに見えることがあります。C++ APIは値全体を返します。Cからは

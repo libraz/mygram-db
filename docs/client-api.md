@@ -117,6 +117,20 @@ blank line. A `DEBUG ON` or `DEBUG OFF` sent through them is tracked the same
 way as `EnableDebug` / `DisableDebug`. Keywords that select the DUMP LOAD,
 DUMP VERIFY and OPTIMIZE deadlines are matched case-insensitively.
 
+When the server has `api.admin_token` set, administrative commands need `AUTH`
+first. Neither API has a method for it: send `AUTH <token>` through
+`SendCommand` or `mygramclient_send_command` after every connect, because the
+server keeps the authentication per connection. These two calls return an
+`ERROR` reply as text and report success, so check that the reply is
+`OK AUTHENTICATED`; in C++, `ParseServerErrorResponse` turns an `ERROR` reply
+into an `Error`.
+
+`ReplicationStatus` and `MygramReplicationStatus_C` carry the state (`running`,
+`stopped`, `failed` or `not_configured`), the current GTID, the processed event
+count and the queue size. The error fields (`crc_errors`, `schema_incompatible`,
+`last_error_code`, `last_error`) and the last-applied times are only in the raw
+reply to `REPLICATION STATUS`.
+
 C result strings are NUL-terminated and carry no length. A primary key, field
 value or snippet that itself contains a NUL byte appears cut at the first one,
 and the call still succeeds, so two different keys can look equal. The C++ API
