@@ -8,7 +8,7 @@
 #   -h, --help          Show this help message
 #   -d, --dry-run       Show which tests would run without executing
 #   -v, --verbose       Show detailed output
-#   -a, --all           Run all tests (useful for critical file changes)
+#   -a, --all           Run every fast test
 #   --staged            Compare staged changes (git diff --cached)
 #   --unstaged          Compare unstaged changes (git diff)
 #   --committed         Compare last commit (git diff HEAD~1 HEAD) [default]
@@ -32,7 +32,6 @@ NC='\033[0m' # No Color
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 BUILD_DIR="$PROJECT_ROOT/build"
-CONFIG_FILE="$PROJECT_ROOT/.test-diff.conf"
 EXCLUDED_LABELS="SLOW|LOAD"
 
 # Options
@@ -141,6 +140,11 @@ check_prerequisites() {
         exit 1
     fi
 
+    if ! command -v python3 &> /dev/null; then
+        log_error "python3 not found"
+        exit 1
+    fi
+
     # Check if jq is available (for JSON parsing)
     if ! command -v jq &> /dev/null; then
         log_error "jq not found. Please install jq for JSON parsing"
@@ -199,156 +203,32 @@ get_changed_files() {
     echo "$files"
 }
 
-# Map source file to test executable name
-# src/utils/string_utils.cpp -> string_utils_test
-# src/server/http_server.cpp -> http_server_test
-# tests/server/health_endpoint_test.cpp -> health_endpoint_test
-map_source_to_test() {
-    local source_file="$1"
-    local base_name=$(basename "$source_file")
-
-    # Remove extensions
-    base_name=${base_name%.cpp}
-    base_name=${base_name%.h}
-    base_name=${base_name%.cc}
-    base_name=${base_name%.hpp}
-
-    # If already ends with _test, use as is
-    if [[ "$base_name" =~ _test$ ]]; then
-        echo "$base_name"
-    else
-        # Add _test suffix for source files
-        echo "${base_name}_test"
-    fi
-}
-
-# Check if a file affects critical components
-is_critical_file() {
-    local file="$1"
-
-    # CMakeLists.txt changes affect all tests
-    if [[ "$file" == *"CMakeLists.txt"* ]]; then
-        return 0
-    fi
-
-    # Core utility changes affect many tests
-    if [[ "$file" =~ ^src/utils/ ]]; then
-        return 0
-    fi
-
-    # Configuration changes affect many tests
-    if [[ "$file" =~ ^src/config/ ]] && [[ ! "$file" =~ _test\.cpp$ ]]; then
-        return 0
-    fi
-
-    return 1
-}
-
-# Find tests that include a header file
-find_tests_including_header() {
-    local header_file="$1"
-    local header_name=$(basename "$header_file")
-    local test_executables=()
-
-    log_verbose "Searching for tests including: $header_name"
-
-    # Search in src/ and tests/ directories
-    local including_files=$(grep -r --include="*.cpp" --include="*.h" \
-        -l "#include.*$header_name" "$PROJECT_ROOT/src" "$PROJECT_ROOT/tests" 2>/dev/null || true)
-
-    for file in $including_files; do
-        if [[ "$file" =~ tests/.*_test\.cpp$ ]]; then
-            local test_name=$(map_source_to_test "$file")
-            test_executables+=("$test_name")
-        fi
-    done
-
-    if [[ ${#test_executables[@]} -gt 0 ]]; then
-        printf '%s\n' "${test_executables[@]}" | sort -u
-    fi
-}
-
-# Load custom mappings from config file
-load_custom_mappings() {
-    if [[ -f "$CONFIG_FILE" ]]; then
-        log_verbose "Loading custom mappings from: $CONFIG_FILE"
-        source "$CONFIG_FILE"
-    fi
-}
-
-# Find test executables for changed files
+# Print the test executables the changed files can affect, one per line.
+# Returns 1 when every test has to run: on request, or when the build does not say.
 find_affected_tests() {
-    local changed_files="$1"
-    local test_executables=()
-    local critical_change=false
+    local -a changed
+    local names status=0
 
-    log_info "Analyzing changed files..."
+    [[ "$RUN_ALL" == true ]] && return 1
 
     while IFS= read -r file; do
-        [[ -z "$file" ]] && continue
-
-        log_verbose "Analyzing: $file"
-
-        # Check if critical file
-        if is_critical_file "$file"; then
-            log_warning "Critical file changed: $file"
-            critical_change=true
-            continue
-        fi
-
-        # Test file directly changed
-        if [[ "$file" =~ tests/.*_test\.cpp$ ]]; then
-            local test_name=$(map_source_to_test "$file")
-            test_executables+=("$test_name")
-            log_verbose "  -> Test file: $test_name"
-
-        # Source file changed
-        elif [[ "$file" =~ src/.*\.(cpp|cc)$ ]]; then
-            local test_name=$(map_source_to_test "$file")
-            test_executables+=("$test_name")
-            log_verbose "  -> Source file: $test_name"
-
-        # Header file changed
-        elif [[ "$file" =~ \.(h|hpp)$ ]]; then
-            log_verbose "  -> Header file, searching dependencies..."
-            local header_tests=$(find_tests_including_header "$file")
-            if [[ -n "$header_tests" ]]; then
-                while IFS= read -r test; do
-                    test_executables+=("$test")
-                    log_verbose "     Found dependent test: $test"
-                done <<< "$header_tests"
-            else
-                # Fallback: try to find corresponding test
-                local test_name=$(map_source_to_test "$file")
-                test_executables+=("$test_name")
-                log_verbose "     Fallback to: $test_name"
-            fi
-        fi
-    done <<< "$changed_files"
-
-    # If critical change or --all flag, return empty (run all tests)
-    if [[ "$critical_change" == true ]] || [[ "$RUN_ALL" == true ]]; then
-        log_warning "Running ALL tests due to critical changes or --all flag"
-        return 1
-    fi
-
-    # Remove duplicates and sort
-    if [[ ${#test_executables[@]} -gt 0 ]]; then
-        printf '%s\n' "${test_executables[@]}" | sort -u
-    fi
+        changed+=("$file")
+    done <<< "$1"
+    names=$(cd "$BUILD_DIR" && ctest --show-only=json-v1 |
+        python3 "$SCRIPT_DIR/affected_tests.py" "$BUILD_DIR" "${changed[@]}") || status=$?
+    case $status in
+        0) echo "$names" ;;
+        3) return 1 ;;
+        *) return 2 ;;
+    esac
 }
 
-# List the build's tests as "<index> <executable>", or only the executables.
+# List the build's tests as "<index> <executable>".
 # Indexes count within the fast tier, which is how ctest reads -I next to -LE.
 list_fast_tests() {
     (cd "$BUILD_DIR" && ctest --show-only=json-v1 --label-exclude "$EXCLUDED_LABELS") |
         jq -r '.tests | to_entries[] | select(.value.command)
                | "\(.key + 1) \(.value.command[0] | split("/") | last)"'
-}
-
-list_test_executables() {
-    (cd "$BUILD_DIR" && ctest --show-only=json-v1) |
-        jq -r '.tests[] | select(.command) | .command[0] | split("/") | last' | sort -u
 }
 
 # Run the fast tests of the named executables, or all of them for an empty list
@@ -387,7 +267,6 @@ main() {
     log_info "=================================================="
 
     check_prerequisites
-    load_custom_mappings
 
     # Get changed files. An empty diff means there is genuinely nothing to run,
     # while an unresolvable range means we were asked about history this clone
@@ -407,29 +286,18 @@ main() {
     echo "$changed_files" | sed 's/^/  - /' >&2
     echo "" >&2
 
-    # Find affected tests
     local affected_tests
-    if ! affected_tests=$(find_affected_tests "$changed_files"); then
-        # Critical change or --all flag, run all tests
-        run_tests ""
-        exit $?
-    fi
-
-    if [[ -z "$affected_tests" ]]; then
-        log_warning "No matching tests found for changed files"
-        log_info "Consider running 'make test' to run all tests"
-        exit 0
-    fi
-
-    # A name without an executable means the file is covered by tests this
-    # mapping cannot name, so nothing short of the whole tier is known to cover it.
-    local executables unmapped
-    executables=$(list_test_executables)
-    unmapped=$(comm -23 <(echo "$affected_tests" | sort) <(echo "$executables" | sort))
-    if [[ -n "$unmapped" ]]; then
-        log_warning "Running ALL tests: no test executable is named"
-        echo "$unmapped" | sed 's/^/  - /' >&2
+    local select_status=0
+    affected_tests=$(find_affected_tests "$changed_files") || select_status=$?
+    if [[ $select_status -eq 1 ]]; then
+        log_warning "Running every fast test"
         affected_tests=""
+    elif [[ $select_status -ne 0 ]]; then
+        log_error "Cannot select the affected tests"
+        exit 2
+    elif [[ -z "$affected_tests" ]]; then
+        log_warning "No test executable is affected"
+        exit 0
     else
         log_info "Affected test executables:"
         echo "$affected_tests" | sed 's/^/  - /' >&2
