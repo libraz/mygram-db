@@ -10,19 +10,7 @@
 #include <string>
 #include <vector>
 
-#include "types/doc_id.h"
-
 namespace mygramdb {
-
-// Forward declarations
-namespace index {
-class Index;
-// DocId is now defined in types/doc_id.h and re-exported via namespace
-}  // namespace index
-
-namespace storage {
-class DocumentStore;
-}  // namespace storage
 
 namespace query {
 
@@ -68,18 +56,6 @@ struct QueryNode {
    * @brief Get string representation for debugging
    */
   [[nodiscard]] std::string ToString() const;
-
-  /**
-   * @brief Evaluate AST node and return matching document IDs
-   *
-   * @param index The inverted index to search
-   * @param doc_store Document store for NOT operations (to get all docs)
-   * @param all_docs Pre-computed set of all document IDs (optimization for
-   *        queries with multiple NOT nodes). If nullptr, computed on demand.
-   * @return Vector of document IDs matching the query
-   */
-  [[nodiscard]] std::vector<index::DocId> Evaluate(const index::Index& index, const storage::DocumentStore& doc_store,
-                                                   const std::vector<index::DocId>* all_docs = nullptr) const;
 };
 
 /**

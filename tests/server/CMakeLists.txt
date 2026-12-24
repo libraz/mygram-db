@@ -1328,6 +1328,22 @@ gtest_discover_tests(search_pipeline_filter_matrix_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Boolean expressions run through the search pipeline
+
+add_executable(search_boolean_test
+  search_boolean_test.cpp
+)
+
+target_link_libraries(search_boolean_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(search_boolean_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # SearchPipeline text-less SEARCH and COUNT
 
 add_executable(search_pipeline_textless_test

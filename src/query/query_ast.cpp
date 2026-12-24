@@ -9,10 +9,7 @@
 #include <cctype>
 #include <sstream>
 
-#include "index/index.h"
 #include "query/query_parser_internal.h"
-#include "query/substring_search.h"
-#include "storage/document_store.h"
 #include "utils/string_utils.h"
 
 namespace mygramdb::query {
@@ -63,102 +60,6 @@ std::string QueryNode::ToString() const {
   }
 
   return oss.str();
-}
-
-std::vector<index::DocId> QueryNode::Evaluate(const index::Index& index, const storage::DocumentStore& doc_store,
-                                              const std::vector<index::DocId>* all_docs) const {
-  using index::DocId;
-
-  switch (type) {
-    case NodeType::TERM: {
-      // Normalize search term before searching (must match index normalization)
-      std::string normalized_term = index.NormalizeText(term);
-
-      // Generate n-grams from the normalized term
-      int ngram_size = index.GetNgramSize();
-      int kanji_ngram_size = index.GetKanjiNgramSize();
-      bool cross_boundary = index.GetCrossBoundaryNgrams();
-      auto ngrams = mygram::utils::GenerateQueryNgrams(normalized_term, ngram_size, kanji_ngram_size, cross_boundary);
-
-      // If no n-grams are generated (e.g. a 1-char term with bigram indexing),
-      // fall back to normalized substring search so boolean routes match the
-      // plain search pipeline behavior when texts are stored.
-      if (ngrams.empty()) {
-        return SearchNormalizedSubstring(normalized_term, doc_store);
-      }
-
-      // Search using generated n-grams
-      return index.SearchAnd(ngrams);
-    }
-
-    case NodeType::AND: {
-      // Collect terms from all children and perform AND search
-      std::vector<std::string> terms;
-      std::vector<DocId> current_result;
-      bool first = true;
-
-      for (const auto& child : children) {
-        auto child_result = child->Evaluate(index, doc_store, all_docs);
-
-        if (first) {
-          current_result = std::move(child_result);
-          first = false;
-        } else {
-          // Intersect with previous results
-          std::vector<DocId> intersection;
-          std::set_intersection(current_result.begin(), current_result.end(), child_result.begin(), child_result.end(),
-                                std::back_inserter(intersection));
-          current_result = std::move(intersection);
-        }
-
-        // Early termination if result is empty
-        if (current_result.empty()) {
-          break;
-        }
-      }
-
-      return current_result;
-    }
-
-    case NodeType::OR: {
-      std::vector<DocId> result;
-
-      for (const auto& child : children) {
-        auto child_result = child->Evaluate(index, doc_store, all_docs);
-        result.insert(result.end(), child_result.begin(), child_result.end());
-      }
-
-      std::sort(result.begin(), result.end());
-      result.erase(std::unique(result.begin(), result.end()), result.end());
-      return result;
-    }
-
-    case NodeType::NOT: {
-      if (children.empty()) {
-        return {};
-      }
-
-      // Use pre-computed all_docs if available, otherwise compute once
-      std::vector<DocId> all_docs_local;
-      const std::vector<DocId>* docs_ptr = all_docs;
-      if (docs_ptr == nullptr) {
-        all_docs_local = doc_store.GetAllDocIds();
-        docs_ptr = &all_docs_local;
-      }
-
-      // Get documents matching the child expression (pass all_docs through)
-      auto exclude_docs = children[0]->Evaluate(index, doc_store, docs_ptr);
-
-      // Return complement (all_docs - exclude_docs)
-      std::vector<DocId> result;
-      std::set_difference(docs_ptr->begin(), docs_ptr->end(), exclude_docs.begin(), exclude_docs.end(),
-                          std::back_inserter(result));
-
-      return result;
-    }
-  }
-
-  return {};
 }
 
 // ============================================================================
