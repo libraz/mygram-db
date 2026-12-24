@@ -1,6 +1,6 @@
 /**
  * @file response_formatter_test.cpp
- * @brief Unit tests for ResponseFormatter
+ * @brief Tests of the replies to SEARCH, COUNT, FACET, dump and replication commands, and of errors
  */
 
 #include "server/response_formatter.h"
@@ -10,79 +10,33 @@
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <cstdlib>
-#include <cstring>
 #include <future>
 #include <limits>
+#include <memory>
+#include <string>
 #include <string_view>
 #include <thread>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "cache/cache_manager.h"
 #include "cache/cache_types.h"
 #include "client/protocol_detection.h"
 #include "config/config.h"
 #include "index/index.h"
-#include "mysql/binlog_reader_interface.h"
+#include "response_formatter_fixture.h"
 #include "server/server_stats.h"
 #include "server/statistics_service.h"
-#include "server/tcp_server.h"  // For TableContext
+#include "server/tcp_server.h"
 #include "server/thread_pool.h"
 #include "storage/document_store.h"
+#include "support/cache_insert.h"
 
 using namespace mygramdb::server;
 using namespace mygramdb;
-
-#ifdef USE_MYSQL
-class MockResponseBinlogReader final : public mysql::IBinlogReader {
- public:
-  mygram::utils::Expected<void, mygram::utils::Error> Start() override {
-    running = true;
-    return {};
-  }
-  void Stop() override { running = false; }
-  bool IsRunning() const override { return running; }
-  std::string GetCurrentGTID() const override { return current_gtid; }
-  void SetCurrentGTID(const std::string& gtid) override { current_gtid = gtid; }
-  std::string GetLastError() const override { return last_error; }
-  uint64_t GetProcessedEvents() const override { return processed_events; }
-  size_t GetQueueSize() const override { return queue_size; }
-  uint64_t GetCRCErrors() const override { return crc_errors; }
-  bool HasSchemaIncompatibleError() const override { return schema_incompatible; }
-  mygram::utils::ErrorCode GetLastErrorCode() const override { return last_error_code; }
-  int64_t GetLastAppliedUnixTime() const override { return last_applied_unixtime; }
-  int64_t GetSecondsSinceLastApplied() const override { return seconds_since_last_applied; }
-
-  bool running = false;
-  std::string current_gtid = "uuid:1-10";
-  std::string last_error;
-  uint64_t processed_events = 42;
-  size_t queue_size = 9;
-  uint64_t crc_errors = 0;
-  bool schema_incompatible = false;
-  mygram::utils::ErrorCode last_error_code = mygram::utils::ErrorCode::kSuccess;
-  int64_t last_applied_unixtime = 0;
-  int64_t seconds_since_last_applied = -1;
-};
-#endif
-
-class ResponseFormatterTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    // Create table context
-    auto index = std::make_unique<index::Index>(1);
-    auto doc_store = std::make_unique<storage::DocumentStore>();
-
-    table_context_.name = "test";
-    table_context_.config.ngram_size = 1;
-    table_context_.index = std::move(index);
-    table_context_.doc_store = std::move(doc_store);
-
-    table_contexts_["test"] = &table_context_;
-  }
-
-  TableContext table_context_;
-  std::unordered_map<std::string, TableContext*> table_contexts_;
-};
 
 /**
  * @brief Test INFO response without cache manager (cache disabled)
@@ -581,7 +535,9 @@ TEST_F(ResponseFormatterTest, FormatReplicationStatusIncludesQueueSizeWhenStoppe
   EXPECT_NE(response.find("last_applied_unixtime: 1722840000\r\n"), std::string::npos);
   EXPECT_NE(response.find("seconds_since_last_applied: 42\r\n"), std::string::npos);
 }
+#endif
 
+#ifdef USE_MYSQL
 // A multi-UUID GTID set is printed with line breaks between its members.
 TEST_F(ResponseFormatterTest, FormatReplicationStatusKeepsMultilineValuesOnOneLine) {
   MockResponseBinlogReader reader;
@@ -599,7 +555,9 @@ TEST_F(ResponseFormatterTest, FormatReplicationStatusKeepsMultilineValuesOnOneLi
   const std::string info = ResponseFormatter::FormatInfoResponse(metrics, stats, table_contexts_, &reader);
   EXPECT_NE(info.find("replication_gtid: uuid-a:1-5, uuid-b:1-7\r\n"), std::string::npos) << info;
 }
+#endif
 
+#ifdef USE_MYSQL
 TEST_F(ResponseFormatterTest, FormatPrometheusMetricsExposesReplicationDiagnostics) {
   AggregatedMetrics metrics;
   ServerStats stats;
@@ -637,7 +595,9 @@ TEST_F(ResponseFormatterTest, FormatPrometheusMetricsExposesReplicationDiagnosti
             std::string::npos);
   EXPECT_NE(response.find("mygramdb_requests_denied_total{reason=\"pool_full\",surface=\"tcp\"} 1"), std::string::npos);
 }
+#endif
 
+#ifdef USE_MYSQL
 TEST_F(ResponseFormatterTest, FormattersCanOmitEveryReplicationFieldAndCounter) {
   AggregatedMetrics metrics;
   ServerStats stats;
