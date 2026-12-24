@@ -11,7 +11,6 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <iterator>
 #include <limits>
 #include <nlohmann/json.hpp>
 #include <string_view>
@@ -22,8 +21,6 @@
 #include "server/response_formatter.h"
 #include "server/socket_utils.h"
 #include "utils/network_utils.h"
-#include "utils/numeric_parse.h"
-#include "utils/roaring_bitmap_ptr.h"
 #include "utils/secure_compare.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
