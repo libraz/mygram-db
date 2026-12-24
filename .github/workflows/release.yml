@@ -106,9 +106,12 @@ jobs:
             -v "$GITHUB_WORKSPACE/dist/release:/dist:ro" \
             almalinux:${{ matrix.el_version }} bash -c "
             set -e
-            dnf install -y --nogpgcheck https://dev.mysql.com/get/mysql84-community-release-el${{ matrix.el_version }}-1.noarch.rpm
-            dnf module disable -y mysql 2>/dev/null || true
-            dnf install -y --nogpgcheck /dist/$(basename $MAIN_RPM)
+            # The documented sequence, signatures checked; EL10 has the client library in AppStream.
+            if [ ${{ matrix.el_version }} = 9 ]; then
+              dnf install -y https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm
+              dnf module disable -y mysql
+            fi
+            dnf install -y /dist/$(basename $MAIN_RPM)
             test -x /usr/bin/mygramdb && echo 'mygramdb: OK'
             test -x /usr/bin/mygram-cli && echo 'mygram-cli: OK'
             ldd /usr/bin/mygramdb | grep -q 'not found' && exit 1 || echo 'Dependencies: OK'
