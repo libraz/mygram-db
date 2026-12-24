@@ -348,13 +348,13 @@ TEST(QueryCacheTest, Erase) {
   cache.Insert(key, result, meta, 15.0);
 
   // Erase
-  EXPECT_TRUE(cache.Erase(key));
+  EXPECT_TRUE(cache.Erase(CacheEntryIdentity{key, 0}));
 
   // Should not be found
   EXPECT_FALSE(cache.Lookup(key).has_value());
 
   // Erase non-existent key
-  EXPECT_FALSE(cache.Erase(key));
+  EXPECT_FALSE(cache.Erase(CacheEntryIdentity{key, 0}));
 }
 
 /**
@@ -608,7 +608,7 @@ TEST(QueryCacheTest, ConcurrentLookupAndErase) {
       const auto& key = keys[idx % kNumEntries];
 
       // Erase entry
-      cache.Erase(key);
+      cache.Erase(CacheEntryIdentity{key, 0});
       erase_count++;
 
       // Re-insert to keep entries available for lookup
@@ -768,7 +768,7 @@ TEST(QueryCacheTest, MemoryAccountingConsistency) {
     EXPECT_GT(stats_after_insert.current_memory_bytes, 0);
 
     // Erase
-    ASSERT_TRUE(cache.Erase(key));
+    ASSERT_TRUE(cache.Erase(CacheEntryIdentity{key, 0}));
 
     // Verify memory decreased back to near zero (some overhead may remain)
     auto stats_after_erase = cache.GetStatistics();
@@ -2615,9 +2615,9 @@ TEST_F(QueryCacheNoCompressionTest, EraseWorksWithoutCompression) {
   std::vector<DocId> result = {100, 200, 300};
   ASSERT_TRUE(cache_.Insert(key, result, MakeMeta(), 5.0));
 
-  EXPECT_TRUE(cache_.Erase(key));
+  EXPECT_TRUE(cache_.Erase(CacheEntryIdentity{key, 0}));
   EXPECT_FALSE(cache_.Lookup(key).has_value());
-  EXPECT_FALSE(cache_.Erase(key)) << "Erasing a missing key must return false";
+  EXPECT_FALSE(cache_.Erase(CacheEntryIdentity{key, 0})) << "Erasing a missing key must return false";
 }
 
 TEST_F(QueryCacheNoCompressionTest, MemoryAccountingMatchesUncompressedSize) {
@@ -2833,7 +2833,7 @@ TEST(QueryCacheTest, EvictionCallbackFiresWithoutHoldingCacheLock) {
   reentrant_lookups.store(0);
   auto solo = CacheKeyGenerator::Generate("solo");
   ASSERT_TRUE(cache.Insert(solo, {42}, meta, 1.0));
-  EXPECT_TRUE(cache.Erase(solo));
+  EXPECT_TRUE(cache.Erase(CacheEntryIdentity{solo, 0}));
   EXPECT_EQ(reentrant_lookups.load(), 1);
 }
 

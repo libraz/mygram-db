@@ -434,67 +434,29 @@ bool QueryCache::MarkInvalidated(const CacheEntryIdentity& identity) {
   return true;
 }
 
-bool QueryCache::Erase(const CacheKey& key) {
-  std::optional<CacheEntryIdentity> callback_identity;
-  if (!EraseInternal(key, nullptr, EraseReason::kStaleEntry, callback_identity)) {
-    return false;
-  }
-  if (callback_identity.has_value()) {
-    FireEvictionCallbacks({*callback_identity});
-  }
-  return true;
-}
-
 bool QueryCache::Erase(const CacheEntryIdentity& identity) {
-  std::optional<CacheEntryIdentity> callback_identity;
-  if (!EraseInternal(identity.key, &identity, EraseReason::kStaleEntry, callback_identity)) {
-    return false;
-  }
-  if (callback_identity.has_value()) {
-    FireEvictionCallbacks({*callback_identity});
-  }
-  return true;
+  std::vector<CacheEntryIdentity> evicted_entries;
+  const bool erased = EraseIdentity(identity, RemovalReason::kStaleEntry, &evicted_entries);
+  FireEvictionCallbacks(evicted_entries);
+  return erased;
 }
 
 bool QueryCache::EraseWithoutCallback(const CacheEntryIdentity& identity) {
-  std::optional<CacheEntryIdentity> ignored_callback_identity;
-  return EraseInternal(identity.key, &identity, EraseReason::kDeferredInvalidation, ignored_callback_identity);
+  return EraseIdentity(identity, RemovalReason::kInvalidated, nullptr);
 }
 
 bool QueryCache::EraseForAdmissionRollback(const CacheEntryIdentity& identity) {
-  std::optional<CacheEntryIdentity> ignored_callback_identity;
-  return EraseInternal(identity.key, &identity, EraseReason::kAdmissionRollback, ignored_callback_identity);
+  return EraseIdentity(identity, RemovalReason::kAdmissionRollback, nullptr);
 }
 
-bool QueryCache::EraseInternal(const CacheKey& key, const CacheEntryIdentity* identity, EraseReason reason,
-                               std::optional<CacheEntryIdentity>& callback_identity) {
-  callback_identity.reset();
+bool QueryCache::EraseIdentity(const CacheEntryIdentity& identity, RemovalReason reason,
+                               std::vector<CacheEntryIdentity>* evicted_entries) {
   std::unique_lock lock(mutex_);
-  auto iter = cache_map_.find(key);
-  if (iter == cache_map_.end() ||
-      (identity != nullptr && iter->second.first.metadata.entry_generation != identity->generation)) {
+  auto iter = cache_map_.find(identity.key);
+  if (iter == cache_map_.end() || iter->second.first.metadata.entry_generation != identity.generation) {
     return false;
   }
-
-  if (reason == EraseReason::kStaleEntry && identity_eviction_callback_) {
-    callback_identity = CacheEntryIdentity{key, iter->second.first.metadata.entry_generation};
-  }
-
-  // Deliver captured callbacks after releasing mutex_: they typically acquire
-  // InvalidationManager::mutex_, the reverse of the lock order used while
-  // marking cache entries invalid.
-  lru_list_.erase(iter->second.second);
-  const size_t entry_memory = iter->second.first.MemoryUsage() + kHashMapNodeOverhead;
-  total_memory_bytes_ -= entry_memory;
-  stats_.current_entries--;
-  stats_.current_memory_bytes = total_memory_bytes_;
-  if (reason == EraseReason::kStaleEntry) {
-    stats_.stale_entry_removals++;
-  } else if (reason == EraseReason::kDeferredInvalidation) {
-    stats_.invalidations_deferred++;
-  }
-  RemoveTableIndexEntryLocked(key, iter->second.first.metadata.table);
-  cache_map_.erase(iter);
+  RemoveEntryLocked(iter, reason, evicted_entries);
   return true;
 }
 
@@ -740,8 +702,11 @@ void QueryCache::RemoveEntryLocked(decltype(cache_map_)::iterator iter, RemovalR
     case RemovalReason::kInvalidated:
       stats_.invalidations_deferred++;
       break;
+    case RemovalReason::kStaleEntry:
+      stats_.stale_entry_removals++;
+      break;
     case RemovalReason::kTableClear:
-      // No additional counter (existing behavior)
+    case RemovalReason::kAdmissionRollback:
       break;
   }
 
@@ -893,39 +858,19 @@ void QueryCache::RefreshLRU() {
     }
     refresh_cursor_key_ = cursor == lru_list_.end() ? std::nullopt : std::optional<CacheKey>(*cursor);
 
-    // Queue overflow can drop deferred Step 2 erasure. The invalidated flag is
-    // authoritative, so the periodic scan purges such entries instead of
-    // leaving a permanently-missing duplicate key resident until TTL expiry.
-    for (const auto& identity : invalidated_entries) {
-      auto iter = cache_map_.find(identity.key);
-      if (iter != cache_map_.end() && iter->second.first.metadata.entry_generation == identity.generation) {
-        RemoveEntryLocked(iter, RemovalReason::kInvalidated, &evicted_entries);
+    const auto remove_all = [&](const std::unordered_set<CacheEntryIdentity>& identities, RemovalReason reason) {
+      for (const auto& identity : identities) {
+        auto iter = cache_map_.find(identity.key);
+        if (iter != cache_map_.end() && iter->second.first.metadata.entry_generation == identity.generation) {
+          RemoveEntryLocked(iter, reason, &evicted_entries);
+        }
       }
-    }
-
-    // Remove Lookup-detected expired entries (stats already counted by Lookup)
-    for (const auto& identity : lookup_expired_entries) {
-      auto iter = cache_map_.find(identity.key);
-      if (iter != cache_map_.end() && iter->second.first.metadata.entry_generation == identity.generation) {
-        RemoveEntryLocked(iter, RemovalReason::kTTLExpiredAlreadyCounted, &evicted_entries);
-      }
-    }
-
-    // Remove scan-detected expired entries (stats not yet counted)
-    for (const auto& identity : scan_expired_entries) {
-      auto iter = cache_map_.find(identity.key);
-      if (iter != cache_map_.end() && iter->second.first.metadata.entry_generation == identity.generation) {
-        RemoveEntryLocked(iter, RemovalReason::kTTLExpired, &evicted_entries);
-      }
-    }
-
-    // Remove decompression-failed entries (stats already counted by Lookup)
-    for (const auto& identity : decomp_failed_entries) {
-      auto iter = cache_map_.find(identity.key);
-      if (iter != cache_map_.end() && iter->second.first.metadata.entry_generation == identity.generation) {
-        RemoveEntryLocked(iter, RemovalReason::kDecompressionFailureAlreadyCounted, &evicted_entries);
-      }
-    }
+    };
+    // A queue overflow drops the deferred erase of an invalidated entry; the scan purges it here.
+    remove_all(invalidated_entries, RemovalReason::kInvalidated);
+    remove_all(lookup_expired_entries, RemovalReason::kTTLExpiredAlreadyCounted);
+    remove_all(scan_expired_entries, RemovalReason::kTTLExpired);
+    remove_all(decomp_failed_entries, RemovalReason::kDecompressionFailureAlreadyCounted);
 
     // Defensive resync: RemoveEntryLocked / Insert / Erase all keep
     // stats_.current_memory_bytes in sync with total_memory_bytes_ on each

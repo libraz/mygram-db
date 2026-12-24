@@ -180,7 +180,9 @@ enum class RemovalReason : std::uint8_t {
   kTTLExpiredAlreadyCounted,            ///< TTL expired, stats already counted by Lookup
   kDecompressionFailureAlreadyCounted,  ///< Decompression failed, stats already counted by Lookup
   kInvalidated,
-  kTableClear
+  kTableClear,        ///< Counted once per clear by the caller
+  kStaleEntry,        ///< Erased by a caller that found the payload stale
+  kAdmissionRollback  ///< Insert undone; not counted
 };
 
 /**
@@ -330,11 +332,10 @@ class QueryCache {
   bool MarkInvalidated(const CacheEntryIdentity& identity);
 
   /**
-   * @brief Erase cache entry (Step 2: deferred)
-   * @param key Cache key
+   * @brief Erase one exact entry incarnation as stale and fire the eviction callbacks
+   * @param identity Exact entry incarnation
    * @return true if entry was found and erased
    */
-  bool Erase(const CacheKey& key);
   bool Erase(const CacheEntryIdentity& identity);
 
   /**
@@ -520,21 +521,13 @@ class QueryCache {
   bool CorruptEntryForTest(const CacheKey& key);
 
  private:
-  enum class EraseReason : std::uint8_t {
-    kStaleEntry,
-    kDeferredInvalidation,
-    kAdmissionRollback,
-  };
-
   /**
-   * @brief Shared single-entry erase path; callback delivery happens after unlock.
-   * @param identity Optional exact incarnation. Null erases the current key.
-   * @param reason Statistics to attribute the removal to.
-   * @param callback_identity Receives the removed identity only when callbacks
-   *                          should be fired by the caller.
+   * @brief Remove one exact entry incarnation under the exclusive lock.
+   * @param[out] evicted_entries If non-null, receives the identity to report after unlock
+   * @return true if the entry was resident
    */
-  bool EraseInternal(const CacheKey& key, const CacheEntryIdentity* identity, EraseReason reason,
-                     std::optional<CacheEntryIdentity>& callback_identity);
+  bool EraseIdentity(const CacheEntryIdentity& identity, RemovalReason reason,
+                     std::vector<CacheEntryIdentity>* evicted_entries);
 
   // LRU list: most recently used at front
   std::list<CacheKey> lru_list_;
