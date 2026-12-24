@@ -93,7 +93,6 @@ mygramdb_add_split_gtests(query_cache_test
   RESOURCE_LOCK cache_state
   SLOW_TIMEOUT 30
   CONCURRENCY_TESTS
-    QueryCacheTest.LRUEviction
     QueryCacheTest.ConcurrentAccess
     QueryCacheTest.ConcurrentLookupAndErase
     QueryCacheTest.LockUpgradeRaceCondition
@@ -102,22 +101,12 @@ mygramdb_add_split_gtests(query_cache_test
     QueryCacheTest.ABAProofLockUpgrade
     QueryCacheTest.ConcurrentLookupEvictionABA
     QueryCacheTest.Bug0070_ConcurrentLookupsNoLockUpgrade
-    QueryCacheTest.Bug0070_ApproximateLRUStillEvictsOldEntries
-    QueryCacheTest.Bug0070_AccessCountIncrement
-    QueryCacheTest.RefreshLRUStatsAlwaysUpdated
     QueryCacheTest.ConcurrentSetMinQueryCostAndSetTtlWithLookupInsert
-    QueryCacheTest.EvictionCallbackFiresWithoutHoldingCacheLock
-    QueryCacheTest.StaleLruCounterStartsAtZeroAndStaysZeroUnderNormalOps
-    QueryCacheTest.EvictionCallbackCanCallGetMetadataWithoutDeadlock
   SLOW_TESTS
-    QueryCacheTest.LRUEviction
     QueryCacheTest.ConcurrentLookupAndErase
     QueryCacheTest.ConcurrentLookupsNoMetadataCorruption
     QueryCacheTest.ConcurrentLookupEvictionABA
     QueryCacheTest.Bug0070_ConcurrentLookupsNoLockUpgrade
-    QueryCacheTest.Bug0070_ApproximateLRUStillEvictsOldEntries
-    QueryCacheTest.Bug0070_AccessCountIncrement
-    QueryCacheTest.RefreshLRUStatsAlwaysUpdated
     QueryCacheTest.ConcurrentSetMinQueryCostAndSetTtlWithLookupInsert
 )
 
@@ -152,6 +141,35 @@ mygramdb_add_split_gtests(query_cache_ttl_test
     QueryCacheTest.TTLExpirationCountedOnceWhenPendingSetIsFull
     QueryCacheTest.TTLExpiredIncrementsTTLExpiredCounter
     QueryCacheTest.TTLExpiredWithMetadataIncrementsTTLExpiredCounter
+)
+
+# Eviction, its callback and the LRU refresh
+add_executable(query_cache_eviction_test
+  query_cache_eviction_test.cpp
+)
+
+target_link_libraries(query_cache_eviction_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+mygramdb_add_split_gtests(query_cache_eviction_test
+  SOURCE query_cache_eviction_test.cpp
+  RESOURCE_LOCK cache_state
+  SLOW_TIMEOUT 30
+  CONCURRENCY_TESTS
+    QueryCacheTest.LRUEviction
+    QueryCacheTest.Bug0070_ApproximateLRUStillEvictsOldEntries
+    QueryCacheTest.Bug0070_AccessCountIncrement
+    QueryCacheTest.RefreshLRUStatsAlwaysUpdated
+    QueryCacheTest.EvictionCallbackFiresWithoutHoldingCacheLock
+    QueryCacheTest.StaleLruCounterStartsAtZeroAndStaysZeroUnderNormalOps
+    QueryCacheTest.EvictionCallbackCanCallGetMetadataWithoutDeadlock
+  SLOW_TESTS
+    QueryCacheTest.LRUEviction
+    QueryCacheTest.Bug0070_ApproximateLRUStillEvictsOldEntries
+    QueryCacheTest.Bug0070_AccessCountIncrement
+    QueryCacheTest.RefreshLRUStatsAlwaysUpdated
 )
 
 # CacheManager test
