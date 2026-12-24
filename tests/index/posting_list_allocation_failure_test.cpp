@@ -15,7 +15,9 @@ thread_local bool g_fail_allocations = false;
 
 }  // namespace
 
-void* operator new(size_t size) {
+// Not inlined, nor are the deletes below: GCC would pair malloc() with operator delete, or operator new with free(),
+// and warn of a mismatch.
+[[gnu::noinline]] void* operator new(size_t size) {
   void* ptr = g_fail_allocations ? nullptr : std::malloc(size == 0 ? 1 : size);
   if (ptr == nullptr) {
     throw std::bad_alloc();
@@ -23,7 +25,6 @@ void* operator new(size_t size) {
   return ptr;
 }
 
-// Not inlined: GCC would see free() on a pointer from operator new and warn of a mismatch.
 [[gnu::noinline]] void operator delete(void* ptr) noexcept {
   std::free(ptr);
 }
