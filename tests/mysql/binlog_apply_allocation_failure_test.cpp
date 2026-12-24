@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <cstdlib>
 #include <new>
+#include <string>
+#include <vector>
 
 #include "binlog_test_fixtures.h"
 
@@ -19,12 +21,13 @@ namespace {
 constexpr size_t kFilterValueLength = 40000;
 constexpr size_t kPrimaryKeyLength = 50000;
 constexpr size_t kAllocationSlack = 64;
+/// N-gram size of the tests that fail inside the index, so that a term is told from every other allocation by its
+/// size. One below a multiple of 16, which no standard library rounds further.
+constexpr size_t kLongTermLength = 10015;
 
 /// Only allocations of this size range count.
 std::atomic<size_t> g_smallest_failing{0};
 std::atomic<size_t> g_largest_failing{0};
-/// Size of the first allocation since it was last zero.
-std::atomic<size_t> g_first_size{0};
 /// Counted allocations still allowed before exactly one fails; negative never fails.
 std::atomic<int64_t> g_allowance{-1};
 /// Whether every allocation of any size fails once the counted one did.
@@ -43,6 +46,22 @@ constexpr SizeRange StringOfLength(size_t length) {
   return {length + 1, length + kAllocationSlack};
 }
 
+/// The strings of long terms. Hash tables must not be hit: one whose growth failed cannot be destroyed.
+constexpr SizeRange kLongTerms = {kLongTermLength + 1, kLongTermLength + 1};
+
+/// @p text padded to one term of @p term_length for each of its bigrams.
+std::string PadToTerms(const std::string& text, size_t term_length) {
+  return std::string(term_length - 2, text.front()) + text;
+}
+
+std::vector<std::string> TermsOf(const std::string& padded_text, size_t term_length) {
+  std::vector<std::string> terms;
+  for (size_t i = 0; i + term_length <= padded_text.size(); ++i) {
+    terms.push_back(padded_text.substr(i, term_length));
+  }
+  return terms;
+}
+
 void FailAllocation(SizeRange sizes, int64_t allowance) {
   g_smallest_failing = sizes.smallest;
   g_largest_failing = sizes.largest;
@@ -54,8 +73,6 @@ bool ShouldFail(size_t size) noexcept {
   if (failing_thread != nullptr && failing_thread != &t_thread_mark) {
     return false;
   }
-  size_t unset = 0;
-  g_first_size.compare_exchange_strong(unset, size);
   if (g_memory_stays_exhausted.load() && g_allowance.load() == -1) {
     return true;
   }
@@ -91,16 +108,14 @@ void operator delete(void* ptr, size_t) noexcept {
 #include <map>
 #include <memory>
 #include <mutex>
-#include <string>
 #include <thread>
 #include <unordered_map>
 #include <utility>
-#include <vector>
 
 #include "cache/cache_key.h"
 #include "cache/cache_manager.h"
 #include "fake_mysql_server.h"
-#include "index/posting_list.h"
+#include "index/index.h"
 #include "mysql/binlog_event_processor.h"
 #include "query/query_normalizer.h"
 #include "server/sync_operation_manager.h"
@@ -110,13 +125,13 @@ using namespace binlog_test;
 
 namespace {
 
-/// Exactly what the index allocates for a term it has not seen. A wider range
-/// would also hit hash tables, which cannot be destroyed after a failed growth.
-SizeRange NewPostingList() {
-  g_first_size = 0;
-  const auto posting = std::make_shared<index::PostingList>();
-  const size_t size = g_first_size.load();
-  return {size, size};
+/// Allocations of @p sizes that @p run makes.
+template <typename Run>
+int64_t CountAllocations(SizeRange sizes, Run run) {
+  constexpr int64_t kEnough = 1000000;
+  FailAllocation(sizes, kEnough);
+  run();
+  return kEnough - g_allowance.exchange(-1);
 }
 
 constexpr const char* kAppliedGtid = "ffffffff-0000-0000-0000-000000000001:1";
@@ -196,6 +211,9 @@ TEST_F(BinlogApplyAllocationFailureTest, AKeyChangeWhoseFiltersCannotBeCopiedSto
  */
 class BinlogApplyReplayTest : public BinlogReaderFixture {
  protected:
+  explicit BinlogApplyReplayTest(size_t term_length = 2)
+      : term_length_(term_length), index_(static_cast<int>(term_length)) {}
+
   static constexpr const char* kNeighbourText = "neighbour";
   static constexpr const char* kOldText = "qrstuv";
   static constexpr const char* kNewText = "xyzw";
@@ -233,7 +251,7 @@ class BinlogApplyReplayTest : public BinlogReaderFixture {
     index_.Clear();
     doc_store_.Clear();
     stats_.Reset();
-    ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "neighbour", 1, kNeighbourText)));
+    ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "neighbour", 1, Text(kNeighbourText))));
   }
 
   bool Apply(const BinlogEvent& event, cache::CacheManager* cache_manager = nullptr) {
@@ -245,13 +263,8 @@ class BinlogApplyReplayTest : public BinlogReaderFixture {
     }
   }
 
-  static std::vector<std::string> Bigrams(const std::string& text) {
-    std::vector<std::string> bigrams;
-    for (size_t i = 0; i + 1 < text.size(); ++i) {
-      bigrams.push_back(text.substr(i, 2));
-    }
-    return bigrams;
-  }
+  std::string Text(const std::string& text) const { return PadToTerms(text, term_length_); }
+  std::vector<std::string> Terms(const std::string& text) const { return TermsOf(Text(text), term_length_); }
 
   TableState Observe(const std::string& primary_key) {
     TableState state{};
@@ -261,7 +274,7 @@ class BinlogApplyReplayTest : public BinlogReaderFixture {
       }
     }
     for (const char* text : {kNeighbourText, kOldText, kNewText}) {
-      for (const std::string& term : Bigrams(text)) {
+      for (const std::string& term : Terms(text)) {
         for (const DocId doc_id : index_.SearchOr({term})) {
           state.postings[term].push_back(doc_store_.GetPrimaryKey(doc_id).value_or("no such document"));
         }
@@ -311,29 +324,36 @@ class BinlogApplyReplayTest : public BinlogReaderFixture {
     EXPECT_LT(failures, kMaxFailures);
   }
 
-  /// Apply @p event with one allocation of @p sizes failing and none succeeding after it.
-  void ApplyWithMemoryGone(SizeRange sizes, const BinlogEvent& event) {
+  /// Apply @p event with memory gone from the allocation of @p sizes after the first @p allowance ones.
+  void ApplyWithMemoryGone(SizeRange sizes, int64_t allowance, const BinlogEvent& event) {
     g_memory_stays_exhausted = true;
-    FailAllocation(sizes, 0);
+    FailAllocation(sizes, allowance);
     static_cast<void>(Apply(event));
   }
 
+  const size_t term_length_;
+  index::Index index_;  ///< In place of the fixture's, whose terms are bigrams
   server::BM25Stats stats_;
+};
+
+class BinlogApplyLongTermTest : public BinlogApplyReplayTest {
+ protected:
+  BinlogApplyLongTermTest() : BinlogApplyReplayTest(kLongTermLength) {}
 };
 
 TEST_F(BinlogApplyReplayTest, ACleanApplyIsStoredSearchableAndCounted) {
   ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, kNewText)));
   const TableState state = Observe("1");
   EXPECT_EQ(state.stored_texts.at("1"), kNewText);
-  for (const std::string& term : Bigrams(kNewText)) {
+  for (const std::string& term : Terms(kNewText)) {
     EXPECT_EQ(state.postings.at(term), std::vector<std::string>{"1"}) << term;
   }
   EXPECT_EQ(state.counted_documents, 2U);
   EXPECT_EQ(state.counted_length, std::string(kNeighbourText).size() + std::string(kNewText).size());
 }
 
-TEST_F(BinlogApplyReplayTest, AnInsertCutShortInTheIndexIsUndoneAndReplays) {
-  CutShortEverywhere(NewPostingList(), MakeEvent(BinlogEventType::INSERT, "1", 1, kNewText), [] {});
+TEST_F(BinlogApplyLongTermTest, AnInsertCutShortInTheIndexIsUndoneAndReplays) {
+  CutShortEverywhere(kLongTerms, MakeEvent(BinlogEventType::INSERT, "1", 1, Text(kNewText)), [] {});
 }
 
 TEST_F(BinlogApplyReplayTest, AnInsertCutShortInTheStoreIsUndoneAndReplays) {
@@ -342,9 +362,9 @@ TEST_F(BinlogApplyReplayTest, AnInsertCutShortInTheStoreIsUndoneAndReplays) {
                      [] {});
 }
 
-TEST_F(BinlogApplyReplayTest, AnUpdateCutShortInTheIndexIsUndoneAndReplays) {
-  CutShortEverywhere(NewPostingList(), MakeEvent(BinlogEventType::UPDATE, "1", 1, kNewText),
-                     [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, kOldText))); });
+TEST_F(BinlogApplyLongTermTest, AnUpdateCutShortInTheIndexIsUndoneAndReplays) {
+  CutShortEverywhere(kLongTerms, MakeEvent(BinlogEventType::UPDATE, "1", 1, Text(kNewText)),
+                     [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, Text(kOldText)))); });
 }
 
 TEST_F(BinlogApplyReplayTest, AnUpdateCutShortInTheStoreIsUndoneAndReplays) {
@@ -364,26 +384,32 @@ TEST_F(BinlogApplyReplayTest, ADeleteCutShortInTheStoreIsUndoneAndReplays) {
  * @brief Postings of a text the store never kept cannot be put back: after the
  *        failure the row is stored but found by neither text, until the replay.
  */
-TEST_F(BinlogApplyReplayTest, AnUpdateOfARowWithoutStoredTextIsNotFoundUntilTheReplay) {
-  doc_store_.SetStoreTexts(false);
-  ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(MakeEvent(BinlogEventType::INSERT, "1", 1, kOldText), index_,
-                                                 doc_store_, table_config_, config::MysqlConfig{}, nullptr, nullptr,
-                                                 nullptr));
-  doc_store_.SetStoreTexts(true);
-  const BinlogEvent update = MakeEvent(BinlogEventType::UPDATE, "1", 1, kNewText);
+TEST_F(BinlogApplyLongTermTest, AnUpdateOfARowWithoutStoredTextIsNotFoundUntilTheReplay) {
+  const BinlogEvent update = MakeEvent(BinlogEventType::UPDATE, "1", 1, Text(kNewText));
+  const auto store_without_text = [this] {
+    StartOver();
+    doc_store_.SetStoreTexts(false);
+    ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(MakeEvent(BinlogEventType::INSERT, "1", 1, Text(kOldText)), index_,
+                                                   doc_store_, table_config_, config::MysqlConfig{}, nullptr, nullptr,
+                                                   nullptr));
+    doc_store_.SetStoreTexts(true);
+  };
+  store_without_text();
+  const int64_t terms = CountAllocations(kLongTerms, [&] { ASSERT_TRUE(Apply(update)); });
+  store_without_text();
 
-  FailAllocation(NewPostingList(), 1);
+  FailAllocation(kLongTerms, terms - 1);  // The index's copy of the last new term.
   EXPECT_FALSE(Apply(update));
   ASSERT_EQ(g_allowance.load(), -1) << "the injected failure was not reached";
   EXPECT_TRUE(doc_store_.GetDocId("1").has_value());
-  EXPECT_TRUE(index_.SearchOr(Bigrams(kOldText)).empty());
-  EXPECT_TRUE(index_.SearchOr(Bigrams(kNewText)).empty());
+  EXPECT_TRUE(index_.SearchOr(Terms(kOldText)).empty());
+  EXPECT_TRUE(index_.SearchOr(Terms(kNewText)).empty());
   EXPECT_EQ(stats_.doc_count.load(), 1U);
 
   EXPECT_TRUE(Apply(update));
   const TableState replayed = Observe("1");
-  EXPECT_EQ(replayed.stored_texts.at("1"), kNewText);
-  EXPECT_EQ(index_.SearchAnd(Bigrams(kNewText)), std::vector<DocId>{*doc_store_.GetDocId("1")});
+  EXPECT_EQ(replayed.stored_texts.at("1"), Text(kNewText));
+  EXPECT_EQ(index_.SearchAnd(Terms(kNewText)), std::vector<DocId>{*doc_store_.GetDocId("1")});
   EXPECT_EQ(replayed.counted_documents, 2U);
 }
 
@@ -508,20 +534,29 @@ TEST_F(BinlogApplyCacheDeathTest, AClearThatFailsEndsTheProcess) {
   EXPECT_EXIT(apply_with_memory_gone_at_the_invalidation(), ::testing::KilledBySignal(SIGABRT), "");
 }
 
-using BinlogApplyReplayDeathTest = BinlogApplyReplayTest;
+using BinlogApplyReplayDeathTest = BinlogApplyLongTermTest;
 
 TEST_F(BinlogApplyReplayDeathTest, AnUndoThatFailsEndsTheProcess) {
   const auto aborts = ::testing::KilledBySignal(SIGABRT);
   const std::string primary_key(kPrimaryKeyLength, 'k');
-  ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, kOldText)));
-  ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, primary_key, 1, kOldText)));
-  const SizeRange posting_list = NewPostingList();
-  const BinlogEvent insert = MakeEvent(BinlogEventType::INSERT, "2", 1, kNewText);
-  const BinlogEvent update = MakeEvent(BinlogEventType::UPDATE, "1", 1, kNewText);
-  const BinlogEvent remove = MakeEvent(BinlogEventType::DELETE, primary_key, 1, kOldText);
-  EXPECT_EXIT(ApplyWithMemoryGone(posting_list, insert), aborts, "");
-  EXPECT_EXIT(ApplyWithMemoryGone(posting_list, update), aborts, "");
-  EXPECT_EXIT(ApplyWithMemoryGone(StringOfLength(kPrimaryKeyLength), remove), aborts, "");
+  const auto store_two_rows = [&] {
+    StartOver();
+    ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, Text(kOldText))));
+    ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, primary_key, 1, Text(kOldText))));
+  };
+  const auto last_term_of = [&](const BinlogEvent& event) {
+    store_two_rows();
+    return CountAllocations(kLongTerms, [&] { ASSERT_TRUE(Apply(event)); }) - 1;
+  };
+  const BinlogEvent insert = MakeEvent(BinlogEventType::INSERT, "2", 1, Text(kNewText));
+  const BinlogEvent update = MakeEvent(BinlogEventType::UPDATE, "1", 1, Text(kNewText));
+  const BinlogEvent remove = MakeEvent(BinlogEventType::DELETE, primary_key, 1, Text(kOldText));
+  const int64_t last_of_insert = last_term_of(insert);
+  const int64_t last_of_update = last_term_of(update);
+  store_two_rows();
+  EXPECT_EXIT(ApplyWithMemoryGone(kLongTerms, last_of_insert, insert), aborts, "");
+  EXPECT_EXIT(ApplyWithMemoryGone(kLongTerms, last_of_update, update), aborts, "");
+  EXPECT_EXIT(ApplyWithMemoryGone(StringOfLength(kPrimaryKeyLength), 0, remove), aborts, "");
 }
 
 /**
@@ -529,14 +564,19 @@ TEST_F(BinlogApplyReplayDeathTest, AnUndoThatFailsEndsTheProcess) {
  */
 TEST(SnapshotBuildAllocationFailureTest, ASyncCutShortInTheIndexLeavesTheLiveTableUntouched) {
   using Row = std::vector<std::optional<std::string>>;
-  constexpr size_t kSnapshotTerms = 10;
-  constexpr const char* kLiveText = "live";
+  const auto padded = [](const char* text) { return PadToTerms(text, kLongTermLength); };
+  const std::string live_text = padded("live");
+  const std::vector<std::string> live_terms = TermsOf(live_text, kLongTermLength);
+  std::vector<std::string> snapshot_terms = TermsOf(padded("abcdef"), kLongTermLength);
+  for (auto& term : TermsOf(padded("uvwxyz"), kLongTermLength)) {
+    snapshot_terms.push_back(std::move(term));
+  }
   mygramdb::mysql::testing::FakeMysqlServer::Session session;
   session.answers = {{"@@GLOBAL.gtid_mode", {Row{"ON"}}},
                      {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
                      {"IS_NULLABLE", {Row{"NO"}}},
                      {"@@GLOBAL.gtid_executed", {Row{kAppliedGtid}}},
-                     {"ORDER BY", {Row{"1", "abcdef"}, Row{"2", "uvwxyz"}}, {"id", "content"}}};
+                     {"ORDER BY", {Row{"1", padded("abcdef")}, Row{"2", padded("uvwxyz")}}, {"id", "content"}}};
   mygramdb::mysql::testing::FakeMysqlServer source({session});
 
   config::Config config;
@@ -546,59 +586,66 @@ TEST(SnapshotBuildAllocationFailureTest, ASyncCutShortInTheIndexLeavesTheLiveTab
   config.mysql.database = "app";
   config.replication.enable = false;
 
-  server::TableContext table;
-  table.name = "articles";
-  table.config.name = "articles";
-  table.config.database = "app";
-  table.config.primary_key = "id";
-  table.config.text_source.column = "content";
-  table.index = std::make_unique<index::Index>(2);
-  table.doc_store = std::make_unique<storage::DocumentStore>();
-  ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(BinlogEvent::CreateInsert("articles", "1", kLiveText, kAppliedGtid),
-                                                 *table.index, *table.doc_store, table.config, config.mysql, nullptr,
-                                                 nullptr, &table.bm25_stats));
-  const std::vector<DocId> live_result = table.index->SearchAnd({"li", "iv", "ve"});
-  ASSERT_EQ(live_result.size(), 1U);
-
-  const std::unordered_map<std::string, server::TableContext*> tables = {{"articles", &table}};
-  server::SyncOperationManager manager(tables, &config, nullptr);
-  const SizeRange posting_list = NewPostingList();
-
-  constexpr int64_t kMaxFailures = 500;
-  size_t memory_failures = 0;
-  int64_t failures = 0;
-  for (; failures < kMaxFailures; ++failures) {
-    SCOPED_TRACE("allocation " + std::to_string(failures));
-    manager.SetBeforeWorkerStartHookForTest([posting_list, failures] {
+  const auto set_up_live_table = [&](server::TableContext& table) {
+    table.name = "articles";
+    table.config.name = "articles";
+    table.config.database = "app";
+    table.config.primary_key = "id";
+    table.config.text_source.column = "content";
+    table.index = std::make_unique<index::Index>(static_cast<int>(kLongTermLength));
+    table.doc_store = std::make_unique<storage::DocumentStore>();
+    ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(BinlogEvent::CreateInsert("articles", "1", live_text, kAppliedGtid),
+                                                   *table.index, *table.doc_store, table.config, config.mysql, nullptr,
+                                                   nullptr, &table.bm25_stats));
+  };
+  const auto sync = [](server::SyncOperationManager& manager, int64_t allowance) {
+    manager.SetBeforeWorkerStartHookForTest([allowance] {
       g_failing_thread = &t_thread_mark;
-      FailAllocation(posting_list, failures);
+      FailAllocation(kLongTerms, allowance);
     });
     ASSERT_TRUE(manager.StartSync("articles"));
     ASSERT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
-    const bool reached = g_allowance.exchange(-1) == -1;
     g_failing_thread = nullptr;
+  };
+
+  // The control: with memory to spare the SYNC replaces the table.
+  constexpr int64_t kEnough = 1000000;
+  server::TableContext control;
+  ASSERT_NO_FATAL_FAILURE(set_up_live_table(control));
+  const std::unordered_map<std::string, server::TableContext*> control_tables = {{"articles", &control}};
+  server::SyncOperationManager control_manager(control_tables, &config, nullptr);
+  ASSERT_NO_FATAL_FAILURE(sync(control_manager, kEnough));
+  const int64_t copies = kEnough - g_allowance.exchange(-1);
+  ASSERT_EQ(control.doc_store->Size(), 2U) << control_manager.GetSyncStatus();
+  EXPECT_TRUE(control.index->SearchOr(live_terms).empty());
+
+  server::TableContext table;
+  ASSERT_NO_FATAL_FAILURE(set_up_live_table(table));
+  const std::vector<DocId> live_result = table.index->SearchAnd(live_terms);
+  ASSERT_EQ(live_result.size(), 1U);
+  const std::unordered_map<std::string, server::TableContext*> tables = {{"articles", &table}};
+  server::SyncOperationManager manager(tables, &config, nullptr);
+
+  // The new terms of the index are the last ones copied. An earlier copy is made into a hash table's slot, and a
+  // failure there leaves that table unusable.
+  const auto new_terms = static_cast<int64_t>(snapshot_terms.size());
+  ASSERT_GT(copies, new_terms);
+  for (int64_t failures = copies - new_terms; failures < copies; ++failures) {
+    SCOPED_TRACE("allocation " + std::to_string(failures));
+    ASSERT_NO_FATAL_FAILURE(sync(manager, failures));
+    ASSERT_EQ(g_allowance.exchange(-1), -1) << "the injected failure was not reached";
     const std::string status = manager.GetSyncStatus();
-    if (!reached) {
-      EXPECT_NE(status.find("status=COMPLETED rows=2"), std::string::npos) << status;
-      break;
-    }
     ASSERT_NE(status.find("status=FAILED"), std::string::npos) << status;
-    memory_failures += status.find("bad_alloc") != std::string::npos ? 1 : 0;
+    EXPECT_NE(status.find("bad_alloc"), std::string::npos) << status;
 
-    EXPECT_EQ(table.index->SearchAnd({"li", "iv", "ve"}), live_result);
-    EXPECT_TRUE(table.index->SearchOr({"ab", "bc", "cd", "de", "ef", "uv", "vw", "wx", "xy", "yz"}).empty());
-    EXPECT_EQ(table.index->TermCount(), 3U);
+    EXPECT_EQ(table.index->SearchAnd(live_terms), live_result);
+    EXPECT_TRUE(table.index->SearchOr(snapshot_terms).empty());
+    EXPECT_EQ(table.index->TermCount(), live_terms.size());
     EXPECT_EQ(table.doc_store->Size(), 1U);
-    EXPECT_EQ(table.doc_store->GetNormalizedText(live_result.front()), kLiveText);
+    EXPECT_EQ(table.doc_store->GetNormalizedText(live_result.front()), live_text);
     EXPECT_EQ(table.bm25_stats.doc_count.load(), 1U);
-    EXPECT_EQ(table.bm25_stats.total_doc_length.load(), std::string(kLiveText).size());
+    EXPECT_EQ(table.bm25_stats.total_doc_length.load(), live_text.size());
   }
-  EXPECT_LT(failures, kMaxFailures);
-  EXPECT_GE(memory_failures, kSnapshotTerms) << "the index step was not cut short at every term";
-
-  // The control: the same SYNC with memory to spare replaces the table.
-  EXPECT_EQ(table.doc_store->Size(), 2U);
-  EXPECT_TRUE(table.index->SearchOr({"li", "iv", "ve"}).empty());
 }
 
 }  // namespace

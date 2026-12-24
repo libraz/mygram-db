@@ -4,7 +4,7 @@
  *
  * Every statement is acknowledged with OK except the ones a session script
  * overrides, so a test can cut a connection at an exact statement, or answer
- * it with rows, without a live source. The account must use an empty password.
+ * it with rows, without a live source. Connections are served concurrently. The account must use an empty password.
  */
 
 #pragma once
@@ -70,6 +70,9 @@ class FakeMysqlServer {
   ~FakeMysqlServer() {
     stop_.store(true);
     thread_.join();
+    for (auto& session : session_threads_) {
+      session.join();
+    }
     ::close(listen_fd_);
   }
 
@@ -174,7 +177,14 @@ class FakeMysqlServer {
   }
 
   static void AppendText(std::string& payload, const std::string& text) {
-    payload.push_back(static_cast<char>(text.size()));  // length-encoded, below 251 bytes
+    // Length-encoded, up to 65535 bytes.
+    if (text.size() >= 251) {
+      payload.push_back('\xFC');
+      payload.push_back(static_cast<char>(text.size() & 0xFF));
+      payload.push_back(static_cast<char>(text.size() >> 8));
+    } else {
+      payload.push_back(static_cast<char>(text.size()));
+    }
     payload += text;
   }
 
@@ -219,8 +229,11 @@ class FakeMysqlServer {
       ::setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &enabled, sizeof(enabled));
 #endif
       const size_t index = accepted_.fetch_add(1);
-      ServeSession(client, sessions_[index < sessions_.size() ? index : sessions_.size() - 1]);
-      ::close(client);
+      const Session& session = sessions_[index < sessions_.size() ? index : sessions_.size() - 1];
+      session_threads_.emplace_back([this, client, &session]() {
+        ServeSession(client, session);
+        ::close(client);
+      });
     }
   }
 
@@ -276,6 +289,7 @@ class FakeMysqlServer {
   std::atomic<size_t> accepted_{0};
   mutable std::mutex mutex_;
   std::vector<std::string> statements_;
+  std::vector<std::thread> session_threads_;  ///< Used by thread_ until it is joined
   std::thread thread_;
 };
 
