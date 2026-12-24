@@ -535,8 +535,8 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
   auto converted_contexts = ctx_.table_catalog->GetDumpableContexts();
 
   // Taken right before the live tables are replaced, so that statistics answer
-  // while the dump is read, and held through state replacement, replay-fence reset,
-  // cache invalidation, BM25 rebuild and replication restart. The loading flag refuses requests.
+  // while the dump is read, and held until the cache is cleared and the BM25 statistics match: a request that
+  // passed the loading flag before it was set would otherwise mix the old and the new contents.
   std::vector<std::unique_lock<std::shared_mutex>> generation_locks;
   generation_locks.reserve(ctx_.table_catalog->GetTables().size());
 
@@ -680,6 +680,9 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
       ctx_.initial_data.MarkTableInitialized(table_name);
     }
   }
+
+  // The restart below waits for MySQL, and the replication worker it starts takes these locks.
+  generation_locks.clear();
 
 #ifdef USE_MYSQL
   if (result) {

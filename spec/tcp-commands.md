@@ -910,8 +910,8 @@ tables: the command answers `ERROR 6027`, its message ending in `server is shutt
 tables keep their previous contents (`src/server/handlers/dump_handler.cpp`). `INFO`, `GET /info`,
 `GET /metrics` and `GET /health/detail` answer from the previous contents while the dump is read,
 checked and converted; they can wait from the replacement of the tables until the BM25 statistics
-are rebuilt and replication is restarted. `GET /health`, `GET /health/live` and `GET /health/ready`
-do not wait for a load.
+are rebuilt, but not for the restart of replication. `GET /health`, `GET /health/live` and
+`GET /health/ready` do not wait for a load.
 
 **While a save runs.** A server shutdown cancels a `DUMP SAVE` or an automatic snapshot that has
 not yet put its file in place: the temporary file is removed, a dump already at that path stays as

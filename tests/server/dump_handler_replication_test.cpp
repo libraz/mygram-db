@@ -11,14 +11,17 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "dump_handler_test_fixture.h"
 #include "mock_binlog_reader.h"
+#include "server/handlers/search_handler.h"
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v2.h"
 
@@ -714,6 +717,41 @@ TEST_F(DumpHandlerGtidTest, LoadingFlagActiveDuringReplicationRestart) {
 
   // Verify flag is false after successful completion
   EXPECT_FALSE(dump_load_in_progress_);
+}
+
+TEST_F(DumpHandlerGtidTest, TableLockIsFreeDuringReplicationRestart) {
+  mock_binlog_reader_->SetGtidForTest("uuid:44445");
+  mock_binlog_reader_->SetRunningForTest(true);
+  query::Query save_query;
+  save_query.type = query::QueryType::DUMP_SAVE;
+  save_query.filepath = test_filepath_;
+  ASSERT_EQ(handler_->Handle(save_query, conn_ctx_).find("OK SAVED"), 0U);
+
+  bool lock_free_at_start = false;
+  std::string search_response_at_start;
+  mock_binlog_reader_->SetRunningForTest(true);
+  mock_binlog_reader_->ResetTestFlags();
+  mock_binlog_reader_->SetOnStart([&] {
+    // Statistics take the lock from another thread
+    std::thread([&] {
+      const std::shared_lock<std::shared_mutex> lock(*table_ctx_->generation_mutex, std::try_to_lock);
+      lock_free_at_start = lock.owns_lock();
+    }).join();
+    query::Query search_query;
+    search_query.type = query::QueryType::SEARCH;
+    search_query.table = "test_table";
+    search_query.search_text = "test";
+    search_response_at_start = SearchHandler(*handler_ctx_).Handle(search_query, conn_ctx_);
+  });
+
+  query::Query load_query;
+  load_query.type = query::QueryType::DUMP_LOAD;
+  load_query.filepath = test_filepath_;
+  const std::string response = handler_->Handle(load_query, conn_ctx_);
+  EXPECT_EQ(response.find("OK LOADED"), 0U) << response;
+  ASSERT_TRUE(mock_binlog_reader_->WasStartCalled());
+  EXPECT_TRUE(lock_free_at_start) << "INFO and the metrics would wait for the MySQL connection";
+  EXPECT_EQ(search_response_at_start.find("ERROR 6028"), 0U) << search_response_at_start;
 }
 
 TEST_F(DumpHandlerGtidTest, Bm25StatsRebuiltBeforeReplicationRestart) {
