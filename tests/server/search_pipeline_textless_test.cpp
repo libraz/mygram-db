@@ -43,10 +43,9 @@ class SearchPipelineTextlessTest : public ::testing::Test {
     alpha_ = Add("1", "alpha news", {{"status", text("active")}, {"score", int64_t{1}}, {"cid", text("a")}});
     spam_ = Add("2", "beta spam", {{"status", text("active")}, {"score", int64_t{5}}});
     report_ = Add("3", "gamma report", {{"status", text("hidden")}, {"score", int64_t{2}}, {"cid", text("b")}});
-    // Not an all-digit key: a primary-key order exception.
+    // Text sorts after every integer, so the integers added after it are primary-key order exceptions.
     lettered_ = Add("x9", "delta spam", {{"status", text("active")}, {"score", int64_t{3}}});
     digest_ = Add("10", "alpha digest", {{"status", text("active")}, {"score", int64_t{4}}, {"cid", text("c")}});
-    // All-digit but below an earlier key: also an exception.
     late_ = Add("4", "omega report", {{"status", text("hidden")}});
     all_ = {alpha_, spam_, report_, lettered_, digest_, late_};
   }
