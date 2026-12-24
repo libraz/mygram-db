@@ -11,6 +11,7 @@ add_executable(query_parser_test
   query_parser_paging_test.cpp
   query_parser_admin_test.cpp
   query_parser_sort_test.cpp
+  query_parser_quoting_test.cpp
 )
 
 target_link_libraries(query_parser_test
