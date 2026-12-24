@@ -330,7 +330,7 @@ An empty or omitted list denies every request, health probes included (fail-clos
 | `logging.format` | string | `json`, `text`, `jsonl` | `json` | runtime-mutable | `src/config/config-schema.json`, runtime `src/config/runtime_variable_manager.cpp` |
 | `logging.file` | string | no `..` component, no NUL; empty means stdout | `""` | startup-only | `src/config/config.cpp` |
 
-When `logging.file` is set, the log is a rotating file sink capped at 100 MiB per file with 5 retained rotations (`src/app/configuration_manager.cpp`). Those two bounds are compiled in and are not configuration keys. Lines logged before the configuration is applied go to that file too, not to stdout (`src/app/application.cpp`).
+When `logging.file` is set, the log is a rotating file sink capped at 100 MiB per file with 5 retained rotations (`src/app/configuration_manager.cpp`). Those two bounds are compiled in and are not configuration keys. Lines logged before the configuration is applied go to that file too, not to stdout (`src/app/application.cpp`). In the `json` and `text` formats, every line of the file has the logger name `[mygramdb]` between the time and the level; a line on stdout does not (`src/utils/log_manager.cpp`).
 
 `logging.format` sets the shape of every line. The same event in each format:
 
@@ -417,7 +417,7 @@ Parsed by `src/app/command_line_parser.cpp`. `-h`/`--help`, `-v`/`--version` and
 
 The source check covers the connection and source-validation stage of startup. Dump restore, reader initialization, GTID setup for streaming, and opening listeners occur later during normal startup. Normal startup can retry connection failures. Authentication failure (2003) ends the connection stage immediately in both modes.
 
-A configuration file path is mandatory; omitting it is an error (`src/app/command_line_parser.cpp`). An unrecognized `-`-prefixed argument is an error (`src/app/command_line_parser.cpp`).
+A configuration file path is mandatory; omitting it is an error (`src/app/command_line_parser.cpp`). An empty path given to `--config` or `--schema` is an error too, and when either option is repeated the last path is used (`src/app/command_line_parser.cpp`). An unrecognized `-`-prefixed argument is an error (`src/app/command_line_parser.cpp`).
 
 No CLI flag overrides a configuration key. The only override mechanism is the environment.
 

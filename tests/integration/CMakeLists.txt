@@ -11,7 +11,7 @@ add_subdirectory(server)
 add_subdirectory(cache)
 
 if(UNIX)
-  foreach(log_format jsonl text)
+  foreach(log_format json jsonl text)
     add_test(
       NAME DaemonModeIntegrationTest.${log_format}
       COMMAND bash ${CMAKE_CURRENT_SOURCE_DIR}/scripts/daemon_mode.sh $<TARGET_FILE:mygramdb> ${log_format}

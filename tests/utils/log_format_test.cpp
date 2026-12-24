@@ -653,6 +653,26 @@ TEST_P(LogFormatTest, HeldLinesReachTheSinkInstalledByStartup) {
   EXPECT_EQ(json::parse(lines[1])["message"], "plain 7");
 }
 
+TEST_P(LogFormatTest, HeldLinesHaveThePrefixOfTheLaterOnes) {
+  const auto file_logger = spdlog::default_logger();
+  const std::regex prefix(kPrefix + (ToFile() ? R"(\[mygramdb\] )" : "") + R"(\[(info|warning)\] [^\[].*)");
+  for (const LogFormat format : {LogFormat::JSON, LogFormat::TEXT}) {
+    StructuredLog::SetFormat(LogFormat::JSON);
+    spdlog::set_default_logger(Previous());
+    ScopedLogHold hold;
+    LogOneOfEach();
+    spdlog::set_default_logger(ToFile() ? file_logger : Previous());
+    LogManager::Instance().SetFormat(format);
+    LogOneOfEach();
+  }
+
+  const auto lines = SplitLines(Output());
+  ASSERT_EQ(lines.size(), 8U);
+  for (const auto& line : lines) {
+    EXPECT_TRUE(std::regex_match(line, prefix)) << line;
+  }
+}
+
 TEST(LogFieldNamesTest, RepeatedKeyAssertsAndNeverReachesTheLine) {
   mygramdb::testing::LogCapture capture;
   // The first value stays; a debug build stops at the second one.

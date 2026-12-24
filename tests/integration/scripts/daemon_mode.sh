@@ -4,16 +4,18 @@
 
 set -euo pipefail
 
-if [[ $# -ne 2 || ! "$2" =~ ^(jsonl|text)$ ]]; then
-  echo "usage: $0 /path/to/mygramdb jsonl|text" >&2
+if [[ $# -ne 2 || ! "$2" =~ ^(json|jsonl|text)$ ]]; then
+  echo "usage: $0 /path/to/mygramdb json|jsonl|text" >&2
   exit 2
 fi
 
 MYGRAMDB_BIN=$1
 LOG_FORMAT=$2
+PREFIX='^\[[-0-9]+ [0-9:.]+\] \[mygramdb\] \[[a-z]+\] '
 case "$LOG_FORMAT" in
+  json) EVENT='"event":"%s"' LINE="$PREFIX"'\{"event":"[^"]+".*\}$' ;;
   jsonl) EVENT='"event":"%s"' LINE='^\{"time":"[^"]+","level":"[a-z]+",.+\}$' ;;
-  text) EVENT=' event=%s( |$)' LINE='^\[[-0-9]+ [0-9:.]+\]( \[mygramdb\])? \[[a-z]+\] event=[a-z_]+( [a-z_]+=[^ {]|$)' ;;
+  text) EVENT=' event=%s( |$)' LINE="$PREFIX"'event=[a-z_]+( [a-z_]+=[^ {]|$)' ;;
 esac
 if [[ ! -x "$MYGRAMDB_BIN" ]]; then
   echo "mygramdb binary is not executable: $MYGRAMDB_BIN" >&2

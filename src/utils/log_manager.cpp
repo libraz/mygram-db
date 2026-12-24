@@ -89,9 +89,14 @@ class LogManager::HoldingSink final : public spdlog::sinks::base_sink<std::mutex
 
   const std::vector<spdlog::sink_ptr>& Targets() const { return targets_; }
 
-  void WriteTo(const std::vector<spdlog::sink_ptr>& sinks) {
+  /// Writes the lines as if @p logger had logged them, so that they carry its name.
+  void WriteTo(const spdlog::logger& logger) {
     std::lock_guard<std::mutex> lock(mutex_);
-    WriteLocked(sinks);
+    // The buffers keep their old name inside; nothing copies them before the write clears them.
+    for (auto& line : lines_) {
+      line.logger_name = logger.name();
+    }
+    WriteLocked(logger.sinks());
   }
 
  protected:
@@ -194,7 +199,7 @@ void LogManager::ReleaseHeld() {
 
 void LogManager::ReleaseHeldLocked() {
   held_logger_->sinks() = holding_sink_->Targets();
-  holding_sink_->WriteTo(spdlog::default_logger()->sinks());
+  holding_sink_->WriteTo(*spdlog::default_logger());
   holding_sink_.reset();
   held_logger_.reset();
 }
