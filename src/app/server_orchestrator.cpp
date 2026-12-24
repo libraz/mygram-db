@@ -742,17 +742,9 @@ Expected<std::string, mygram::utils::Error> ServerOrchestrator::InstallStartupDu
     }
     for (const auto& [table_name, table_ctx] : table_contexts_) {
       (void)table_name;
-      auto all_doc_ids = table_ctx->doc_store->GetAllDocIds();
-      auto all_texts = table_ctx->doc_store->GetNormalizedTextBatch(all_doc_ids);
-      uint64_t total_length = 0;
-      uint64_t doc_count = 0;
-      for (const auto& text : all_texts) {
-        if (text.has_value() && !text->empty()) {
-          total_length += mygram::utils::CountCodePoints(*text);
-          ++doc_count;
-        }
-      }
-      table_ctx->bm25_stats.SetCorpusStats(total_length, doc_count);
+      // No writer here: the dump-load slot refuses SYNC and DUMP LOAD, and replication starts after this.
+      const auto totals = table_ctx->doc_store->CountNormalizedTexts();
+      table_ctx->bm25_stats.SetCorpusStats(totals.code_points, totals.documents);
     }
     return dump;
   };
