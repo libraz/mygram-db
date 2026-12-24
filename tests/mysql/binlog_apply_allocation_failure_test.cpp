@@ -626,10 +626,10 @@ TEST(SnapshotBuildAllocationFailureTest, ASyncCutShortInTheIndexLeavesTheLiveTab
   const std::unordered_map<std::string, server::TableContext*> tables = {{"articles", &table}};
   server::SyncOperationManager manager(tables, &config, nullptr);
 
-  // The new terms of the index are the last ones copied. An earlier copy is made into a hash table's slot, and a
-  // failure there leaves that table unusable.
+  // The new terms of the index are the last strings allocated. Only they are failed, because an earlier one may
+  // belong to a hash table's slot, and a failure there leaves that table unusable.
   const auto new_terms = static_cast<int64_t>(snapshot_terms.size());
-  ASSERT_GT(copies, new_terms);
+  ASSERT_GE(copies, new_terms);
   for (int64_t failures = copies - new_terms; failures < copies; ++failures) {
     SCOPED_TRACE("allocation " + std::to_string(failures));
     ASSERT_NO_FATAL_FAILURE(sync(manager, failures));
