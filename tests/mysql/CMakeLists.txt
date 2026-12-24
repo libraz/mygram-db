@@ -161,6 +161,24 @@ if(USE_MYSQL AND MYSQL_FOUND)
       BinlogReaderFixture.MidTransactionFailureDoesNotAdvanceGtidToFailedTransaction
   )
 
+  # Binlog reader tests of the TABLE_MAP events it records or refuses
+  add_executable(binlog_reader_table_map_test
+    binlog_reader_table_map_test.cpp
+  )
+
+  target_link_libraries(binlog_reader_table_map_test
+    mygramdb_server
+    GTest::gtest_main
+    GTest::gmock
+  )
+
+  gtest_discover_tests(binlog_reader_table_map_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES RESOURCE_LOCK mysql_connection
+      LABELS CONCURRENCY
+  )
+
   add_executable(binlog_reader_events_test
     binlog_reader_events_test.cpp
   )
