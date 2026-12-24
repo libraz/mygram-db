@@ -177,12 +177,10 @@ struct CacheStatistics {
 enum class RemovalReason : std::uint8_t {
   kLRUEviction,
   kTTLExpired,
-  kTTLExpiredAlreadyCounted,  ///< TTL expired, stats already counted by Lookup
-  kDecompressionFailure,
+  kTTLExpiredAlreadyCounted,            ///< TTL expired, stats already counted by Lookup
   kDecompressionFailureAlreadyCounted,  ///< Decompression failed, stats already counted by Lookup
   kInvalidated,
-  kTableClear,
-  kClear  ///< Whole-cache Clear() (no per-reason counter increment)
+  kTableClear
 };
 
 /**
@@ -362,9 +360,9 @@ class QueryCache {
   /**
    * @brief Clear all cache entries
    *
-   * Removes all entries. Invokes the eviction callbacks for each removed entry
-   * with RemovalReason::kClear, allowing external bookkeeping (e.g.
-   * InvalidationManager) to stay consistent with the cache.
+   * Removes all entries. Invokes the eviction callbacks for each removed entry,
+   * allowing external bookkeeping (e.g. InvalidationManager) to stay
+   * consistent with the cache.
    */
   void Clear();
 

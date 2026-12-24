@@ -734,9 +734,6 @@ void QueryCache::RemoveEntryLocked(decltype(cache_map_)::iterator iter, RemovalR
     case RemovalReason::kTTLExpiredAlreadyCounted:
       // Stats already incremented by Lookup() at detection time
       break;
-    case RemovalReason::kDecompressionFailure:
-      stats_.decompression_failures++;
-      break;
     case RemovalReason::kDecompressionFailureAlreadyCounted:
       // Stats already incremented by Lookup() at detection time
       break;
@@ -745,11 +742,6 @@ void QueryCache::RemoveEntryLocked(decltype(cache_map_)::iterator iter, RemovalR
       break;
     case RemovalReason::kTableClear:
       // No additional counter (existing behavior)
-      break;
-    case RemovalReason::kClear:
-      // No additional counter (matches kTableClear). Whole-cache Clear() is
-      // not an error condition or LRU pressure event; reason-specific stats
-      // are intentionally not incremented.
       break;
   }
 
