@@ -218,6 +218,49 @@ TEST_F(LiveTableGrowthDeathTest, NewTermOfTheIndex) {
   }
 }
 
+/// Allocations as large as a table of LiveTableCostTest.
+int64_t CountLargeTableAllocations(const std::function<void()>& work) {
+  constexpr size_t kLargeTableBytes = 100000;
+  return RunRefusing(kLargeTableBytes, kAnySize, -1, work);
+}
+
+/// A full table with deleted rows may double once; rebuilding it for every row that comes back is quadratic.
+class LiveTableCostTest : public ::testing::Test {
+ protected:
+  static constexpr size_t kFullTable = 7168;  // 7/8 of 8192
+  static constexpr size_t kPairs = 200;
+
+  void SetUp() override {
+    for (size_t i = 0; i < kFullTable; ++i) {
+      ASSERT_TRUE(store_.AddDocument("pk" + std::to_string(100000 + i), {}, "text", "Text").has_value());
+    }
+  }
+
+  DocumentStore store_;
+};
+
+TEST_F(LiveTableCostTest, DeletedAndInsertedRowsDoNotRebuildAFullTable) {
+  const int64_t allocations = CountLargeTableAllocations([this] {
+    for (size_t i = 0; i < kPairs; ++i) {
+      ASSERT_TRUE(store_.RemoveDocument(static_cast<DocId>(i + 1)));
+      ASSERT_TRUE(store_.AddDocument("pk" + std::to_string(200000 + i), {}, "text", "Text").has_value());
+    }
+  });
+  // Both key tables and both texts.
+  EXPECT_LE(allocations, 4);
+}
+
+TEST_F(LiveTableCostTest, ClearedAndRefilledTextsDoNotRebuildAFullTable) {
+  const int64_t allocations = CountLargeTableAllocations([this] {
+    for (size_t i = 0; i < kPairs; ++i) {
+      const auto doc_id = static_cast<DocId>(i + 1);
+      ASSERT_TRUE(store_.UpdateDocument(doc_id, {}, "", "").has_value());
+      ASSERT_TRUE(store_.UpdateDocument(doc_id, {}, "text", "Text").has_value());
+    }
+  });
+  EXPECT_LE(allocations, 2);
+}
+
 // Every other allocation of the same insert and update, the growth of the filter index included.
 TEST(LiveTableGrowthTest, AnyOtherRefusedAllocationOnlyFailsTheOperation) {
   FilterMap filters;

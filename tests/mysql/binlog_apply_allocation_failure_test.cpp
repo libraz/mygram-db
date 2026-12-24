@@ -408,7 +408,7 @@ TEST_F(BinlogApplyGrowthDeathTest, AnUpdateThatGivesARowItsFirstFiltersEndsThePr
 }
 
 TEST_F(BinlogApplyGrowthDeathTest, AnUpdateThatAddsAFilterColumnEndsTheProcess) {
-  constexpr size_t kColumns = 100;
+  const GrowthPoint column_ids = NextGrowth<MapByString<storage::FilterColumnId>>();
   const auto with_columns = [this](BinlogEventType type, size_t columns) {
     auto event = Row(type, 0, "zz");
     for (size_t column = event->filters.size(); column < columns; ++column) {
@@ -416,15 +416,9 @@ TEST_F(BinlogApplyGrowthDeathTest, AnUpdateThatAddsAFilterColumnEndsTheProcess) 
     }
     return event;
   };
-  ASSERT_FALSE(WorkerStopsOn(with_columns(BinlogEventType::INSERT, kColumns)));
-  // The store makes room for every column of a row before it looks which ones are new.
-  MapByString<storage::FilterColumnId> column_ids;
-  column_ids.reserve(kColumns);
-  for (size_t column = 0; column < kColumns; ++column) {
-    column_ids.try_emplace(std::to_string(column));
-  }
-  const SizeRange growth = AllocationOfReserve(column_ids, kColumns + kColumns + 1);
-  ExpectEveryRefusedGrowthEndsTheProcess(*with_columns(BinlogEventType::UPDATE, kColumns + 1), {{growth, 1}});
+  ASSERT_FALSE(WorkerStopsOn(with_columns(BinlogEventType::INSERT, column_ids.entries)));
+  ExpectEveryRefusedGrowthEndsTheProcess(*with_columns(BinlogEventType::UPDATE, column_ids.entries + 1),
+                                         {{column_ids.allocation, 1}});
 }
 
 TEST_F(BinlogApplyGrowthTest, AFailureOutsideTheTablesOnTheSameRowStopsReplication) {

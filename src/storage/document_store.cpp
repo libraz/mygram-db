@@ -49,7 +49,7 @@ class StagedTextUpdate {
       return;
     }
 
-    text_map_.emplace(doc_id_, std::move(replacement));
+    mygram::utils::GrowOrTerminate([&] { text_map_.emplace(doc_id_, std::move(replacement)); });
     inserted_ = true;
   }
 
@@ -108,7 +108,7 @@ FilterColumnId DocumentStore::InternFilterColumnLocked(std::string_view column_n
   const auto column_id = static_cast<FilterColumnId>(filter_column_names_.size());
   std::string key(column_name);
   filter_column_names_.emplace_back(column_name);
-  filter_column_ids_.emplace(std::move(key), column_id);
+  mygram::utils::GrowOrTerminate([&] { filter_column_ids_.emplace(std::move(key), column_id); });
   return column_id;
 }
 
@@ -296,22 +296,7 @@ Expected<DocId, Error> DocumentStore::InsertDocumentLocked(std::string_view prim
         .Error();
   };
 
-  // With this room, none of the entries below can make a table grow.
   const bool store_texts = store_texts_.load(std::memory_order_relaxed);
-  mygram::utils::GrowOrTerminate([&] {
-    doc_id_to_pk_.reserve(doc_id_to_pk_.size() + 1);
-    pk_to_doc_id_.reserve(pk_to_doc_id_.size() + 1);
-    if (!filters.empty()) {
-      doc_filters_.reserve(doc_filters_.size() + 1);
-      filter_column_ids_.reserve(filter_column_ids_.size() + filters.size());
-    }
-    if (store_texts && !normalized_text.empty()) {
-      doc_texts_.reserve(doc_texts_.size() + 1);
-    }
-    if (store_texts && !original_text.empty()) {
-      original_texts_.reserve(original_texts_.size() + 1);
-    }
-  });
 
   try {
     // Allocate the listing-set edits before anything changes; they commit last.
@@ -331,14 +316,18 @@ Expected<DocId, Error> DocumentStore::InsertDocumentLocked(std::string_view prim
       TruncateFilterColumnsLocked(old_interned_column_count);
     });
 
-    // Build each value before its table entry: moving it in cannot throw.
+    // Build each value before its table entry: moving it in cannot throw, and a table that cannot grow ends the
+    // process. So whatever unwinds from here on finds every table whole and can take the row out again.
+    // No reserve(): at a full table with deleted rows it rebuilds the whole table for each insert.
     std::string stored_key(primary_key);
     std::string lookup_key(primary_key);
-    doc_id_to_pk_.emplace(doc_id, std::move(stored_key));
-    pk_to_doc_id_.emplace(std::move(lookup_key), doc_id);
+    mygram::utils::GrowOrTerminate([&] {
+      doc_id_to_pk_.emplace(doc_id, std::move(stored_key));
+      pk_to_doc_id_.emplace(std::move(lookup_key), doc_id);
+    });
     if (!filters.empty()) {
       DocumentFilterValues filter_values = InternFilterMapLocked(filters);
-      doc_filters_.emplace(doc_id, std::move(filter_values));
+      mygram::utils::GrowOrTerminate([&] { doc_filters_.emplace(doc_id, std::move(filter_values)); });
     }
 
     StagedTextUpdate normalized_insert(doc_texts_, doc_id, store_texts ? normalized_text : std::string_view{});
@@ -405,21 +394,6 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
     }
   }
 
-  // As for an insert: with this room, none of the entries below can make a table grow.
-  const bool store_texts = replace_texts && store_texts_.load(std::memory_order_relaxed);
-  mygram::utils::GrowOrTerminate([&] {
-    if (!doc_filters_.contains(doc_id)) {
-      doc_filters_.reserve(doc_filters_.size() + 1);
-    }
-    filter_column_ids_.reserve(filter_column_ids_.size() + filters.size());
-    if (store_texts && !normalized_text.empty() && !doc_texts_.contains(doc_id)) {
-      doc_texts_.reserve(doc_texts_.size() + 1);
-    }
-    if (store_texts && !original_text.empty() && !original_texts_.contains(doc_id)) {
-      original_texts_.reserve(original_texts_.size() + 1);
-    }
-  });
-
   // filter_index_ works in terms of FilterMap, so the previous values are
   // rebuilt from their interned form first. That copy is bounded by the number
   // of configured filter columns, not by the document count.
@@ -438,7 +412,7 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
     previous_filter_values = std::move(current_filter_it->second);
     current_filter_it->second = std::move(new_filter_values);
   } else {
-    doc_filters_.emplace(doc_id, std::move(new_filter_values));
+    mygram::utils::GrowOrTerminate([&] { doc_filters_.emplace(doc_id, std::move(new_filter_values)); });
   }
   mygram::utils::ScopeGuard rollback_stored_filters([&] {
     if (had_stored_filters) {
@@ -451,6 +425,7 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
     }
   });
 
+  const bool store_texts = replace_texts && store_texts_.load(std::memory_order_relaxed);
   std::optional<StagedTextUpdate<decltype(doc_texts_)>> normalized_update;
   std::optional<StagedTextUpdate<decltype(original_texts_)>> original_update;
   if (store_texts) {
