@@ -449,13 +449,18 @@ class HttpServerAllocationFailureTest : public ::testing::Test {
     }
   }
 
+  /// Whether a request on @p fd is answered. Its worker allocates nothing between the answer and the next request.
+  static bool Answers(int fd, const std::string& connection) {
+    const std::string request = "GET /health/live HTTP/1.1\r\nHost: x\r\nConnection: " + connection + "\r\n\r\n";
+    return ::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size()) && WaitReadable(fd) &&
+           ReceiveAvailable(fd).rfind("HTTP/1.1 200", 0) == 0;
+  }
+
   /// Whether a request is answered. The accept loop and its workers are up after that.
   bool Serves() const {
     const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
-    const std::string request = "GET /health/live HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
-    const bool answered = ::connect(fd, reinterpret_cast<const sockaddr*>(&address_), sizeof(address_)) == 0 &&
-                          ::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size()) &&
-                          WaitReadable(fd) && ReceiveAvailable(fd).rfind("HTTP/1.1 200", 0) == 0;
+    const bool answered =
+        ::connect(fd, reinterpret_cast<const sockaddr*>(&address_), sizeof(address_)) == 0 && Answers(fd, "close");
     ::close(fd);
     return answered;
   }
@@ -522,7 +527,9 @@ TEST_F(HttpServerAllocationFailureTest, ConnectionOverTheLimitIsRefusedWithoutIt
   ASSERT_TRUE(server.Start());
   const int held = ::socket(AF_INET, SOCK_STREAM, 0);
   ASSERT_EQ(::connect(held, reinterpret_cast<const sockaddr*>(&address_), sizeof(address_)), 0);
-  ASSERT_TRUE(WaitUntil([&server] { return server.GetActiveConnectionCount() == 1; }));
+  // The count alone goes up before the connection is queued, which allocates as well.
+  ASSERT_TRUE(Answers(held, "keep-alive"));
+  ASSERT_EQ(server.GetActiveConnectionCount(), 1U);
   g_plan.ArmOtherThreads();
   EXPECT_FALSE(Serves());
   g_plan.Disarm();
