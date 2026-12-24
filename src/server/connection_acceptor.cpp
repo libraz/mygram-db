@@ -490,39 +490,7 @@ void ConnectionAcceptor::AcceptLoop() {
       }
     }
 
-    // Note: SO_RCVTIMEO is not set for reactor-mode connections because the
-    // reactor uses non-blocking I/O (O_NONBLOCK). Idle connection detection
-    // should be implemented at the reactor level, not via socket timeouts.
-
-    // Set per-client SO_RCVBUF and SO_SNDBUF (these are not inherited from the
-    // listening socket by the kernel, so they must be applied after accept()).
     SetClientSocketOptions(client_fd);
-
-    // Apply per-connection TCP keepalive on TCP sockets only (not UDS). The
-    // stock Linux defaults (2h idle + 9 probes * 75s) are too lax for
-    // detecting half-open connections, so tighten them per YAML config.
-    if (!IsUnixSocket() && config_.keepalive.enabled) {
-      socket_utils::TrySetSockOpt(client_fd, SOL_SOCKET, SO_KEEPALIVE, 1, "SO_KEEPALIVE");
-#if defined(__linux__)
-      // Linux exposes TCP_KEEPIDLE/TCP_KEEPINTVL/TCP_KEEPCNT. These are our
-      // production target and where this mitigation actually matters.
-      socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPIDLE, config_.keepalive.idle_sec, "TCP_KEEPIDLE");
-      socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPINTVL, config_.keepalive.interval_sec,
-                                  "TCP_KEEPINTVL");
-      socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPCNT, config_.keepalive.probe_count, "TCP_KEEPCNT");
-#elif defined(__APPLE__) && defined(TCP_KEEPALIVE)
-      // macOS/BSD only exposes TCP_KEEPALIVE (equivalent to Linux TCP_KEEPIDLE).
-      // Interval/count fall back to system defaults. production target is
-      // Linux; this branch only keeps dev/CI on macOS functional.
-      socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPALIVE, config_.keepalive.idle_sec, "TCP_KEEPALIVE");
-#endif
-    }
-
-#ifdef __APPLE__
-    // On macOS, set SO_NOSIGPIPE to prevent SIGPIPE when writing to closed connections
-    // Linux uses MSG_NOSIGNAL flag instead, but writev() doesn't support flags
-    socket_utils::TrySetSockOpt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, 1, "SO_NOSIGPIPE");
-#endif
 
     // Track connection
     {
@@ -630,6 +598,31 @@ void ConnectionAcceptor::SetClientSocketOptions(int client_fd) const {
   if (!IsUnixSocket()) {
     socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_NODELAY, 1, "TCP_NODELAY");
   }
+
+  // Apply per-connection TCP keepalive on TCP sockets only (not UDS). The
+  // stock Linux defaults (2h idle + 9 probes * 75s) are too lax for
+  // detecting half-open connections, so tighten them per YAML config.
+  if (!IsUnixSocket() && config_.keepalive.enabled) {
+    socket_utils::TrySetSockOpt(client_fd, SOL_SOCKET, SO_KEEPALIVE, 1, "SO_KEEPALIVE");
+#if defined(__linux__)
+    // Linux exposes TCP_KEEPIDLE/TCP_KEEPINTVL/TCP_KEEPCNT. These are our
+    // production target and where this mitigation actually matters.
+    socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPIDLE, config_.keepalive.idle_sec, "TCP_KEEPIDLE");
+    socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPINTVL, config_.keepalive.interval_sec, "TCP_KEEPINTVL");
+    socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPCNT, config_.keepalive.probe_count, "TCP_KEEPCNT");
+#elif defined(__APPLE__) && defined(TCP_KEEPALIVE)
+    // macOS/BSD only exposes TCP_KEEPALIVE (equivalent to Linux TCP_KEEPIDLE).
+    // Interval/count fall back to system defaults. production target is
+    // Linux; this branch only keeps dev/CI on macOS functional.
+    socket_utils::TrySetSockOpt(client_fd, IPPROTO_TCP, TCP_KEEPALIVE, config_.keepalive.idle_sec, "TCP_KEEPALIVE");
+#endif
+  }
+
+#ifdef __APPLE__
+  // On macOS, set SO_NOSIGPIPE to prevent SIGPIPE when writing to closed connections
+  // Linux uses MSG_NOSIGNAL flag instead, but writev() doesn't support flags
+  socket_utils::TrySetSockOpt(client_fd, SOL_SOCKET, SO_NOSIGPIPE, 1, "SO_NOSIGPIPE");
+#endif
 }
 
 void ConnectionAcceptor::RemoveConnection(int socket_fd) {

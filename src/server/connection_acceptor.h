@@ -181,10 +181,10 @@ class ConnectionAcceptor {
   bool SetSocketOptions(int socket_fd) const;
 
   /**
-   * @brief Set per-client socket options (SO_RCVBUF, SO_SNDBUF)
+   * @brief Set per-client socket options: buffer sizes, TCP_NODELAY, keepalive, SO_NOSIGPIPE.
    *
-   * Called after accept() returns a valid client fd. These options are not
-   * inherited from the listening socket by the kernel.
+   * Called after accept(), because the kernel does not inherit the buffer
+   * sizes from the listening socket. Failures are logged and not fatal.
    *
    * @param client_fd Client socket file descriptor
    */
