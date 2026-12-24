@@ -165,6 +165,10 @@ Expected<void, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& 
   return mygram::utils::MakeUnexpected(catchup_result.error());
 }
 
+namespace {
+constexpr std::string_view kGtidPrefix = "gtid=";  // replication.start_from: gtid=<position>
+}  // namespace
+
 Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::string_view start_from,
                                                                         const LatestGtidProvider& latest_provider) {
   if (start_from == "snapshot" || start_from == "latest") {
@@ -175,7 +179,6 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
     return latest_provider();
   }
 
-  constexpr std::string_view kGtidPrefix = "gtid=";
   if (start_from.substr(0, kGtidPrefix.size()) == kGtidPrefix) {
     return std::string(start_from.substr(kGtidPrefix.size()));
   }
@@ -427,6 +430,53 @@ bool ServerOrchestrator::IsRunning() const {
   return started_;
 }
 
+namespace {
+
+/// Loads the synonym file of @p ctx and warns about each term that no search can reach.
+Expected<void, mygram::utils::Error> LoadSynonyms(server::TableContext& ctx) {
+  const auto& table_config = ctx.config;
+  ctx.synonym_dict = std::make_unique<query::SynonymDictionary>();
+  const auto normalizer = [&ctx](std::string_view text) { return ctx.index->NormalizeText(text); };
+  auto load_result = ctx.synonym_dict->LoadFromFile(table_config.synonyms.file, normalizer);
+  if (!load_result) {
+    mygram::utils::StructuredLog()
+        .Event("synonym_load_error")
+        .Field("table", table_config.name)
+        .Field("file", table_config.synonyms.file)
+        .Field("error", load_result.error().message())
+        .Error();
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        load_result.error().code(), "Failed to load synonyms for table '" + table_config.name + "' from '" +
+                                        table_config.synonyms.file + "': " + load_result.error().message()));
+  }
+  mygram::utils::StructuredLog()
+      .Event("synonym_dictionary_loaded")
+      .Field("table", table_config.name)
+      .Field("groups", static_cast<uint64_t>(ctx.synonym_dict->GroupCount()))
+      .Field("terms", static_cast<uint64_t>(ctx.synonym_dict->TermCount()))
+      .Info();
+
+  // A term shorter than the n-gram sizes yields no n-grams, so it never matches.
+  const int kanji_ngram_size = ctx.index->GetKanjiNgramSize();
+  ctx.synonym_dict->ForEachTerm([&](const std::string& term) {
+    if (mygram::utils::GenerateQueryNgrams(term, table_config.ngram_size, kanji_ngram_size,
+                                           table_config.cross_boundary_ngrams)
+            .empty()) {
+      mygram::utils::StructuredLog()
+          .Event("synonym_variant_unreachable")
+          .Field("table", table_config.name)
+          .Field("term", term)
+          .Field("ngram_size", static_cast<int64_t>(table_config.ngram_size))
+          .Field("kanji_ngram_size", static_cast<int64_t>(kanji_ngram_size))
+          .Field("reason", "term_too_short_for_configured_ngram_sizes")
+          .Warn();
+    }
+  });
+  return {};
+}
+
+}  // namespace
+
 mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::InitializeTables() {
   mygram::utils::StructuredLog()
       .Event("server_debug")
@@ -452,48 +502,9 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
         deps_.config.memory.normalize.lower);
     ctx->doc_store = std::make_unique<storage::DocumentStore>();
 
-    // Load synonym dictionary if configured
     if (table_config.synonyms.enable) {
-      ctx->synonym_dict = std::make_unique<query::SynonymDictionary>();
-      auto normalizer = [&ctx](std::string_view text) { return ctx->index->NormalizeText(text); };
-      auto load_result = ctx->synonym_dict->LoadFromFile(table_config.synonyms.file, normalizer);
-      if (!load_result) {
-        mygram::utils::StructuredLog()
-            .Event("synonym_load_error")
-            .Field("table", table_config.name)
-            .Field("file", table_config.synonyms.file)
-            .Field("error", load_result.error().message())
-            .Error();
-        return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-            load_result.error().code(), "Failed to load synonyms for table '" + table_config.name + "' from '" +
-                                            table_config.synonyms.file + "': " + load_result.error().message()));
-      } else {
-        mygram::utils::StructuredLog()
-            .Event("synonym_dictionary_loaded")
-            .Field("table", table_config.name)
-            .Field("groups", static_cast<uint64_t>(ctx->synonym_dict->GroupCount()))
-            .Field("terms", static_cast<uint64_t>(ctx->synonym_dict->TermCount()))
-            .Info();
-
-        // Diagnostic: warn about terms that can't produce any n-grams given
-        // the configured ngram_size/kanji_ngram_size. Such terms are silently
-        // unreachable at search time, which is surprising for operators.
-        const int effective_kanji_size =
-            table_config.kanji_ngram_size > 0 ? table_config.kanji_ngram_size : table_config.ngram_size;
-        ctx->synonym_dict->ForEachTerm([&](const std::string& term) {
-          auto ngrams = mygram::utils::GenerateQueryNgrams(term, table_config.ngram_size, effective_kanji_size,
-                                                           table_config.cross_boundary_ngrams);
-          if (ngrams.empty()) {
-            mygram::utils::StructuredLog()
-                .Event("synonym_variant_unreachable")
-                .Field("table", table_config.name)
-                .Field("term", term)
-                .Field("ngram_size", static_cast<int64_t>(table_config.ngram_size))
-                .Field("kanji_ngram_size", static_cast<int64_t>(effective_kanji_size))
-                .Field("reason", "term_too_short_for_configured_ngram_sizes")
-                .Warn();
-          }
-        });
+      if (auto loaded = LoadSynonyms(*ctx); !loaded) {
+        return loaded;
       }
     }
 
@@ -828,8 +839,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
         .Field("action", "replication_from_latest_gtid")
         .Field("gtid", start_gtid)
         .Debug();
-  } else if (start_from.find("gtid=") == 0) {
-    // Extract GTID from "gtid=<UUID:txn>" format
+  } else if (start_from.compare(0, kGtidPrefix.size(), kGtidPrefix) == 0) {
     mygram::utils::StructuredLog()
         .Event("server_debug")
         .Field("action", "replication_from_specified_gtid")
