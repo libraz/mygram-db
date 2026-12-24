@@ -384,11 +384,8 @@ TEST_F(BinlogApplyReplayTest, ADeleteCutShortInTheStoreIsUndoneAndReplays) {
 
 TEST_F(BinlogApplyReplayTest, AClearedTableCutShortKeepsEverythingOrNothing) {
   constexpr SizeRange kAnySize = {0, std::numeric_limits<size_t>::max()};
-  for (const char* statement : {"TRUNCATE TABLE ", "DROP TABLE "}) {
-    SCOPED_TRACE(statement);
-    CutShortEverywhere(kAnySize, BinlogEvent::CreateDDL(table_config_, statement + table_config_.name),
-                       [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, kOldText))); });
-  }
+  CutShortEverywhere(kAnySize, BinlogEvent::CreateDDL(table_config_, "TRUNCATE TABLE " + table_config_.name),
+                     [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, kOldText))); });
 }
 
 /**

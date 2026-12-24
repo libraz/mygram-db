@@ -594,23 +594,9 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
           // Users should manually rebuild if text column type or PK changed
           break;
         }
+        // The reader stops on these before they reach the processor.
         case DDLType::kDrop:
-        case DDLType::kDropDatabase: {
-          // DROP TABLE / DROP DATABASE - clear all data and warn
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_error")
-              .Field("type", "drop_table_detected")
-              .Field("table_name", event.table_name)
-              .Field("query", query)
-              .Error();
-          ClearTableData(event.table_name, index, doc_store, bm25_stats, cache_manager);
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_error")
-              .Field("type", "table_dropped")
-              .Field("message", "Index and document store cleared. Please reconfigure or stop MygramDB.")
-              .Error();
-          break;
-        }
+        case DDLType::kDropDatabase:
         case DDLType::kRename:
         case DDLType::kRowsReplaced:
         case DDLType::kColumnRemoved:

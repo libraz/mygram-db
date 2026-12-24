@@ -1009,48 +1009,6 @@ TEST_F(BinlogEventProcessorTest, TruncateClearsAllData) {
 }
 
 /**
- * @brief Test that DROP TABLE DDL clears all data from store and index
- */
-TEST_F(BinlogEventProcessorTest, DropClearsAllData) {
-  server::BM25Stats bm25_stats;
-
-  // INSERT 3 documents
-  for (const auto& [pk, text] :
-       std::vector<std::pair<std::string, std::string>>{{"pk1", "alpha"}, {"pk2", "beta"}, {"pk3", "gamma"}}) {
-    BinlogEvent event;
-    event.type = BinlogEventType::INSERT;
-    event.primary_key = pk;
-    event.text = text;
-    event.table_name = "test_table";
-
-    ASSERT_TRUE(BinlogEventProcessor::ProcessEvent(event, *index_, *doc_store_, table_config_, mysql_config_, nullptr,
-                                                   nullptr, &bm25_stats));
-  }
-
-  ASSERT_EQ(doc_store_->Size(), 3);
-  ASSERT_EQ(bm25_stats.doc_count.load(std::memory_order_relaxed), 3);
-  ASSERT_GT(bm25_stats.total_doc_length.load(std::memory_order_relaxed), 0);
-
-  // Process DROP DDL event
-  BinlogEvent ddl_event = BinlogEvent::CreateDDL(table_config_, "DROP TABLE test_table");
-
-  bool result = BinlogEventProcessor::ProcessEvent(ddl_event, *index_, *doc_store_, table_config_, mysql_config_,
-                                                   nullptr, nullptr, &bm25_stats);
-  EXPECT_TRUE(result);
-
-  // doc_store should be empty
-  EXPECT_EQ(doc_store_->Size(), 0);
-
-  // All n-grams should be removed from index
-  EXPECT_EQ(index_->SearchAnd({"al"}).size(), 0);  // "alpha"
-  EXPECT_EQ(index_->SearchAnd({"be"}).size(), 0);  // "beta"
-  EXPECT_EQ(index_->SearchAnd({"ga"}).size(), 0);  // "gamma"
-  EXPECT_EQ(bm25_stats.doc_count.load(std::memory_order_relaxed), 0);
-  EXPECT_EQ(bm25_stats.total_doc_length.load(std::memory_order_relaxed), 0);
-  EXPECT_DOUBLE_EQ(bm25_stats.avg_doc_length(), 0.0);
-}
-
-/**
  * @brief Test that UPDATE with filter and text changes maintains consistency
  *
  * After updating both text and filters, old n-grams must be gone,
