@@ -230,9 +230,36 @@ struct PendingTableLoad {
 /// An empty index with the settings of @p target, to be filled before it replaces @p target.
 std::unique_ptr<index::Index> MakeStagedIndex(const index::Index& target);
 Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream);
-/// @param memory_budget_bytes Memory the decoded store may take
-Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream,
-                                               uint64_t memory_budget_bytes);
+
+/// The restore memory that the tables of one dump share.
+struct RestoreMemoryBudget {
+  uint64_t limit_bytes = 0;
+  /// Dump format named in the errors.
+  std::string_view format_name;
+  /// Taken by the tables loaded so far.
+  uint64_t staged_bytes = 0;
+};
+
+/**
+ * Decode an index payload of @p encoded_length bytes into @p pending, refusing it before and after the decode when it
+ * does not fit in what @p budget has free.
+ *
+ * @return Memory the decoded index takes
+ */
+Expected<uint64_t, Error> LoadTableIndex(PendingTableLoad& pending, std::istream& input_stream, uint64_t encoded_length,
+                                         const RestoreMemoryBudget& budget);
+
+/**
+ * Decode a document-store payload of @p encoded_length bytes into @p pending, within what @p budget has free beside
+ * the table's index of @p index_memory bytes.
+ */
+Expected<void, Error> LoadTableDocuments(PendingTableLoad& pending, std::istream& input_stream, uint64_t encoded_length,
+                                         uint64_t index_memory, const RestoreMemoryBudget& budget);
+
+/// Charge the loaded table to @p budget, or refuse it when it does not fit.
+Expected<void, Error> ChargeLoadedTable(const PendingTableLoad& pending, uint64_t index_memory,
+                                        RestoreMemoryBudget& budget);
+
 /// kCancelled once @p cancelled asks the restore of @p filepath to give up.
 Expected<void, Error> CheckNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath);
 /// kCancelled once @p cancelled asks the save to @p filepath to give up.

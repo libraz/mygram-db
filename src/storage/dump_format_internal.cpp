@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstring>
+#include <limits>
 #include <sstream>
 
 #include "storage/dump_format_limits.h"
@@ -427,13 +428,76 @@ Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& 
   return {};
 }
 
-Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::istream& doc_stream,
-                                               uint64_t memory_budget_bytes) {
-  auto loaded_doc_store = std::make_unique<DocumentStore>();
-  if (auto result = loaded_doc_store->LoadFromStream(doc_stream, nullptr, memory_budget_bytes); !result) {
+namespace {
+
+bool FitsBudget(uint64_t bytes, const RestoreMemoryBudget& budget) {
+  return budget.staged_bytes <= budget.limit_bytes && bytes <= budget.limit_bytes - budget.staged_bytes;
+}
+
+Error BudgetExceeded(const char* what, const RestoreMemoryBudget& budget) {
+  return MakeError(ErrorCode::kStorageDumpReadError, std::string(what) + " configured " +
+                                                         std::string(budget.format_name) +
+                                                         " restore memory budget (dump.restore_memory_budget_mb)");
+}
+
+}  // namespace
+
+Expected<uint64_t, Error> LoadTableIndex(PendingTableLoad& pending, std::istream& input_stream, uint64_t encoded_length,
+                                         const RestoreMemoryBudget& budget) {
+  if (auto result = ValidateRestoreMaterializationBudget(budget.staged_bytes, encoded_length, budget.limit_bytes,
+                                                         "Index data", budget.format_name, kIndexMaterializationFactor);
+      !result) {
+    return MakeUnexpected(result.error());
+  }
+  BoundedInputStream index_stream(input_stream, encoded_length);
+  if (auto result = LoadPendingIndex(pending, index_stream); !result) {
+    return MakeUnexpected(result.error());
+  }
+  const uint64_t index_memory = pending.loaded_index->MemoryUsage();
+  if (!FitsBudget(index_memory, budget)) {
+    return MakeUnexpected(BudgetExceeded("Loaded index exceeds", budget));
+  }
+  return index_memory;
+}
+
+Expected<void, Error> LoadTableDocuments(PendingTableLoad& pending, std::istream& input_stream, uint64_t encoded_length,
+                                         uint64_t index_memory, const RestoreMemoryBudget& budget) {
+  BoundedInputStream doc_stream(input_stream, encoded_length);
+  DocumentSectionHeader doc_header;
+  if (auto result = ReadDocumentSectionHeader(doc_stream, encoded_length, doc_header); !result) {
     return result;
   }
+  const uint64_t used_bytes = budget.staged_bytes + index_memory;
+  if (auto result =
+          ValidateRestoreDocumentBudget(used_bytes, doc_header.document_count, budget.limit_bytes, budget.format_name);
+      !result) {
+    return result;
+  }
+  PrefixedInputStream replayed_doc_stream(std::move(doc_header.consumed_prefix), doc_stream);
+  auto loaded_doc_store = std::make_unique<DocumentStore>();
+  if (auto result = loaded_doc_store->LoadFromStream(replayed_doc_stream, nullptr, budget.limit_bytes - used_bytes);
+      !result) {
+    return result;
+  }
+  if (doc_stream.Remaining() != 0) {
+    return MakeUnexpected(
+        MakeError(ErrorCode::kStorageDumpReadError, "DocumentStore decoder did not consume its bounded payload"));
+  }
   pending.loaded_doc_store = std::move(loaded_doc_store);
+  return {};
+}
+
+Expected<void, Error> ChargeLoadedTable(const PendingTableLoad& pending, uint64_t index_memory,
+                                        RestoreMemoryBudget& budget) {
+  const uint64_t doc_memory = pending.loaded_doc_store->MemoryUsage();
+  if (index_memory > std::numeric_limits<uint64_t>::max() - doc_memory) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Loaded table memory size overflow"));
+  }
+  const uint64_t table_memory = index_memory + doc_memory;
+  if (!FitsBudget(table_memory, budget)) {
+    return MakeUnexpected(BudgetExceeded("Loaded tables exceed", budget));
+  }
+  budget.staged_bytes += table_memory;
   return {};
 }
 

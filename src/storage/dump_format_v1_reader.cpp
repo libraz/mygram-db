@@ -6,7 +6,6 @@
 #include <array>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -28,9 +27,10 @@ namespace {
 
 using dump_internal::ApplyPendingTableLoads;
 using dump_internal::BoundedInputStream;
+using dump_internal::ChargeLoadedTable;
 using dump_internal::CheckNotCancelled;
-using dump_internal::LoadPendingDocumentStore;
-using dump_internal::LoadPendingIndex;
+using dump_internal::LoadTableDocuments;
+using dump_internal::LoadTableIndex;
 using dump_internal::PendingTableLoad;
 using dump_internal::ValidateDumpTableSet;
 using internal::ReadString;
@@ -307,7 +307,7 @@ Expected<void, Error> ReadDumpV1(
 
     std::unordered_set<std::string> dump_tables;
     std::vector<PendingTableLoad> pending_table_loads;
-    uint64_t staged_memory_bytes = 0;
+    dump_internal::RestoreMemoryBudget budget{restore_limits.memory_budget_bytes, "V1"};
 
     for (uint32_t i = 0; i < table_count; ++i) {
       if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
@@ -329,7 +329,7 @@ Expected<void, Error> ReadDumpV1(
             MakeError(ErrorCode::kStorageDumpReadError, "Table statistics section exceeds maximum size"));
       }
       if (auto result = ValidateSectionLength(ifs, actual_file_size, table_stats_len, restore_limits,
-                                              "Table statistics section", staged_memory_bytes);
+                                              "Table statistics section", budget.staged_bytes);
           !result) {
         return result;
       }
@@ -373,7 +373,7 @@ Expected<void, Error> ReadDumpV1(
           return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Read operation failed"));
         }
         if (auto result = ValidateSectionLength(ifs, actual_file_size, index_len, restore_limits, "Index data",
-                                                staged_memory_bytes);
+                                                budget.staged_bytes);
             !result) {
           return result;
         }
@@ -388,7 +388,7 @@ Expected<void, Error> ReadDumpV1(
           return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Read operation failed"));
         }
         if (auto result = ValidateSectionLength(ifs, actual_file_size, doc_len, restore_limits, "Document data",
-                                                staged_memory_bytes);
+                                                budget.staged_bytes);
             !result) {
           return result;
         }
@@ -419,28 +419,13 @@ Expected<void, Error> ReadDumpV1(
         return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Invalid index length"));
       }
       if (auto result = ValidateSectionLength(ifs, actual_file_size, index_len, restore_limits, "Index data",
-                                              staged_memory_bytes);
+                                              budget.staged_bytes);
           !result) {
         return result;
       }
-      if (auto result = dump_internal::ValidateRestoreMaterializationBudget(
-              staged_memory_bytes, index_len, restore_limits.memory_budget_bytes, "Index data", "V1",
-              dump_internal::kIndexMaterializationFactor);
-          !result) {
-        return result;
-      }
-      {
-        BoundedInputStream index_stream(ifs, index_len);
-        if (auto result = LoadPendingIndex(pending, index_stream); !result) {
-          return result;
-        }
-      }
-      const uint64_t index_memory = pending.loaded_index->MemoryUsage();
-      if (staged_memory_bytes > restore_limits.memory_budget_bytes ||
-          index_memory > restore_limits.memory_budget_bytes - staged_memory_bytes) {
-        return MakeUnexpected(
-            MakeError(ErrorCode::kStorageDumpReadError,
-                      "Loaded index exceeds configured V1 restore memory budget (dump.restore_memory_budget_mb)"));
+      auto index_memory = LoadTableIndex(pending, ifs, index_len, budget);
+      if (!index_memory) {
+        return MakeUnexpected(index_memory.error());
       }
 
       if (auto result = CheckNotCancelled(cancelled, filepath); !result) {
@@ -459,42 +444,12 @@ Expected<void, Error> ReadDumpV1(
           !result) {
         return result;
       }
-      {
-        BoundedInputStream doc_stream(ifs, doc_len);
-        dump_internal::DocumentSectionHeader doc_header;
-        if (auto result = dump_internal::ReadDocumentSectionHeader(doc_stream, doc_len, doc_header); !result) {
-          return result;
-        }
-        if (auto result = dump_internal::ValidateRestoreDocumentBudget(staged_memory_bytes + index_memory,
-                                                                       doc_header.document_count,
-                                                                       restore_limits.memory_budget_bytes, "V1");
-            !result) {
-          return result;
-        }
-        dump_internal::PrefixedInputStream replayed_doc_stream(std::move(doc_header.consumed_prefix), doc_stream);
-        if (auto result = LoadPendingDocumentStore(
-                pending, replayed_doc_stream, restore_limits.memory_budget_bytes - staged_memory_bytes - index_memory);
-            !result) {
-          return result;
-        }
-        if (doc_stream.Remaining() != 0) {
-          return MakeUnexpected(
-              MakeError(ErrorCode::kStorageDumpReadError, "DocumentStore decoder did not consume its bounded payload"));
-        }
+      if (auto result = LoadTableDocuments(pending, ifs, doc_len, *index_memory, budget); !result) {
+        return result;
       }
-      const uint64_t doc_memory = pending.loaded_doc_store->MemoryUsage();
-      if (index_memory > std::numeric_limits<uint64_t>::max() - doc_memory) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Loaded table memory size overflow"));
+      if (auto result = ChargeLoadedTable(pending, *index_memory, budget); !result) {
+        return result;
       }
-      const uint64_t table_memory = index_memory + doc_memory;
-      if (staged_memory_bytes > restore_limits.memory_budget_bytes ||
-          table_memory > restore_limits.memory_budget_bytes - staged_memory_bytes) {
-        return MakeUnexpected(
-            MakeError(ErrorCode::kStorageDumpReadError,
-                      "Loaded tables exceed configured V1 restore memory budget (dump.restore_memory_budget_mb)"));
-      }
-
-      staged_memory_bytes += table_memory;
       pending_table_loads.push_back(std::move(pending));
     }
 
