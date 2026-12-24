@@ -34,7 +34,8 @@ bool Refuse() {
 }  // namespace
 
 // NOLINTBEGIN(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
-void* operator new(std::size_t size) {
+// Not inlined: GCC would see free() on a pointer from operator new, or the reverse, and warn of a mismatch.
+[[gnu::noinline]] void* operator new(std::size_t size) {
   void* memory = Refuse() ? nullptr : std::malloc(size == 0 ? 1 : size);
   if (memory == nullptr) {
     throw std::bad_alloc();
@@ -47,7 +48,6 @@ void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
   return Refuse() ? nullptr : std::malloc(size == 0 ? 1 : size);
 }
 
-// Not inlined: GCC would see free() on a pointer from operator new and warn of a mismatch.
 [[gnu::noinline]] void operator delete(void* memory) noexcept {
   std::free(memory);
 }
