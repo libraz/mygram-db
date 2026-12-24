@@ -853,6 +853,16 @@ present (`src/server/handlers/admin_handler.cpp`).
 
 An unready frame includes `readiness_reason: <reason>` immediately after `readiness: not_ready`, even before authentication. A ready frame omits the line. The text is the same as the `reason` returned by HTTP `GET /health/ready` and `GET /health/detail` for the same verdict. During an automatic initial load it can be `Initial load is in progress`, `Initial load failed and will be retried`, or `Initial load failed and needs operator action`. While a startup dump is being restored it is `Dump restore is in progress`. When initial data is missing and no automatic load is active, it is `Initial data has not been loaded`. Other reasons follow the same priority as the HTTP probes. (`src/server/readiness.cpp`, `src/server/info_formatter.cpp`.)
 
+The `# Cache` section holds only `cache_enabled: 0` while the cache is off. Otherwise it holds
+the figures of the cache, among them (`src/server/info_formatter.cpp`):
+
+| Field | Meaning |
+|---|---|
+| `cache_avg_hit_latency_ms` | Average time of a cache lookup that found a result, in milliseconds; `0.000` before the first one |
+| `cache_avg_miss_latency_ms` | The same for a lookup that found none |
+| `cache_total_time_saved_ms` | For every hit, the time the query took when its result was computed, added up |
+| `cache_invalidation_index_memory_bytes` | Memory of the structures that tell which cached results a changed row affects; part of `cache_accounted_memory_bytes` |
+
 Memory, index and per-table figures come from a snapshot shared with the HTTP
 surface and rebuilt at most once a second, so two `INFO` calls inside that window
 report identical numbers (`StatisticsSnapshotCache`,
@@ -1124,7 +1134,8 @@ Detail suffixes by status: `IN_PROGRESS` adds `progress=<done>/<total> rows (<pc
 [replication=<v>]`; `CANCELLED` adds `error="<msg>" [replication=<v>]`
 (`src/server/sync_operation_manager.cpp`). `rows` in `FAILED` and `progress` in `IN_PROGRESS`
 count the rows of completed batches (`build.batch_size`), so rows read since the last batch are
-not included.
+not included. When there is no memory for the message of a `FAILED` or `CANCELLED` `SYNC`, it is
+replaced: `error="out of memory"` (`src/server/sync_snapshot_job.cpp`).
 
 With no state at all:
 

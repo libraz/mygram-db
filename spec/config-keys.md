@@ -244,6 +244,8 @@ Every key in this table is constrained by `src/config/config-schema.json`; a cel
 
 After each successful periodic dump, the server removes the oldest files in `dump.dir` whose names have the form `auto_YYYYMMDD_HHMMSS.dmp`, until `dump.retain` of them are left. It removes no other file, including a `DUMP SAVE` file whose name only starts with `auto_` (`src/server/snapshot_scheduler.cpp`).
 
+At startup the server removes the temporary files that an interrupted save by the same user left in `dump.dir` and its subdirectories, if no process has the process ID recorded for them and they were last modified at least one hour ago. A younger file stays until a later start. Symlinked subdirectories are not searched (`src/server/server_lifecycle_manager.cpp`, `src/utils/atomic_file_writer.cpp`).
+
 ## `api.tcp`
 
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
@@ -349,6 +351,22 @@ jsonl: {"time":"2026-12-24T08:43:28.960+09:00","level":"info","event":"server_li
 
 A server run holds its first lines, such as `config_loaded`, until the configuration sets their format and destination. They are written in that format, but a crash or `SIGKILL` between the start of the process and that point loses them.
 
+On `SIGUSR1` a running server reopens `logging.file` at its path, so an external tool can rename the file and then send the signal. If the file cannot be opened, the server keeps writing to the previous one and logs `log_file_reopen_failed`. Without `logging.file` the signal has no effect (`src/app/application.cpp`, `src/app/configuration_manager.cpp`).
+
+The event names in this table, and those that other parts of `spec/` name as log events, are stable. Any other event name in the log is not part of the surface and may change. A line below `logging.level` is not written, and a line can be missing when there is no memory left to write it.
+
+| Event | Level | Written when |
+|---|---|---|
+| `accept_exception` | `error` | An unexpected exception, such as a lack of memory, interrupted taking over an accepted connection on the TCP port or the Unix socket, and the connection was closed. The server goes on. |
+| `document_ids_exhausted` | `warning` | A dump is being saved and a table has no free document ID left. The line does not name the table. No document can be added to that table, nor after the dump is loaded; a `SYNC` assigns new IDs. |
+| `http_connection_limit_reached` | `warning` | A connection was refused because `api.http.max_connections` are open. Written at most once a minute; `suppressed_since_last_log` counts the refusals not logged. |
+| `http_server_listen_failed` | `error` | At startup, the HTTP address could not be bound, or the listener ended before it could serve. The start fails. |
+| `http_server_listener_exited` | `error` | The HTTP listener ended although the server was not asked to stop. On a running server, HTTP requests are not answered again until a restart. During startup, `http_server_listen_failed` follows and the start fails. |
+| `log_file_reopen_failed` | `error` | The log file could not be reopened after `SIGUSR1`. |
+| `replication_restart_failed` | `error` | Replication could not be started after a `DUMP SAVE`, a `DUMP LOAD`, an automatic snapshot or a `SYNC`, so it is stopped. |
+| `server_stop_incomplete` | `error` | A step of the shutdown failed. `component` names the first one that did: `tcp_server`, `http_server`, `binlog_reader` or `mysql_connection`. |
+| `table_growth_failed` | `critical` | An index or document table could not be enlarged, and the process ends (see [Exit status](#exit-status)). |
+
 ## `cache`
 
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
@@ -433,7 +451,15 @@ The server binary uses the stage that failed to determine its exit status, inclu
 | 78 (`EX_CONFIG`) | Argument, configuration file, configuration validation, or table initialization failure. Also an invalid TLS file reference found by `-t` or by a start that connects to MySQL, an invalid synonym file reference, refusal to run as root, source authentication failure (2003), or a diagnosed source requirement failure such as missing grants, an unsupported source setting, or an incompatible table. |
 | 1 | Other failures, including unreachable source, a source check that returns 2000, 2001, 2002 or 2004, log or dump-directory setup failure, daemon path resolution or daemonization failure, reader initialization or start failure that prevents serving, or listener bind failure. |
 
-With `-d`, the launcher exits 0 when it hands off to the daemon. A subsequent daemon error does not change that status. The shipped systemd units restart failures after 5 seconds and suppress restarts for status 78. After fixing the cause of a 78 exit, start the service again. The Docker entrypoint passes through the config-test status (`support/docker/entrypoint.sh`). The container health check (`support/docker/healthcheck.sh`) sends `INFO` to the endpoint the entrypoint recorded, whether HTTP is enabled or not, and is healthy when the server answers. A container can be healthy while its tables are still loading.
+With `-d`, the launcher exits 0 when it hands off to the daemon. A subsequent daemon error does not change that status. The shipped systemd unit restarts failures after 5 seconds and suppresses restarts for status 78. After fixing the cause of a 78 exit, start the service again. The Docker entrypoint passes through the config-test status (`support/docker/entrypoint.sh`). The container health check (`support/docker/healthcheck.sh`) sends `INFO` to the endpoint the entrypoint recorded, whether HTTP is enabled or not, and is healthy when the server answers. A container can be healthy while its tables are still loading.
+
+When an index or document table cannot be enlarged while a replicated row is applied, most likely because memory ran out, the table is unusable and the process ends itself with `SIGABRT` instead of an exit status (`src/utils/grow_or_terminate.h`). It first writes this line to standard error, and the same text to the server log as `table_growth_failed` if there is memory left for that:
+
+```text
+mygramdb: fatal: could not enlarge an in-memory index or document table, most likely because memory ran out; the table is unusable, so the process ends
+```
+
+With `-d`, standard error is discarded, so only the log file can show the reason. The shipped systemd unit restarts the server after this end too. This paragraph covers replicated rows only: when memory runs out while a `SYNC` or a `DUMP LOAD` fills a table, the process can end as well, and neither the line nor the event is guaranteed.
 
 ### Precedence
 
@@ -593,7 +619,7 @@ The types that pass are the ones both paths render identically: the integer widt
 - A synonym term too short to produce an n-gram, which therefore never matches — logged as `synonym_variant_unreachable` (`src/app/server_orchestrator.cpp`).
 - `replication.enable: true` and `replication.start_from: snapshot` with neither `replication.auto_initial_snapshot` nor `dump.load_on_startup` — logged as `snapshot_gtid_unavailable`; replication starts at the latest source position and the tables stay uninitialized until `SYNC` or `DUMP LOAD` (`src/app/server_orchestrator.cpp`).
 - A failed MySQL connection during startup other than an authentication failure — logged as `mysql_connection_retry` before each further attempt, up to 10 attempts in total (`src/app/server_orchestrator.cpp`).
-- The soft limit on open files (`RLIMIT_NOFILE`) is below `api.tcp.max_connections` + 256, or below `api.http.max_connections` + 256 when HTTP is enabled — logged as `open_file_limit_too_low` with `setting`, `max_connections`, `required` and `open_file_limit`, and startup proceeds (`src/server/socket_utils.cpp`). Once the limit is reached, further connections wait without an answer until a descriptor is free on Linux; on macOS the kernel closes them.
+- The soft limit on open files (`RLIMIT_NOFILE`) is below `api.tcp.max_connections` + 256, or below `api.http.max_connections` + 256 when HTTP is enabled — logged as `open_file_limit_too_low` with `setting`, `max_connections`, `required` and `open_file_limit`, and startup proceeds (`src/server/socket_utils.cpp`). Once the limit is reached, further connections wait without an answer until a descriptor is free on Linux; on macOS the kernel closes them. The shipped systemd unit sets this limit to 65536 (`LimitNOFILE`) and allows the service user 4096 processes and threads (`LimitNPROC`) (`support/systemd/mygramdb.service`).
 
 ## Known divergences
 
