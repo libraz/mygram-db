@@ -317,11 +317,13 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
     case BinlogEventType::INSERT: {
       if (exists) {
         // Document already exists (replay scenario) — skip to maintain idempotency
-        mygram::utils::StructuredLog()
-            .Event("binlog_insert")
-            .Field("primary_key", event.primary_key)
-            .Field("action", "skipped_duplicate")
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_insert")
+              .Field("primary_key", event.primary_key)
+              .Field("action", "skipped_duplicate")
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplInsertSkipped();
         }
@@ -337,24 +339,28 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         }
         const storage::DocId doc_id = *added;
 
-        mygram::utils::StructuredLog()
-            .Event("binlog_insert")
-            .Field("primary_key", event.primary_key)
-            .Field("doc_id", static_cast<uint64_t>(doc_id))
-            .Field("text_length", static_cast<uint64_t>(event.text.size()))
-            .Field("action", "added_to_index")
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_insert")
+              .Field("primary_key", event.primary_key)
+              .Field("doc_id", static_cast<uint64_t>(doc_id))
+              .Field("text_length", static_cast<uint64_t>(event.text.size()))
+              .Field("action", "added_to_index")
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplInsertApplied();
         }
         InvalidateCache(cache_manager, event.table_name, std::string{}, normalized);
       } else {
         // Condition not satisfied -> do not index
-        mygram::utils::StructuredLog()
-            .Event("binlog_insert")
-            .Field("primary_key", event.primary_key)
-            .Field("action", "skipped")
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_insert")
+              .Field("primary_key", event.primary_key)
+              .Field("action", "skipped")
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplInsertSkipped();
         }
@@ -370,11 +376,13 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         const std::optional<std::string> old_normalized =
             RemoveIndexedDocument(event.primary_key, doc_id, index, doc_store, bm25_stats, "update_remove");
 
-        mygram::utils::StructuredLog()
-            .Event("binlog_update_removed")
-            .Field("primary_key", event.primary_key)
-            .Field("doc_id", static_cast<uint64_t>(doc_id))
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_update_removed")
+              .Field("primary_key", event.primary_key)
+              .Field("doc_id", static_cast<uint64_t>(doc_id))
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplUpdateRemoved();
         }
@@ -391,12 +399,14 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         }
         const storage::DocId doc_id = *added;
 
-        mygram::utils::StructuredLog()
-            .Event("binlog_update_added")
-            .Field("primary_key", event.primary_key)
-            .Field("doc_id", static_cast<uint64_t>(doc_id))
-            .Field("text_length", static_cast<uint64_t>(event.text.size()))
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_update_added")
+              .Field("primary_key", event.primary_key)
+              .Field("doc_id", static_cast<uint64_t>(doc_id))
+              .Field("text_length", static_cast<uint64_t>(event.text.size()))
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplUpdateAdded();
         }
@@ -500,12 +510,14 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
           MoveCorpusStats(bm25_stats, old_normalized, new_normalized);
         }
 
-        mygram::utils::StructuredLog()
-            .Event("binlog_update")
-            .Field("primary_key", event.primary_key)
-            .Field("doc_id", static_cast<uint64_t>(doc_id))
-            .Field("text_changed", text_changed)
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_update")
+              .Field("primary_key", event.primary_key)
+              .Field("doc_id", static_cast<uint64_t>(doc_id))
+              .Field("text_changed", text_changed)
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplUpdateModified();
         }
@@ -514,11 +526,13 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
 
       } else {
         // !exists && !matches_required -> do nothing
-        mygram::utils::StructuredLog()
-            .Event("binlog_update")
-            .Field("primary_key", event.primary_key)
-            .Field("action", "ignored")
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_update")
+              .Field("primary_key", event.primary_key)
+              .Field("action", "ignored")
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplUpdateSkipped();
         }
@@ -533,22 +547,26 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         const std::optional<std::string> old_normalized =
             RemoveIndexedDocument(event.primary_key, doc_id, index, doc_store, bm25_stats, "delete");
 
-        mygram::utils::StructuredLog()
-            .Event("binlog_delete")
-            .Field("primary_key", event.primary_key)
-            .Field("doc_id", static_cast<uint64_t>(doc_id))
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_delete")
+              .Field("primary_key", event.primary_key)
+              .Field("doc_id", static_cast<uint64_t>(doc_id))
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplDeleteApplied();
         }
         InvalidateCache(cache_manager, event.table_name, old_normalized, "");
       } else {
         // Not in index, nothing to do
-        mygram::utils::StructuredLog()
-            .Event("binlog_delete")
-            .Field("primary_key", event.primary_key)
-            .Field("action", "ignored")
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_delete")
+              .Field("primary_key", event.primary_key)
+              .Field("action", "ignored")
+              .Debug();
+        }
         if (stats != nullptr) {
           stats->IncrementReplDeleteSkipped();
         }

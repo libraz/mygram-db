@@ -75,11 +75,13 @@ BinlogReader::PositionEventAction BinlogReader::ObservePositionEvent(mybinlog::E
       return reconnect_on_malformed(mybinlog::EventTypeName(event_type), gtid.error());
     }
     position_state_.ObserveReceivedGTID(*gtid, false, false);
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "reader_gtid_received")
-        .Field("gtid", position_state_.received_gtid())
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", "reader_gtid_received")
+          .Field("gtid", position_state_.received_gtid())
+          .Debug();
+    }
     return PositionEventAction::kContinue;
   }
 
@@ -106,11 +108,13 @@ BinlogReader::PositionEventAction BinlogReader::ObservePositionEvent(mybinlog::E
     }
     const bool transaction_open = BinlogEventParser::IsMariaDBGtidTransactionOpen(gtid_event.flags);
     position_state_.ObserveReceivedGTID(gtid_event.gtid.ToString(), transaction_open, gtid_event.standalone());
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "reader_mariadb_gtid_received")
-        .Field("gtid", position_state_.received_gtid())
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", "reader_mariadb_gtid_received")
+          .Field("gtid", position_state_.received_gtid())
+          .Debug();
+    }
     return PositionEventAction::kContinue;
   }
 
@@ -209,13 +213,15 @@ BinlogReader::TableMapAction BinlogReader::HandleTableMapEvent(const unsigned ch
     return TableMapAction::kReconnect;
   }
 
-  mygram::utils::StructuredLog()
-      .Event("binlog_debug")
-      .Field("action", "table_map_parsed")
-      .Field("database", metadata_opt->database_name)
-      .Field("table", metadata_opt->table_name)
-      .Field("table_id", metadata_opt->table_id)
-      .Debug();
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::StructuredLog()
+        .Event("binlog_debug")
+        .Field("action", "table_map_parsed")
+        .Field("database", metadata_opt->database_name)
+        .Field("table", metadata_opt->table_name)
+        .Field("table_id", metadata_opt->table_id)
+        .Debug();
+  }
 
   // Table contexts are keyed by the database-qualified identity
   // (e.g. "testdb.articles"). Match on the qualified key first and
@@ -232,22 +238,26 @@ BinlogReader::TableMapAction BinlogReader::HandleTableMapEvent(const unsigned ch
   }
   if (*suppress_replay) {
     schema_cache_.RecordSuppressedTableMap(metadata_opt->table_id);
-    mygram::utils::StructuredLog()
-        .Event("binlog_replay_suppressed")
-        .Field("table", qualified_table)
-        .Field("gtid", position_state_.received_gtid())
-        .Field("reason", "covered_by_sync_snapshot")
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_replay_suppressed")
+          .Field("table", qualified_table)
+          .Field("gtid", position_state_.received_gtid())
+          .Field("reason", "covered_by_sync_snapshot")
+          .Debug();
+    }
     return TableMapAction::kContinue;
   }
 
   if (!is_monitored_table) {
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "skipping_non_monitored_table")
-        .Field("database", metadata_opt->database_name)
-        .Field("table", metadata_opt->table_name)
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", "skipping_non_monitored_table")
+          .Field("database", metadata_opt->database_name)
+          .Field("table", metadata_opt->table_name)
+          .Debug();
+    }
     // Row events for an unmonitored table are ignored because their table id
     // is absent from the cache. Do not retain metadata for arbitrary tables.
     schema_cache_.RecordUnmonitoredTableMap(metadata_opt->table_id);
@@ -280,13 +290,15 @@ BinlogReader::TableMapAction BinlogReader::HandleTableMapEvent(const unsigned ch
         .Warn();
   }
 
-  mygram::utils::StructuredLog()
-      .Event("binlog_debug")
-      .Field("action", add_result == TableMetadataCache::AddResult::kAdded ? "cached_table_map" : "updated_table_map")
-      .Field("database", metadata_opt->database_name)
-      .Field("table", metadata_opt->table_name)
-      .Field("table_id", metadata_opt->table_id)
-      .Debug();
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::StructuredLog()
+        .Event("binlog_debug")
+        .Field("action", add_result == TableMetadataCache::AddResult::kAdded ? "cached_table_map" : "updated_table_map")
+        .Field("database", metadata_opt->database_name)
+        .Field("table", metadata_opt->table_name)
+        .Field("table_id", metadata_opt->table_id)
+        .Debug();
+  }
   return TableMapAction::kContinue;
 }
 
@@ -642,12 +654,14 @@ void BinlogReader::ReaderThreadFunc() {
         size_t event_length = fetch.event_length;
 
         event_count++;
-        mygram::utils::StructuredLog()
-            .Event("binlog_debug")
-            .Field("action", "received_binlog_event")
-            .Field("event_num", static_cast<int64_t>(event_count))
-            .Field("size", static_cast<uint64_t>(event_length))
-            .Debug();
+        if (mygram::utils::IsDebugLogEnabled()) {
+          mygram::utils::StructuredLog()
+              .Event("binlog_debug")
+              .Field("action", "received_binlog_event")
+              .Field("event_num", static_cast<int64_t>(event_count))
+              .Field("size", static_cast<uint64_t>(event_length))
+              .Debug();
+        }
 
         if (!VerifyFetchedFrame(event_buffer, event_length)) {
           request_processing_failure_reconnect(ProcessingFailureKind::kDeterministic);
@@ -676,7 +690,8 @@ void BinlogReader::ReaderThreadFunc() {
           if (event_type == mybinlog::EventType::kMariaDBAnnotateRowsEvent) {
             BinlogFrame frame;
             mybinlog::MariaDbAnnotateRowsEvent annotation;
-            if (BinlogEventParser::ReadFrame(event_buffer, event_length, &frame) == mybinlog::Status::kOk &&
+            if (mygram::utils::IsDebugLogEnabled() &&
+                BinlogEventParser::ReadFrame(event_buffer, event_length, &frame) == mybinlog::Status::kOk &&
                 mybinlog::ParseMariaDbAnnotateRowsEvent(frame.header, frame.body, frame.body_size, &annotation) ==
                     mybinlog::Status::kOk) {
               mygram::utils::StructuredLog()
@@ -695,11 +710,13 @@ void BinlogReader::ReaderThreadFunc() {
           }
 
           if (event_type == mybinlog::EventType::kTableMapEvent) {
-            mygram::utils::StructuredLog()
-                .Event("binlog_debug")
-                .Field("action", "table_map_event_detected")
-                .Field("event_num", static_cast<int64_t>(event_count))
-                .Debug();
+            if (mygram::utils::IsDebugLogEnabled()) {
+              mygram::utils::StructuredLog()
+                  .Event("binlog_debug")
+                  .Field("action", "table_map_event_detected")
+                  .Field("event_num", static_cast<int64_t>(event_count))
+                  .Debug();
+            }
             ProcessingFailureKind failure_kind = ProcessingFailureKind::kDeterministic;
             const TableMapAction table_map_action = HandleTableMapEvent(event_buffer, event_length, &failure_kind);
             if (table_map_action == TableMapAction::kReconnect) {
@@ -788,11 +805,13 @@ void BinlogReader::ReaderThreadFunc() {
             nullptr, true, mysql_config_.datetime_timezone, config_.table_names_case_insensitive);
 
         if (!events.empty()) {
-          mygram::utils::StructuredLog()
-              .Event("binlog_debug")
-              .Field("action", "parsed_events")
-              .Field("count", static_cast<int64_t>(events.size()))
-              .Debug();
+          if (mygram::utils::IsDebugLogEnabled()) {
+            mygram::utils::StructuredLog()
+                .Event("binlog_debug")
+                .Field("action", "parsed_events")
+                .Field("count", static_cast<int64_t>(events.size()))
+                .Debug();
+          }
 
           // One QUERY_EVENT can carry DDL for several configured tables under
           // one GTID; queue none of them if any has to stop replication.
@@ -818,7 +837,7 @@ void BinlogReader::ReaderThreadFunc() {
             if (event.type == BinlogEventType::DDL) {
               event.statement_tables = statement_tables;
             }
-            if (spdlog::should_log(spdlog::level::debug)) {
+            if (mygram::utils::IsDebugLogEnabled()) {
               if (IsRowMutation(event.type)) {
                 const char* event_type_str = "UNKNOWN";
                 if (event.type == BinlogEventType::INSERT) {
@@ -891,7 +910,9 @@ void BinlogReader::ReaderThreadFunc() {
               query_boundary == BinlogEventParser::QueryTransactionBoundary::kEnd) {
             position_state_.EndReaderTransaction();
           }
-          mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "event_skipped").Debug();
+          if (mygram::utils::IsDebugLogEnabled()) {
+            mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "event_skipped").Debug();
+          }
         }
 
         if (event_type == mybinlog::EventType::kXidEvent) {

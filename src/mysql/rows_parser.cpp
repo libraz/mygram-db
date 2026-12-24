@@ -632,13 +632,15 @@ Expected<std::vector<RowData>, Error> ParseSingleImageRowsEvent(
       return MakeUnexpected(decoded.error());
     }
 
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", std::string("parsed_") + names.event_type)
-        .Field("rows", static_cast<uint64_t>(rows.size()))
-        .Field("database", table_metadata->database_name)
-        .Field("table", table_metadata->table_name)
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", std::string("parsed_") + names.event_type)
+          .Field("rows", static_cast<uint64_t>(rows.size()))
+          .Field("database", table_metadata->database_name)
+          .Field("table", table_metadata->table_name)
+          .Debug();
+    }
 
     return rows;
 
@@ -697,13 +699,15 @@ Expected<std::vector<std::pair<RowData, RowData>>, Error> ParseUpdateRowsEvent(
       return MakeUnexpected(decoded.error());
     }
 
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "parsed_update_rows")
-        .Field("row_pairs", static_cast<uint64_t>(row_pairs.size()))
-        .Field("database", table_metadata->database_name)
-        .Field("table", table_metadata->table_name)
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", "parsed_update_rows")
+          .Field("row_pairs", static_cast<uint64_t>(row_pairs.size()))
+          .Field("database", table_metadata->database_name)
+          .Field("table", table_metadata->table_name)
+          .Debug();
+    }
 
     return row_pairs;
 

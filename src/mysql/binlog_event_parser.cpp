@@ -105,11 +105,13 @@ std::optional<RowsEventContext> InitRowsEventContext(
   // Get table metadata from cache
   ctx.table_meta = table_metadata_cache.Get(ctx.table_id);
   if (ctx.table_meta == nullptr) {
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "unknown_table_id_" + event_type_name)
-        .Field("table_id", ctx.table_id)
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", "unknown_table_id_" + event_type_name)
+          .Field("table_id", ctx.table_id)
+          .Debug();
+    }
     return std::nullopt;
   }
 
@@ -122,11 +124,13 @@ std::optional<RowsEventContext> InitRowsEventContext(
     const auto table_iter = FindTableContextEntry(table_contexts, ctx.table_meta->database_name,
                                                   ctx.table_meta->table_name, names_case_insensitive);
     if (table_iter == table_contexts.end()) {
-      mygram::utils::StructuredLog()
-          .Event("binlog_debug")
-          .Field("action", "table_not_monitored_" + event_type_name)
-          .Field("table", ctx.table_meta->table_name)
-          .Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog()
+            .Event("binlog_debug")
+            .Field("action", "table_not_monitored_" + event_type_name)
+            .Field("table", ctx.table_meta->table_name)
+            .Debug();
+      }
       return std::nullopt;
     }
     ctx.current_config = &table_iter->second->config;
@@ -142,13 +146,15 @@ std::optional<RowsEventContext> InitRowsEventContext(
 
   if (!ctx.current_config->database.empty() &&
       !TableNamesEqual(ctx.table_meta->database_name, ctx.current_config->database, names_case_insensitive)) {
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "database_not_monitored_" + event_type_name)
-        .Field("database", ctx.table_meta->database_name)
-        .Field("table", ctx.table_meta->table_name)
-        .Field("target_database", ctx.current_config->database)
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", "database_not_monitored_" + event_type_name)
+          .Field("database", ctx.table_meta->database_name)
+          .Field("table", ctx.table_meta->table_name)
+          .Field("target_database", ctx.current_config->database)
+          .Debug();
+    }
     return std::nullopt;
   }
 
@@ -286,12 +292,14 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
   const uint16_t header_flags = header.flags;
 
   // Log event type for debugging
-  mygram::utils::StructuredLog()
-      .Event("binlog_debug")
-      .Field("action", "received_event")
-      .Field("event_name", mybinlog::EventTypeName(event_type))
-      .Field("event_type", static_cast<int64_t>(buffer[4]))
-      .Debug();
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::StructuredLog()
+        .Event("binlog_debug")
+        .Field("action", "received_event")
+        .Field("event_name", mybinlog::EventTypeName(event_type))
+        .Field("event_type", static_cast<int64_t>(buffer[4]))
+        .Debug();
+  }
 
   // Handle different event types
   switch (event_type) {
@@ -309,7 +317,9 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
       [[fallthrough]];
     case mybinlog::EventType::kWriteRowsEvent: {
       // Parse INSERT operations (V1 and V2)
-      mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "write_rows_detected").Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "write_rows_detected").Debug();
+      }
 
       // Initialize context with common data
       auto ctx_opt = InitRowsEventContext(buffer, length, table_metadata_cache, table_contexts, table_config,
@@ -332,11 +342,13 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
         return {};
       }
 
-      mygram::utils::StructuredLog()
-          .Event("binlog_debug")
-          .Field("action", "parsed_write_rows")
-          .Field("row_count", static_cast<uint64_t>(events->size()))
-          .Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog()
+            .Event("binlog_debug")
+            .Field("action", "parsed_write_rows")
+            .Field("row_count", static_cast<uint64_t>(events->size()))
+            .Debug();
+      }
 
       return std::move(*events);
     }
@@ -346,7 +358,9 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
       [[fallthrough]];
     case mybinlog::EventType::kUpdateRowsEvent: {
       // Parse UPDATE operations (V1 and V2)
-      mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "update_rows_detected").Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "update_rows_detected").Debug();
+      }
 
       // Initialize context with common data
       auto ctx_opt = InitRowsEventContext(buffer, length, table_metadata_cache, table_contexts, table_config,
@@ -400,11 +414,13 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
         events.push_back(std::move(event));
       }
 
-      mygram::utils::StructuredLog()
-          .Event("binlog_debug")
-          .Field("action", "parsed_update_rows")
-          .Field("row_count", static_cast<uint64_t>(events.size()))
-          .Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog()
+            .Event("binlog_debug")
+            .Field("action", "parsed_update_rows")
+            .Field("row_count", static_cast<uint64_t>(events.size()))
+            .Debug();
+      }
 
       return events;
     }
@@ -414,7 +430,9 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
       [[fallthrough]];
     case mybinlog::EventType::kDeleteRowsEvent: {
       // Parse DELETE operations
-      mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "delete_rows_detected").Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "delete_rows_detected").Debug();
+      }
 
       // Initialize context with common data
       auto ctx_opt = InitRowsEventContext(buffer, length, table_metadata_cache, table_contexts, table_config,
@@ -438,11 +456,13 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
         return {};
       }
 
-      mygram::utils::StructuredLog()
-          .Event("binlog_debug")
-          .Field("action", "parsed_delete_rows")
-          .Field("row_count", static_cast<uint64_t>(events->size()))
-          .Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog()
+            .Event("binlog_debug")
+            .Field("action", "parsed_delete_rows")
+            .Field("row_count", static_cast<uint64_t>(events->size()))
+            .Debug();
+      }
 
       return std::move(*events);
     }
@@ -455,12 +475,14 @@ std::vector<BinlogEvent> BinlogEventParser::ParseBinlogEvent(
       }
 
       const QueryEventData& query_data = *query_data_opt;
-      mygram::utils::StructuredLog()
-          .Event("binlog_debug")
-          .Field("action", "query_event")
-          .Field("database", query_data.database)
-          .Field("query", query_data.query)
-          .Debug();
+      if (mygram::utils::IsDebugLogEnabled()) {
+        mygram::utils::StructuredLog()
+            .Event("binlog_debug")
+            .Field("action", "query_event")
+            .Field("database", query_data.database)
+            .Field("query", query_data.query)
+            .Debug();
+      }
 
       const std::vector<QueryLexOptions> modes = LexModes(query_data);
       std::vector<std::vector<DdlStatement>> statements_by_mode;
@@ -664,14 +686,16 @@ mygram::utils::Expected<TableMetadata, mygram::utils::Error> BinlogEventParser::
     if (!wants_row_metadata || wants_row_metadata(metadata)) {
       metadata = ToTableMetadata(map, true);
     }
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "table_map_complete")
-        .Field("database", metadata.database_name)
-        .Field("table", metadata.table_name)
-        .Field("table_id", metadata.table_id)
-        .Field("columns", static_cast<uint64_t>(metadata.columns.size()))
-        .Debug();
+    if (mygram::utils::IsDebugLogEnabled()) {
+      mygram::utils::StructuredLog()
+          .Event("binlog_debug")
+          .Field("action", "table_map_complete")
+          .Field("database", metadata.database_name)
+          .Field("table", metadata.table_name)
+          .Field("table_id", metadata.table_id)
+          .Field("columns", static_cast<uint64_t>(metadata.columns.size()))
+          .Debug();
+    }
     return metadata;
   }
 
