@@ -1061,15 +1061,21 @@ END\r\n
 
 `JOINING_PREVIOUS` is transient. `SyncOperationManager::StartSync` publishes it while it joins
 the previous worker for that table and replaces it with `STARTING` once the new worker is
-claimed; `SyncOperationManager::GetSyncStatus` prints whatever string is set, so a `SYNC
+claimed, or restores the table's previous status when the `SYNC` is refused with 4012;
+`SyncOperationManager::GetSyncStatus` prints whatever string is set, so a `SYNC
 STATUS` issued concurrently with a restart of the same table observes it
 (`src/server/sync_operation_manager.cpp`). It carries no detail suffix.
+
+A refused `SYNC` leaves the outcome of the table's previous `SYNC` in place. A `SYNC` that fails
+with 4013 is shown as `FAILED`.
 
 Detail suffixes by status: `IN_PROGRESS` adds `progress=<done>/<total> rows (<pct>%)` (or
 `progress=<done> rows` when the total is unknown) and `rate=<n> rows/s`; `COMPLETED` adds
 `rows=<n> time=<s>s [gtid=<v>] replication=<v>`; `FAILED` adds `rows=<n> error="<msg>"
 [replication=<v>]`; `CANCELLED` adds `error="<msg>" [replication=<v>]`
-(`src/server/sync_operation_manager.cpp`).
+(`src/server/sync_operation_manager.cpp`). `rows` in `FAILED` and `progress` in `IN_PROGRESS`
+count the rows of completed batches (`build.batch_size`), so rows read since the last batch are
+not included.
 
 With no state at all:
 
@@ -1110,7 +1116,7 @@ When `SYNC STOP` cancels an active automatic initial load, the automatic loader 
 | Table absent from the sync manager's own table set | `ERROR 4010 Table '<database>.<table>' not found` | `src/server/sync_operation_manager.cpp` |
 | Another long operation, including a `SYNC` of any table, holds the coordinator | `ERROR 4011 <detail>` | `src/server/sync_operation_manager.cpp` |
 | Memory critically low | `ERROR 4012 Memory critically low. Cannot start SYNC.` | `src/server/sync_operation_manager.cpp` |
-| Worker thread could not be created | `ERROR 4013 Failed to create sync thread: <detail>` | `src/server/sync_operation_manager.cpp` |
+| Worker thread could not be started | `ERROR 4013 Failed to create sync thread: <detail>` | `src/server/sync_operation_manager.cpp` |
 
 **Two rows of that table share a message shape but not a code.** The 6030 row reports
 `Cannot start SYNC while <operation> is in progress` from the handler's own pre-checks
@@ -1401,7 +1407,7 @@ ERROR <numeric-code> <message>
 | 4010 | `kSyncTableNotFound` | `SYNC` for a table the sync manager does not track |
 | 4011 | `kSyncAlreadyInProgress` | `SYNC` while another long operation, including a `SYNC` of any table, is running; `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or `REPLICATION START` while any `SYNC` is in flight |
 | 4012 | `kSyncMemoryCritical` | `SYNC` refused because memory is critically low |
-| 4013 | `kSyncThreadCreationFailed` | `SYNC` worker thread could not be created |
+| 4013 | `kSyncThreadCreationFailed` | `SYNC` worker thread could not be started |
 | 5001 / 5003 | `kStorageReadError` / `kStorageCorrupted` | `DUMP LOAD` document-store payload failure (propagated verbatim by the loader) |
 | 5005 | `kStorageVersionMismatch` | `DUMP LOAD` config / MySQL-source / server-UUID mismatch |
 | 5011 / 5012 | `kStorageDumpReadError` / `kStorageDumpWriteError` | dump read/write failure |
