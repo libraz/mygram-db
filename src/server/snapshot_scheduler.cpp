@@ -16,6 +16,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <utility>
 
 #include "mysql/binlog_reader_interface.h"
 #include "server/dump_path.h"
@@ -34,6 +35,7 @@
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
 #include "utils/flag_guard.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::server {
@@ -168,20 +170,20 @@ void SnapshotScheduler::Stop() {
   //     predicate that already takes stop_mutex_ inside SchedulerLoop.
   stop_cv_.notify_all();
 
-  mygram::utils::StructuredLog().Event("snapshot_scheduler_stopping").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("snapshot_scheduler_stopping").Info(); });
 
   if (scheduler_thread_ && scheduler_thread_->joinable()) {
     scheduler_thread_->join();
   }
 
-  mygram::utils::StructuredLog().Event("snapshot_scheduler_stopped").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("snapshot_scheduler_stopped").Info(); });
 }
 
 void SnapshotScheduler::SchedulerLoop() {
   const int interval_sec = config_.interval_sec;
   const int check_interval_ms = kShutdownCheckIntervalMs;
 
-  mygram::utils::StructuredLog().Event("snapshot_scheduler_thread_started").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("snapshot_scheduler_thread_started").Info(); });
 
   // Calculate next save time
   auto next_save_time = std::chrono::steady_clock::now() + std::chrono::seconds(interval_sec);
@@ -207,7 +209,7 @@ void SnapshotScheduler::SchedulerLoop() {
     }
   }
 
-  mygram::utils::StructuredLog().Event("snapshot_scheduler_thread_exiting").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("snapshot_scheduler_thread_exiting").Info(); });
 }
 
 void SnapshotScheduler::RunSnapshotCycle() {
@@ -293,14 +295,23 @@ bool SnapshotScheduler::TakeSnapshot() {
       dump_progress_->Reset(DumpStatus::SAVING, dump_path, catalog_->GetTables().size());
     }
 
-    mygram::utils::StructuredLog().Event("snapshot_taking").Field(log_fields::kFieldFilepath, dump_path).Info();
+    // Nothing may throw from here until the outcome is published: only this thread ends the SAVING state.
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog().Event("snapshot_taking").Field(log_fields::kFieldFilepath, dump_path).Info();
+    });
 
     std::optional<std::string> failure;
     try {
       failure = WriteSnapshot(dump_path);
     } catch (const std::exception& e) {
-      mygram::utils::StructuredLog().Event("snapshot_save_exception").Field(log_fields::kFieldError, e.what()).Error();
-      failure = "Scheduled snapshot exception: " + std::string(e.what());
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("snapshot_save_exception")
+            .Field(log_fields::kFieldError, e.what())
+            .Error();
+      });
+      failure = mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause,
+                                       [&e] { return "Scheduled snapshot exception: " + std::string(e.what()); });
     }
 
     const auto free_slots = [&dump_save_guard, &operation_token] {
@@ -310,7 +321,7 @@ bool SnapshotScheduler::TakeSnapshot() {
 
     if (failure.has_value()) {
       if (dump_progress_ != nullptr) {
-        dump_progress_->Fail(*failure, free_slots);
+        dump_progress_->Fail(std::move(*failure), free_slots);
       }
       if (stats_ != nullptr) {
         stats_->IncrementDumpFailureAuto();
@@ -318,9 +329,12 @@ bool SnapshotScheduler::TakeSnapshot() {
       return false;
     }
 
-    mygram::utils::StructuredLog().Event("snapshot_completed").Field(log_fields::kFieldFilepath, dump_path).Info();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog().Event("snapshot_completed").Field(log_fields::kFieldFilepath, dump_path).Info();
+    });
     if (dump_progress_ != nullptr) {
-      dump_progress_->Complete(dump_path, free_slots);
+      // Without memory for the path, DUMP STATUS reports the completed save without one.
+      dump_progress_->Complete(mygram::utils::BuildOr("", [&dump_path] { return dump_path; }), free_slots);
     }
     if (stats_ != nullptr) {
       stats_->RecordDumpSuccess();
@@ -328,7 +342,9 @@ bool SnapshotScheduler::TakeSnapshot() {
     return true;
   } catch (const std::exception& e) {
     // Nothing was published for this snapshot, so DUMP STATUS keeps the last operation.
-    mygram::utils::StructuredLog().Event("snapshot_save_exception").Field(log_fields::kFieldError, e.what()).Error();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog().Event("snapshot_save_exception").Field(log_fields::kFieldError, e.what()).Error();
+    });
     if (stats_ != nullptr) {
       stats_->IncrementDumpFailureAuto();
     }
@@ -439,7 +455,12 @@ void SnapshotScheduler::CleanupOldSnapshots() {
     }
 
   } catch (const std::exception& e) {
-    mygram::utils::StructuredLog().Event("snapshot_cleanup_exception").Field(log_fields::kFieldError, e.what()).Error();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("snapshot_cleanup_exception")
+          .Field(log_fields::kFieldError, e.what())
+          .Error();
+    });
   }
 }
 

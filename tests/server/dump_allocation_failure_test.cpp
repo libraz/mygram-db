@@ -24,6 +24,7 @@
 #include "dump_handler_test_fixture.h"
 #include "server/operation_coordinator.h"
 #include "server/server_types.h"
+#include "server/snapshot_scheduler.h"
 
 namespace {
 
@@ -90,6 +91,14 @@ void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
 // NOLINTEND(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
 
 namespace mygramdb::server {
+
+class SnapshotSchedulerTestAccess {
+ public:
+  static void TakeSnapshot(SnapshotScheduler& scheduler) { scheduler.TakeSnapshot(); }
+  static void CleanUp(SnapshotScheduler& scheduler) { scheduler.CleanupOldSnapshots(); }
+  static void RunLoop(SnapshotScheduler& scheduler) { scheduler.SchedulerLoop(); }
+};
+
 namespace {
 
 /// Refuses one allocation, then every one from there on, at each position until @p run needs no more.
@@ -239,6 +248,85 @@ TEST_F(DumpAllocationFailureTest, WorkerThatCannotStartDoesNotRun) {
     progress.JoinWorker();
     EXPECT_EQ(ran.load(), started);
     return refused;
+  });
+}
+
+class SnapshotAllocationFailureTest : public DumpAllocationFailureTest {
+ protected:
+  std::unique_ptr<SnapshotScheduler> MakeScheduler(const std::string& dump_dir) {
+    config::DumpConfig dump_config;
+    dump_config.interval_sec = 3600;
+    dump_config.retain = 1;
+    return std::make_unique<SnapshotScheduler>(dump_config, table_catalog_.get(), config_.get(), dump_dir, nullptr,
+                                               dump_save_in_progress_, replication_paused_for_dump_, nullptr, nullptr,
+                                               nullptr, std::function<bool()>{}, nullptr, nullptr, &progress_,
+                                               stats_.get(), &coordinator_);
+  }
+
+  /// Runs @p work on a thread of its own, which is refused allocations.
+  static int64_t RunRefused(int64_t position, int64_t count, const std::function<void()>& work) {
+    int64_t refused = 0;
+    std::thread([&] {
+      RefuseAllocations(position, count);
+      work();
+      refused = AllowAllocations();
+    }).join();
+    return refused;
+  }
+};
+
+// Without the removal of old snapshots: libstdc++ itself ends the process when a directory_iterator runs out of memory.
+TEST_F(SnapshotAllocationFailureTest, SnapshotNeverLeavesASaveInProgress) {
+  const auto scheduler = MakeScheduler(test_dump_dir_.string());
+  int saved = 0;
+  int failed = 0;
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    progress_.Reset(DumpStatus::IDLE, "", 0);
+    const uint64_t failures_before = stats_->GetDumpFailuresAuto();
+    const int64_t refused = RunRefused(position, count, [&] { SnapshotSchedulerTestAccess::TakeSnapshot(*scheduler); });
+
+    const auto outcome = progress_.GetSnapshot();
+    EXPECT_FALSE(outcome.IsInProgress());
+    if (outcome.status == DumpStatus::COMPLETED) {
+      ++saved;
+      EXPECT_EQ(stats_->GetDumpFailuresAuto(), failures_before);
+    } else {
+      ++failed;
+      EXPECT_EQ(stats_->GetDumpFailuresAuto(), failures_before + 1);
+      EXPECT_EQ(outcome.status == DumpStatus::FAILED, !outcome.error_message.empty());
+    }
+    ExpectSlotsFree();
+    return refused;
+  });
+  EXPECT_GT(saved, 0);
+  EXPECT_GT(failed, 0);
+}
+
+TEST_F(SnapshotAllocationFailureTest, SchedulerThreadStartsAndEndsWithoutItsLogLines) {
+  const auto scheduler = MakeScheduler(test_dump_dir_.string());
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    // Not started, so the loop ends at once.
+    return RunRefused(position, count, [&] { SnapshotSchedulerTestAccess::RunLoop(*scheduler); });
+  });
+}
+
+TEST_F(SnapshotAllocationFailureTest, StopJoinsTheThreadWithoutItsLogLines) {
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    auto scheduler = MakeScheduler(test_dump_dir_.string());
+    EXPECT_TRUE(scheduler->Start().has_value());
+    RefuseAllocations(position, count);
+    EXPECT_NO_THROW(scheduler->Stop());
+    const int64_t refused = AllowAllocations();
+    EXPECT_FALSE(scheduler->IsRunning());
+    return refused;
+  });
+}
+
+TEST_F(SnapshotAllocationFailureTest, FailedCleanupIsContainedWithoutItsLogLine) {
+  // No system takes a name this long, so the cleanup throws before it lists anything.
+  const auto scheduler = MakeScheduler((test_dump_dir_ / std::string(5000, 'x')).string());
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    return RunRefused(position, count, [&] { SnapshotSchedulerTestAccess::CleanUp(*scheduler); });
   });
 }
 
