@@ -195,6 +195,8 @@ Expected<void, Error> ReadSectionEnvelope(std::istream& input_stream, dump_forma
  * @param table_stats Optional per-table statistics map
  * @param table_progress_callback Optional callback invoked as each table begins
  * @param restore_limits Ceilings the resulting artifact must satisfy when restored
+ * @param source_server_uuid MySQL source to record, or empty when unknown
+ * @param cancelled Optional callback that makes the save give up with kCancelled, leaving a dump at filepath as it was
  * @return Expected<void, Error>
  */
 Expected<void, Error> WriteDumpV2(
@@ -203,7 +205,7 @@ Expected<void, Error> WriteDumpV2(
     const DumpStatistics* stats = nullptr,
     const std::unordered_map<std::string, TableStatistics>* table_stats = nullptr,
     const DumpTableProgressCallback& table_progress_callback = {}, const RestoreLimits& restore_limits = {},
-    std::string_view source_server_uuid = {});
+    std::string_view source_server_uuid = {}, const DumpCancellationCallback& cancelled = {});
 
 /**
  * @brief Read complete dump from file (Version 2 format)
@@ -248,7 +250,7 @@ Expected<void, Error> WriteDump(
     const DumpStatistics* stats = nullptr,
     const std::unordered_map<std::string, TableStatistics>* table_stats = nullptr,
     const DumpTableProgressCallback& table_progress_callback = {}, const RestoreLimits& restore_limits = {},
-    std::string_view source_server_uuid = {});
+    std::string_view source_server_uuid = {}, const DumpCancellationCallback& cancelled = {});
 
 /**
  * @brief Read dump from file (auto-detects V1 or V2 format)

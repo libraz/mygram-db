@@ -1,12 +1,14 @@
 /**
  * @file dump_restore_cancellation_test.cpp
- * @brief Giving up a restore that is no longer wanted, in both dump containers.
+ * @brief Giving up a restore that is no longer wanted, in both dump containers, and a save.
  */
 
 #include <gtest/gtest.h>
 #include <unistd.h>
 
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -152,6 +154,46 @@ TEST_P(DumpRestoreCancellationTest, InstallCallbackRunsOnceAfterValidationWithTh
   ASSERT_TRUE(read().has_value());
   EXPECT_EQ(installs, 1);
   EXPECT_TRUE(live.first_store.GetDocId("dumped").has_value());
+}
+
+TEST(DumpSaveCancellationTest, StopsAtEveryCheckAndKeepsThePreviousDump) {
+  const auto directory = std::filesystem::temp_directory_path() / ("save_cancellation_" + std::to_string(getpid()));
+  std::filesystem::create_directories(directory);
+  const std::string path = (directory / "kept.dmp").string();
+  const auto read_file = [&path] {
+    std::ifstream file(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+
+  Tables tables;
+  tables.Fill("before", "before text");
+  const auto contexts = tables.Contexts();
+  const config::Config config;
+  ASSERT_TRUE(dump_v2::WriteDump(path, "old-gtid", config, contexts));
+  const std::string previous = read_file();
+  // Larger than the write buffer, so that a save is also cancelled inside a payload.
+  for (uint32_t doc = 2; doc < 400; ++doc) {
+    ASSERT_TRUE(tables.first_index.AddDocument(doc, "text " + std::to_string(doc)));
+    ASSERT_TRUE(tables.first_store.AddDocument("a primary key of some length " + std::to_string(doc)));
+  }
+
+  int stop_at = 1;
+  for (;; ++stop_at) {
+    SCOPED_TRACE(::testing::Message() << "check " << stop_at);
+    int checks = 0;
+    const auto result = dump_v2::WriteDump(path, "new-gtid", config, contexts, nullptr, nullptr, {}, {}, {},
+                                           [&checks, stop_at] { return ++checks >= stop_at; });
+    if (result.has_value()) {
+      EXPECT_LT(checks, stop_at) << "a save that was cancelled replaced the dump";
+      break;
+    }
+    ASSERT_EQ(result.error().code(), mygram::utils::ErrorCode::kCancelled) << result.error().message();
+    ASSERT_EQ(read_file(), previous);
+    ASSERT_EQ(std::distance(std::filesystem::directory_iterator(directory), {}), 1) << "a temporary file remains";
+  }
+  EXPECT_GT(stop_at, 10);
+  EXPECT_NE(read_file(), previous);
+  std::filesystem::remove_all(directory);
 }
 
 INSTANTIATE_TEST_SUITE_P(Containers, DumpRestoreCancellationTest, ::testing::Bool(),

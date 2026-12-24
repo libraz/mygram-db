@@ -41,6 +41,7 @@ namespace {
 using dump_internal::ApplyPendingTableLoads;
 using dump_internal::BoundedInputStream;
 using dump_internal::CheckNotCancelled;
+using dump_internal::CheckSaveNotCancelled;
 using dump_internal::LoadPendingDocumentStore;
 using dump_internal::LoadPendingIndex;
 using dump_internal::PendingTableLoad;
@@ -276,7 +277,8 @@ Expected<void, Error> WriteStreamingTableSection(std::ostream& output_stream, in
                                                  const std::string& table_name, index::Index* index,
                                                  DocumentStore* doc_store,
                                                  const std::unordered_map<std::string, TableStatistics>* table_stats,
-                                                 const std::string& temp_filepath, WrittenTableSection& written) {
+                                                 const std::string& temp_filepath, WrittenTableSection& written,
+                                                 const DumpCancellationCallback& cancelled) {
   if (table_name.size() > dump_format_limits::container::kMaxTableContextNameLength) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
                                     "Table context name length " + std::to_string(table_name.size()) +
@@ -368,6 +370,9 @@ Expected<void, Error> WriteStreamingTableSection(std::ostream& output_stream, in
   if (auto result = write_sized_payload(
           [&](std::ostream& stream) -> Expected<void, Error> {
             if (auto index_result = index->SaveToStream(stream); !index_result) {
+              if (auto result = CheckSaveNotCancelled(cancelled, temp_filepath); !result) {
+                return result;
+              }
               StructuredLog()
                   .Event("storage_error")
                   .Field("operation", "save_index")
@@ -392,6 +397,9 @@ Expected<void, Error> WriteStreamingTableSection(std::ostream& output_stream, in
             doc_stream.flush();
             written.document_prefix = doc_streambuf.prefix();
             if (!doc_result) {
+              if (auto result = CheckSaveNotCancelled(cancelled, temp_filepath); !result) {
+                return result;
+              }
               StructuredLog()
                   .Event("storage_error")
                   .Field("operation", "save_documents")
@@ -418,8 +426,9 @@ Expected<void, Error> WriteStreamingTableSection(std::ostream& output_stream, in
         MakeError(ErrorCode::kStorageDumpWriteError, "Table section exceeds the fixed 4 GiB V2 section limit"));
   }
 
-  auto section_crc = dump_internal::CalculateCRC32RangeFd(
-      file_descriptor, section_start + dump_format::kSectionEnvelopeSize, counting_streambuf.bytes_written());
+  auto section_crc =
+      dump_internal::CalculateCRC32RangeFd(file_descriptor, section_start + dump_format::kSectionEnvelopeSize,
+                                           counting_streambuf.bytes_written(), cancelled);
   if (!section_crc) {
     return MakeUnexpected(section_crc.error());
   }
@@ -576,7 +585,7 @@ Expected<void, Error> WriteDumpV2(
     const std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts,
     const DumpStatistics* stats, const std::unordered_map<std::string, TableStatistics>* table_stats,
     const DumpTableProgressCallback& table_progress_callback, const RestoreLimits& restore_limits,
-    std::string_view source_server_uuid) {
+    std::string_view source_server_uuid, const DumpCancellationCallback& cancelled) {
   if (gtid.size() > kMaxGtidLength) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
                                     "V2 GTID length exceeds maximum allowed " + std::to_string(kMaxGtidLength)));
@@ -777,6 +786,7 @@ Expected<void, Error> WriteDumpV2(
     }
 
     // Sections 3..N: TableData (one per table)
+    fd_streambuf.FailWhen(cancelled);
     size_t tables_processed = 0;
     uint64_t staged_memory_bytes = 0;
     for (const auto& [table_name, ctx_pair] : table_contexts) {
@@ -790,8 +800,12 @@ Expected<void, Error> WriteDumpV2(
       WrittenTableSection written;
 
       if (auto result = WriteStreamingTableSection(ofs, file_descriptor, table_name, index, doc_store, table_stats,
-                                                   temp_filepath, written);
+                                                   temp_filepath, written, cancelled);
           !result) {
+        // A write that fails because of the cancellation reports only that it failed.
+        if (auto still_wanted = CheckSaveNotCancelled(cancelled, filepath); !still_wanted) {
+          return still_wanted;
+        }
         LogStorageError("write_table_section", temp_filepath, result.error().message());
         return result;
       }
@@ -809,6 +823,9 @@ Expected<void, Error> WriteDumpV2(
     }
 
     ofs.flush();
+    if (auto result = CheckSaveNotCancelled(cancelled, filepath); !result) {
+      return result;
+    }
     if (!ofs.good()) {
       LogStorageError("write_dump_v2", temp_filepath, "Stream error during write");
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
@@ -834,7 +851,10 @@ Expected<void, Error> WriteDumpV2(
 
     // Calculate and update file CRC32
     const auto crc_offset = static_cast<size_t>(kV2HeaderFileCRC32Offset);
-    auto crc_result = dump_internal::CalculateCRC32StreamingFd(file_descriptor, file_size, crc_offset);
+    auto crc_result = dump_internal::CalculateCRC32StreamingFd(file_descriptor, file_size, crc_offset, cancelled);
+    if (auto result = CheckSaveNotCancelled(cancelled, filepath); !result) {
+      return result;
+    }
     if (!crc_result) {
       LogStorageError("calculate_crc32", temp_filepath, crc_result.error().message());
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
@@ -1370,10 +1390,10 @@ Expected<void, Error> WriteDump(
     const std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts,
     const DumpStatistics* stats, const std::unordered_map<std::string, TableStatistics>* table_stats,
     const DumpTableProgressCallback& table_progress_callback, const RestoreLimits& restore_limits,
-    std::string_view source_server_uuid) {
+    std::string_view source_server_uuid, const DumpCancellationCallback& cancelled) {
   // Always write in the latest format (V2)
   return WriteDumpV2(filepath, gtid, config, table_contexts, stats, table_stats, table_progress_callback,
-                     restore_limits, source_server_uuid);
+                     restore_limits, source_server_uuid, cancelled);
 }
 
 Expected<void, Error> ReadDump(

@@ -52,6 +52,9 @@ int FdStreambuf::sync() {
 int FdStreambuf::FlushBuffer() {
   size_t bytes = static_cast<size_t>(pptr() - pbase());
   const char* current = pbase();
+  if (bytes > 0 && cancelled_ && cancelled_()) {
+    return -1;
+  }
   while (bytes > 0) {
     const auto written = ::write(fd_, current, bytes);
     if (written < 0) {
@@ -92,7 +95,8 @@ bool WriteAllAt(int fd, const void* data, size_t size, off_t offset) {
   return true;
 }
 
-Expected<uint32_t, Error> CalculateCRC32StreamingFd(int fd, uint64_t file_size, size_t crc_offset) {
+Expected<uint32_t, Error> CalculateCRC32StreamingFd(int fd, uint64_t file_size, size_t crc_offset,
+                                                    const std::function<bool()>& cancelled) {
   constexpr size_t kChunkSize = 1024 * 1024;
   constexpr size_t kCrcFieldSize = sizeof(uint32_t);
   uint32_t crc = 0;
@@ -100,6 +104,9 @@ Expected<uint32_t, Error> CalculateCRC32StreamingFd(int fd, uint64_t file_size, 
   uint64_t bytes_read = 0;
 
   while (bytes_read < file_size) {
+    if (auto result = CheckSaveNotCancelled(cancelled, ""); !result) {
+      return MakeUnexpected(result.error());
+    }
     const size_t to_read = static_cast<size_t>(std::min<uint64_t>(kChunkSize, file_size - bytes_read));
     const auto actually_read = pread(fd, buffer.data(), to_read, static_cast<off_t>(bytes_read));
     if (actually_read < 0) {
@@ -129,12 +136,16 @@ Expected<uint32_t, Error> CalculateCRC32StreamingFd(int fd, uint64_t file_size, 
   return crc;
 }
 
-Expected<uint32_t, Error> CalculateCRC32RangeFd(int fd, off_t start_offset, uint64_t length) {
+Expected<uint32_t, Error> CalculateCRC32RangeFd(int fd, off_t start_offset, uint64_t length,
+                                                const std::function<bool()>& cancelled) {
   constexpr size_t kChunkSize = 1024 * 1024;
   uint32_t crc = 0;
   std::vector<char> buffer(kChunkSize);
   uint64_t bytes_read = 0;
   while (bytes_read < length) {
+    if (auto result = CheckSaveNotCancelled(cancelled, ""); !result) {
+      return MakeUnexpected(result.error());
+    }
     const size_t to_read = static_cast<size_t>(std::min<uint64_t>(kChunkSize, length - bytes_read));
     const auto actually_read = pread(fd, buffer.data(), to_read, start_offset + static_cast<off_t>(bytes_read));
     if (actually_read < 0) {
@@ -429,6 +440,13 @@ Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::i
 Expected<void, Error> CheckNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath) {
   if (cancelled && cancelled()) {
     return MakeUnexpected(MakeError(ErrorCode::kCancelled, "Dump restore was cancelled", filepath));
+  }
+  return {};
+}
+
+Expected<void, Error> CheckSaveNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath) {
+  if (cancelled && cancelled()) {
+    return MakeUnexpected(MakeError(ErrorCode::kCancelled, "Dump save was cancelled", filepath));
   }
   return {};
 }

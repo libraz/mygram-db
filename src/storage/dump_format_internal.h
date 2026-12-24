@@ -49,6 +49,9 @@ class FdStreambuf : public std::streambuf {
   FdStreambuf(FdStreambuf&&) = delete;
   FdStreambuf& operator=(FdStreambuf&&) = delete;
 
+  /// From here on, fail every write of buffered data once @p cancelled returns true.
+  void FailWhen(std::function<bool()> cancelled) { cancelled_ = std::move(cancelled); }
+
  protected:
   int overflow(int ch) override;
   int sync() override;
@@ -59,6 +62,7 @@ class FdStreambuf : public std::streambuf {
   int FlushBuffer();
 
   int fd_;
+  std::function<bool()> cancelled_;
   std::array<char, kBufferSize> buffer_{};
 };
 
@@ -72,8 +76,11 @@ bool WriteBinaryAt(int fd, T value, off_t offset) {
   return WriteAllAt(fd, &value, sizeof(value), offset);
 }
 
-Expected<uint32_t, Error> CalculateCRC32StreamingFd(int fd, uint64_t file_size, size_t crc_offset);
-Expected<uint32_t, Error> CalculateCRC32RangeFd(int fd, off_t start_offset, uint64_t length);
+/// Both fail with kCancelled once @p cancelled returns true.
+Expected<uint32_t, Error> CalculateCRC32StreamingFd(int fd, uint64_t file_size, size_t crc_offset,
+                                                    const std::function<bool()>& cancelled = {});
+Expected<uint32_t, Error> CalculateCRC32RangeFd(int fd, off_t start_offset, uint64_t length,
+                                                const std::function<bool()>& cancelled = {});
 
 uint32_t CalculateCRC32Streaming(std::ifstream& input, uint64_t file_size, size_t crc_offset);
 
@@ -228,6 +235,8 @@ Expected<void, Error> LoadPendingDocumentStore(PendingTableLoad& pending, std::i
                                                uint64_t memory_budget_bytes);
 /// kCancelled once @p cancelled asks the restore of @p filepath to give up.
 Expected<void, Error> CheckNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath);
+/// kCancelled once @p cancelled asks the save to @p filepath to give up.
+Expected<void, Error> CheckSaveNotCancelled(const std::function<bool()>& cancelled, const std::string& filepath);
 
 /**
  * Convert staged tables whose text a dump holds in an older normalization form.

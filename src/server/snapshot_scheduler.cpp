@@ -16,6 +16,7 @@
 #include <sstream>
 
 #include "mysql/binlog_reader_interface.h"
+#include "server/dump_shutdown.h"
 #include "server/log_field_names.h"
 #include "server/operation_coordinator.h"
 #include "server/replication_pause_counter.h"
@@ -350,7 +351,7 @@ std::optional<std::string> SnapshotScheduler::WriteSnapshot(const std::string& d
 #endif
 
   // Perform save using dump API (writes V2 format)
-  auto result = storage::dump_v2::WriteDump(
+  auto result = NameShutdownAsCause(storage::dump_v2::WriteDump(
       dump_path, gtid, *full_config_, dumpable, nullptr, nullptr,
       [this](const std::string& table_name, size_t tables_processed) {
         if (dump_progress_ != nullptr) {
@@ -360,7 +361,8 @@ std::optional<std::string> SnapshotScheduler::WriteSnapshot(const std::string& d
       storage::dump_v2::RestoreLimits{
           static_cast<uint64_t>(full_config_->dump.restore_memory_budget_mb) * 1024ULL * 1024ULL,
           static_cast<uint64_t>(full_config_->dump.restore_max_section_mb) * 1024ULL * 1024ULL},
-      source_server_uuid);
+      source_server_uuid,
+      [this] { return shutdown_requested_ != nullptr && shutdown_requested_->load(std::memory_order_acquire); }));
 
   if (!result) {
     mygram::utils::StructuredLog()

@@ -19,6 +19,7 @@
 #include "cache/cache_manager.h"
 #include "server/dump_config_validator.h"
 #include "server/dump_path.h"
+#include "server/dump_shutdown.h"
 #include "server/log_field_names.h"
 #include "server/operation_coordinator.h"
 #include "server/operation_names.h"
@@ -329,7 +330,7 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::WriteSaveDump(c
       .Field("tables", static_cast<uint64_t>(converted_contexts.size()))
       .Info();
 
-  auto result = storage::dump_v2::WriteDump(
+  auto result = NameShutdownAsCause(storage::dump_v2::WriteDump(
       filepath, gtid, *ctx_.full_config, converted_contexts, nullptr, nullptr,
       [this](const std::string& table_name, size_t tables_processed) {
         if (ctx_.dump_progress != nullptr) {
@@ -339,7 +340,8 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::WriteSaveDump(c
       storage::dump_v2::RestoreLimits{
           static_cast<uint64_t>(ctx_.full_config->dump.restore_memory_budget_mb) * 1024ULL * 1024ULL,
           static_cast<uint64_t>(ctx_.full_config->dump.restore_max_section_mb) * 1024ULL * 1024ULL},
-      source_server_uuid);
+      source_server_uuid,
+      [this] { return ctx_.shutdown_flag != nullptr && ctx_.shutdown_flag->load(std::memory_order_acquire); }));
 
   mygram::utils::StructuredLog()
       .Event("dump_save_write_finished")
@@ -543,7 +545,7 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
   config::Config loaded_config;
 
   // Call dump API (auto-detects V1 or V2 format)
-  auto result = storage::dump_v2::ReadDump(
+  auto result = NameShutdownAsCause(storage::dump_v2::ReadDump(
       filepath, gtid, loaded_config, converted_contexts, nullptr, nullptr, &integrity_error,
       [this, &previous_gtid, &expected_source_server_uuid, &loaded_source_identity](
           const config::Config& dump_config,
@@ -619,12 +621,7 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
           (void)table_name;
           generation_locks.emplace_back(*table_ctx->generation_mutex);
         }
-      });
-  if (!result && result.error().code() == mygram::utils::ErrorCode::kCancelled) {
-    // Only a shutdown cancels a load.
-    result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-        mygram::utils::ErrorCode::kServerShuttingDown, result.error().message() + ": server is shutting down"));
-  }
+      }));
 
 #ifdef USE_MYSQL
   if (result) {

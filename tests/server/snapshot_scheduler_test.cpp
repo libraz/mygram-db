@@ -937,6 +937,31 @@ TEST_F(SnapshotSchedulerTest, TakeSnapshotDoesNotRestartReplicationDuringServerS
   EXPECT_FALSE(replication_paused_for_dump_.load(std::memory_order_acquire));
 }
 
+TEST_F(SnapshotSchedulerTest, ShutdownCancelsARunningSnapshot) {
+  StubBinlogReader stub;
+  stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
+  stub.SetRunningForTest(true);
+  std::atomic<bool> shutdown_requested{false};
+  stub.SetOnStop([&shutdown_requested]() { shutdown_requested.store(true, std::memory_order_release); });
+
+  replication_pause::Counter counter;
+  DumpProgress progress;
+  ServerStats stats;
+  DumpConfig dump_config;
+  dump_config.interval_sec = 1;
+  dump_config.retain = 3;
+  SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), &stub,
+                              dump_save_in_progress_, replication_paused_for_dump_, &counter, nullptr, nullptr, {},
+                              nullptr, &shutdown_requested, &progress, &stats);
+  SnapshotSchedulerTestAccess::RunCycle(scheduler);
+
+  const auto outcome = progress.GetSnapshot();
+  EXPECT_EQ(outcome.status, DumpStatus::FAILED);
+  EXPECT_NE(outcome.error_message.find("server is shutting down"), std::string::npos) << outcome.error_message;
+  EXPECT_EQ(stats.GetDumpFailuresAuto(), 1U);
+  EXPECT_TRUE(std::filesystem::is_empty(test_dir_)) << "a cancelled snapshot left a file behind";
+}
+
 /**
  * @brief Verifies that when replication is not running, the scheduler
  *        does not call Stop()/Start() on the binlog reader.

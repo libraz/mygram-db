@@ -3106,6 +3106,49 @@ TEST_F(DumpHandlerAsyncTest, LoadGivesUpWhenTheServerShutsDown) {
   EXPECT_NE(reported.find("server is shutting down"), std::string::npos) << reported;
 }
 
+TEST_F(DumpHandlerAsyncTest, ShutdownCancelsARunningSave) {
+  query::Query save;
+  save.type = query::QueryType::DUMP_SAVE;
+  save.filepath = test_filepath_;
+  ASSERT_EQ(handler_->Handle(save, conn_ctx_).rfind("OK DUMP_STARTED ", 0), 0U);
+  dump_progress_->JoinWorker();
+  const auto read_dump = [this] {
+    std::ifstream file(test_dump_dir_ / test_filepath_, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(file), {});
+  };
+  const std::string previous = read_dump();
+  ASSERT_FALSE(previous.empty());
+  ASSERT_TRUE(table_ctx_->doc_store->AddDocument("added after the save"));
+
+  // Holds the save after a table's documents, with its temporary file on disk.
+  auto sink = std::make_shared<BlockingLogSink>("document_store_saved_to_stream");
+  const auto previous_logger = spdlog::default_logger();
+  auto logger = std::make_shared<spdlog::logger>("dump_save_mid_write", sink);
+  logger->set_level(spdlog::level::debug);
+  spdlog::set_default_logger(logger);
+  std::atomic<bool> shutting_down{false};
+  handler_ctx_->shutdown_flag = &shutting_down;
+
+  const std::string started = handler_->Handle(save, conn_ctx_);
+  const bool held = sink->gate.WaitUntilArrived(std::chrono::seconds(10));
+  const auto files_while_held = std::distance(std::filesystem::directory_iterator(test_dump_dir_), {});
+  shutting_down.store(true);
+  sink->gate.Release();
+  dump_progress_->JoinWorker();
+  spdlog::set_default_logger(previous_logger);
+  handler_ctx_->shutdown_flag = nullptr;
+
+  EXPECT_EQ(started.rfind("OK DUMP_STARTED ", 0), 0U) << started;
+  ASSERT_TRUE(held);
+  EXPECT_GT(files_while_held, 1);
+  const auto outcome = dump_progress_->GetSnapshot();
+  EXPECT_EQ(outcome.status, DumpStatus::FAILED);
+  EXPECT_EQ(outcome.error_message, "Failed to save dump: Dump save was cancelled: server is shutting down");
+  EXPECT_EQ(read_dump(), previous);
+  EXPECT_EQ(std::distance(std::filesystem::directory_iterator(test_dump_dir_), {}), 1) << "a temporary file remains";
+  EXPECT_FALSE(dump_save_in_progress_.load());
+}
+
 TEST_F(DumpHandlerAsyncTest, SaveWorkerReportsAnExceptionAsAFailedDump) {
   MockBinlogReader reader;
   reader.SetGtidForTest("uuid:1-10");
