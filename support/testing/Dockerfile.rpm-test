@@ -39,15 +39,6 @@ RUN id mygramdb &>/dev/null || (groupadd -g 1000 mygramdb && useradd -r -u 1000 
 RUN mkdir -p /var/lib/mygramdb /etc/mygramdb && \
     chown -R mygramdb:mygramdb /var/lib/mygramdb /etc/mygramdb
 
-# Create symlinks for entrypoint script compatibility
-# RPM installs to /usr/bin, entrypoint expects /usr/local/bin
-RUN ln -sf /usr/bin/mygramdb /usr/local/bin/mygramdb && \
-    ln -sf /usr/bin/mygram-cli /usr/local/bin/mygram-cli
-
-# Copy entrypoint script (reuse existing one)
-COPY support/docker/entrypoint.sh /usr/local/bin/entrypoint.sh
-RUN chmod +x /usr/local/bin/entrypoint.sh
-
 # Switch to non-root user
 USER mygramdb
 
@@ -61,8 +52,5 @@ EXPOSE 11016
 HEALTHCHECK --interval=30s --timeout=3s --start-period=5s --retries=3 \
     CMD pgrep -x mygramdb || exit 1
 
-# Entrypoint script handles configuration generation from env vars
-ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
-
-# Default command
-CMD ["mygramdb"]
+# The package's own binary, on the configuration mounted over /etc/mygramdb
+CMD ["/usr/bin/mygramdb", "-c", "/etc/mygramdb/config.yaml"]

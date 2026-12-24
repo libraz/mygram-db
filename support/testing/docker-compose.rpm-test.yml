@@ -44,8 +44,6 @@ services:
       dockerfile: Dockerfile.rpm-test
       args:
         MYGRAMDB_VERSION: ${MYGRAMDB_VERSION:-latest}
-    entrypoint: []
-    command: ["/usr/bin/mygramdb", "-c", "/etc/mygramdb/config.yaml"]
     depends_on:
       mysql:
         condition: service_healthy

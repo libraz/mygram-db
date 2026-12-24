@@ -17,43 +17,45 @@ This directory contains files for testing MygramDB RPM packages in a Docker envi
 cd /path/to/mygram-db
 
 # Build the RPM test image
-docker-compose -f support/testing/docker-compose.rpm-test.yml build
+docker compose -f support/testing/docker-compose.rpm-test.yml build
 
 # Start the test environment
-docker-compose -f support/testing/docker-compose.rpm-test.yml up -d
+docker compose -f support/testing/docker-compose.rpm-test.yml up -d
 
 # Check logs
-docker-compose -f support/testing/docker-compose.rpm-test.yml logs -f
+docker compose -f support/testing/docker-compose.rpm-test.yml logs -f
 ```
 
 ### Test Basic Functionality
 
 ```bash
-# Re-run the table load by hand (the initial load already runs at startup)
-docker-compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
-  mygram-cli -p 11016 SYNC articles
+# Re-run the table load by hand (the initial load already runs at startup).
+# SYNC needs AUTH on the same connection; the token is api.admin_token in config-rpm-test.yaml.
+printf 'AUTH rpm-test-admin-token\nSYNC articles\n' | \
+  docker compose -f support/testing/docker-compose.rpm-test.yml exec -T mygramdb \
+  mygram-cli -p 11016
 
 # Test COUNT
-docker-compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
-  mygram-cli -p 11016 COUNT articles "hello"
+docker compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
+  mygram-cli -p 11016 COUNT articles "MygramDB"
 
 # Test SEARCH
-docker-compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
-  mygram-cli -p 11016 SEARCH articles "hello" LIMIT 10
+docker compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
+  mygram-cli -p 11016 SEARCH articles "MygramDB" LIMIT 10
 
 # Test INFO
-docker-compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
-  mygram-cli -p 11016 INFO articles
+docker compose -f support/testing/docker-compose.rpm-test.yml exec mygramdb \
+  mygram-cli -p 11016 INFO
 ```
 
 ### Cleanup
 
 ```bash
 # Stop and remove containers
-docker-compose -f support/testing/docker-compose.rpm-test.yml down
+docker compose -f support/testing/docker-compose.rpm-test.yml down
 
 # Remove volumes (WARNING: deletes all data)
-docker-compose -f support/testing/docker-compose.rpm-test.yml down -v
+docker compose -f support/testing/docker-compose.rpm-test.yml down -v
 ```
 
 ## Test Environment Details
@@ -67,7 +69,7 @@ docker-compose -f support/testing/docker-compose.rpm-test.yml down -v
 
 The test environment uses:
 - MySQL 8.4 with GTID mode enabled
-- Network ACL allowing all connections (0.0.0.0/0)
+- Network ACL allowing loopback and Docker's default bridge pool (`127.0.0.1/32`, `172.16.0.0/12`)
 - Sample table: `articles` with test data
 
 ## Notes
@@ -75,4 +77,5 @@ The test environment uses:
 - This environment is for testing RPM packages only
 - RPM packages are automatically downloaded from GitHub Releases
 - The environment uses the latest released version by default
-- To test a specific version, set `MYGRAMDB_VERSION` in docker-compose.rpm-test.yml
+- To test a specific version, set the `MYGRAMDB_VERSION` environment variable when building, for example
+  `MYGRAMDB_VERSION=1.14.0 docker compose -f support/testing/docker-compose.rpm-test.yml build`
