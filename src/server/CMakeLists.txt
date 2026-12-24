@@ -3,6 +3,7 @@ add_library(mygramdb_server STATIC
   http_server.cpp
   http_query_request.cpp
   http_query_handlers.cpp
+  http_operational_handlers.cpp
   search_pipeline.cpp
   search_ordering.cpp
   search_execution.cpp

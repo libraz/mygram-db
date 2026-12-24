@@ -48,7 +48,7 @@ return MakeError(static_cast<ErrorCode>(*frame->code), std::string(frame->messag
 
 The resulting `Error` flows into every `Expected<T, Error>` returned by the C++ SDK, into `mygramclient_get_last_error_code()` via `set_last_error` (`src/client/mygramclient_c_internal.h`), and into `mygram-cli`'s printed output. Therefore any code the server can place in a TCP `ERROR` frame is automatically observable on the CLI, the C++ SDK, and the C ABI. `TCP+` is the shorthand for that set.
 
-HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which uses a shared status mapper for the ordinary path. A small set of routes supplies an explicit status for route policy; `POST /optimize` also preserves a code parsed from the TCP error frame (`src/server/http_server.cpp`).
+HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which uses a shared status mapper for the ordinary path. A small set of routes supplies an explicit status for route policy; `POST /optimize` also preserves a code parsed from the TCP error frame (`src/server/http_operational_handlers.cpp`).
 
 ## Registry
 
@@ -57,11 +57,11 @@ HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which use
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
 | 0 | `kSuccess` | Operation succeeded; not an error | `status field`, `C ABI` | `src/client/mygramclient_c_internal.h`, `src/mysql/binlog_reader_interface.h` |
-| 1 | `kUnknown` | Unknown error | `HTTP`, `C ABI` | `src/server/http_server.cpp`, `src/client/mygramclient_c.cpp` |
+| 1 | `kUnknown` | Unknown error | `HTTP`, `C ABI` | `src/server/http_operational_handlers.cpp`, `src/client/mygramclient_c.cpp` |
 | 2 | `kInvalidArgument` | Invalid argument provided | `TCP+`, `HTTP`, `internal` | `src/server/handlers/admin_handler.cpp`, `src/utils/safe_path.cpp`, `src/index/bm25_scorer.cpp`. Not emitted by `SET`: the runtime-variable path reports through the Configuration range (1004, 1008, 1009) |
 | 3 | `kOutOfRange` | Value out of range | `unreferenced` | — |
-| 4 | `kNotImplemented` | Feature not implemented | `TCP+`, `HTTP` | `src/server/handlers/replication_handler.cpp`, `src/server/response_formatter.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_server.cpp` |
-| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_server.cpp`, `src/server/search_filters.cpp`, `src/server/search_pipeline.cpp` |
+| 4 | `kNotImplemented` | Feature not implemented | `TCP+`, `HTTP` | `src/server/handlers/replication_handler.cpp`, `src/server/response_formatter.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_operational_handlers.cpp` |
+| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_operational_handlers.cpp`, `src/server/search_filters.cpp`, `src/server/search_pipeline.cpp` |
 | 6 | `kIOError` | I/O error (file read/write) | `internal` — startup configuration | `src/app/configuration_manager.cpp`, `src/app/application.cpp` |
 | 7 | `kPermissionDenied` | Permission denied | `TCP+` (AUTH), `HTTP` (CIDR allow-list, bearer token), `internal` (privilege drop, MySQL grants) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/app/application.cpp` |
 | 8 | `kNotFound` | Resource not found | `TCP+` | `src/server/sync_operation_manager.cpp`, `src/server/handlers/admin_handler.cpp`. A document lookup that finds nothing reports 4004 instead |
@@ -122,7 +122,7 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_query_request.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_server.cpp` |
+| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_query_request.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_operational_handlers.cpp` |
 | 3001 | `kQueryInvalidToken` | Invalid token | `TCP+`, `HTTP` | `src/server/http_query_handlers.cpp`, `src/server/search_pipeline.cpp` |
 | 3002 | `kQueryUnexpectedToken` | Unexpected token | `unreferenced` | — |
 | 3003 | `kQueryMissingOperand` | Missing operand | `unreferenced` | — |
@@ -189,7 +189,7 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 | 6004 | `kNetworkConnectionClosed` | Connection closed | `unreferenced` | — |
 | 6005 | `kNetworkSendFailed` | Send failed | `unreferenced` | — |
 | 6006 | `kNetworkReceiveFailed` | Receive failed | `unreferenced` | — |
-| 6007 | `kNetworkInvalidRequest` | Invalid request | `TCP+` (oversized request frame), `HTTP` (415 on a non-JSON `Content-Type` or a `Content-Encoding` other than `identity`) | `src/server/reactor_connection.cpp`, `src/server/http_server.cpp`, `src/server/http_query_handlers.cpp` |
+| 6007 | `kNetworkInvalidRequest` | Invalid request | `TCP+` (oversized request frame), `HTTP` (415 on a non-JSON `Content-Type` or a `Content-Encoding` other than `identity`) | `src/server/reactor_connection.cpp`, `src/server/http_server.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_operational_handlers.cpp` |
 | 6008 | `kNetworkProtocolError` | Protocol error | `unreferenced` | — |
 | 6010 | `kNetworkServerNotStarted` | Server not started | `internal` | `src/server/connection_acceptor.cpp`, `src/server/io_reactor.cpp` |
 | 6011 | `kNetworkAlreadyRunning` | Server already running | `internal` — startup and periodic-worker guards | `src/server/connection_acceptor.cpp`, `src/server/tcp_server.cpp`, `src/server/http_server.cpp` |
@@ -206,7 +206,7 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 | 6023 | `kNetworkReactorAlreadyOpen` | Event multiplexer already opened | `internal` | `src/server/reactor/epoll_multiplexer.cpp`, `src/server/reactor/kqueue_multiplexer.cpp` |
 | 6024 | `kNetworkNullDependency` | Required dependency is null | `unreferenced` | — |
 | 6025 | `kNetworkAcceptorNoHandler` | Acceptor reactor handler not installed | `internal` — startup | `src/server/connection_acceptor.cpp` |
-| 6026 | `kServerInitMissingDependency` | Server initialization missing required dependency | `TCP+`, `HTTP` (503 on `GET /config` and `POST /optimize`), `internal` (startup) | `src/server/handlers/admin_handler.cpp`, `src/server/handlers/variable_handler.cpp`, `src/server/http_server.cpp` |
+| 6026 | `kServerInitMissingDependency` | Server initialization missing required dependency | `TCP+`, `HTTP` (503 on `GET /config` and `POST /optimize`), `internal` (startup) | `src/server/handlers/admin_handler.cpp`, `src/server/handlers/variable_handler.cpp`, `src/server/http_operational_handlers.cpp` |
 | 6027 | `kServerShuttingDown` | Server is shutting down | `TCP+` (`SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START`, `REPLICATION STOP`), `internal` (TCP shutdown) | `src/server/operation_coordinator.cpp`, `src/server/sync_operation_manager.cpp`, `src/server/tcp_server.cpp` |
 | 6028 | `kServerLoading` | Server is loading | `TCP+`, `HTTP` (503) | `src/server/handlers/command_handler.cpp`, `src/server/search_pipeline.cpp`, `src/server/http_query_handlers.cpp` |
 | 6029 | `kServerNotReady` | Server is not ready | `TCP+`, `HTTP` (503). Query and document reads use this code for a synchronizing table or a configured table whose initial data is unavailable. TCP also uses it for the dump and replication prerequisites | `src/server/handlers/command_handler.cpp`, `src/server/handlers/dump_handler.cpp`, `src/server/handlers/replication_handler.cpp`, `src/server/http_query_handlers.cpp` |

@@ -23,7 +23,7 @@ The HTTP surface is served by `HttpServer`, which embeds cpp-httplib at the vers
 | GET | `/metrics` | `HandleMetrics` | none | yes | yes | no |
 | OPTIONS | `.*` | CORS preflight, only when CORS is active | none | yes | no when served, yes when denied | no |
 
-The handlers of the `/tables/` routes are in `src/server/http_query_handlers.cpp`; every other entry in this table is implemented in `src/server/http_server.cpp`.
+The handlers of the `/tables/` routes are in `src/server/http_query_handlers.cpp` and those of the other named routes in `src/server/http_operational_handlers.cpp`; the `OPTIONS` entry is implemented in `src/server/http_server.cpp`.
 
 `OPTIONS .*` is registered only when `enable_cors` is true **and** `cors_allow_origin` is non-empty (`src/server/http_server.cpp`).
 
@@ -33,7 +33,7 @@ The *Rate limited* and *Counted in `total_requests`* columns are declared per ro
 
 `OPTIONS` is the exception to that generalization. `FindLiteralRoute` compares the request method against `GET` or `POST` only (`src/server/http_server.cpp`), so a preflight never resolves to a descriptor and is treated as an unnamed path: a preflight denied by the network ACL or the rate limiter increments `total_requests`, while a preflight that is served does not, because the CORS handler records nothing (`HttpServer::SetupCors`, `src/server/http_server.cpp`).
 
-The *Auth* column is the descriptor's `requires_admin_token` flag, declared in the same table and enforced by the shared route wrapper before the handler is dispatched (`src/server/http_server.cpp`). Three routes carry it: `GET /config`, `GET /replication/status` and `POST /optimize`. The credential gate lives only in that wrapper, so an uncredentialed request on those three routes never reaches handler code — see *Authentication*. Three handlers read the credential without gating on it: `HandleHealthReady`, `HandleHealthDetail` and `HandleMetrics` call `AdminCredentialsAccepted` to decide which replication fields to expose, not whether to admit the request (`src/server/http_server.cpp`).
+The *Auth* column is the descriptor's `requires_admin_token` flag, declared in the same table and enforced by the shared route wrapper before the handler is dispatched (`src/server/http_server.cpp`). Three routes carry it: `GET /config`, `GET /replication/status` and `POST /optimize`. The credential gate lives only in that wrapper, so an uncredentialed request on those three routes never reaches handler code — see *Authentication*. Three handlers read the credential without gating on it: `HandleHealthReady`, `HandleHealthDetail` and `HandleMetrics` call `AdminCredentialsAccepted` to decide which replication fields to expose, not whether to admit the request (`src/server/http_operational_handlers.cpp`).
 
 ### Path matching rules
 
@@ -67,7 +67,7 @@ Full-text search. Request body must be a JSON object; `Content-Type` must be `ap
 
 The values of `mode`, `filters`, `sort`, `highlight` and `fuzzy` are parsed in `src/server/http_query_request.cpp`; the other checks in this table are in `src/server/http_query_handlers.cpp` unless the cell names another file.
 
-Unknown fields are ignored on this route (there is no allowlist check; contrast `/optimize`, `src/server/http_server.cpp`).
+Unknown fields are ignored on this route (there is no allowlist check; contrast `/optimize`, `src/server/http_operational_handlers.cpp`).
 
 **`filters`** accepts two shapes per column (`src/server/http_query_request.cpp`):
 
@@ -286,7 +286,7 @@ Unhandled exceptions are answered in `src/server/http_server.cpp`; every other r
 
 ## GET /info
 
-Server, command, memory, index, per-table, replication and cache statistics. No parameters. Success `200`, `application/json` (`src/server/http_server.cpp`).
+Server, command, memory, index, per-table, replication and cache statistics. No parameters. Success `200`, `application/json` (`src/server/http_operational_handlers.cpp`).
 
 Statistics are read from the shared TCP `ServerStats` when one was injected, otherwise from the HTTP-local instance (`src/server/http_server.h`). Memory accounting comes from a snapshot cache shared with `/metrics`, rebuilt at most once a second, so two reads inside that window report identical numbers (`StatisticsSnapshotCache`, `src/server/statistics_service.h`). Every field of the TCP `INFO` reply has a counterpart here, under the same name except for the following:
 
@@ -294,7 +294,7 @@ Statistics are read from the shared TCP `ServerStats` when one was injected, oth
 - `used_memory_peak_bytes` and `used_memory_peak_human` are `memory.peak_memory_bytes` and `memory.peak_memory_human`, and `cache_rejections` is `cache.rejection_count`.
 - `tables` is an object keyed by table name instead of a list of names.
 
-`replication` is present only in `USE_MYSQL` builds, and only when the request carries accepted admin credentials or no `api.admin_token` is configured (`src/server/http_server.cpp`). This is the rule `INFO` applies to its `# Replication` section. The route itself needs no token: a request without credentials, or with wrong ones, gets the rest of the body.
+`replication` is present only in `USE_MYSQL` builds, and only when the request carries accepted admin credentials or no `api.admin_token` is configured (`src/server/http_operational_handlers.cpp`). This is the rule `INFO` applies to its `# Replication` section. The route itself needs no token: a request without credentials, or with wrong ones, gets the rest of the body.
 
 ```json
 {
@@ -387,32 +387,32 @@ Statistics are read from the shared TCP `ServerStats` when one was injected, oth
 Conditional fields:
 
 - `readiness_reason` appears only when `readiness` is `"not_ready"`, and carries the string `GET /health/ready` puts in `reason` (`src/server/readiness.cpp`).
-- The `cmd_*` counters are always present, including at 0, where `INFO` leaves out a counter that is 0 (`src/server/http_server.cpp`).
+- The `cmd_*` counters are always present, including at 0, where `INFO` leaves out a counter that is 0 (`src/server/http_operational_handlers.cpp`).
 - `memory.memory_fragmentation_ratio` appears only when the tables hold memory (`src/server/statistics_service.cpp`).
-- `replication.gtid` and `replication.events` are absent when no binlog reader is configured; `replication.status` is then `"disabled"`, otherwise `"running"` or `"stopped"` (`src/server/http_server.cpp`).
-- The system-memory block (`total_system_memory` … `system_memory_usage_ratio`) appears only when `GetSystemMemoryInfo()` succeeds; `system_memory_usage_ratio` additionally requires a non-zero total (`src/server/http_server.cpp`).
-- The process block (`process_rss*`) appears only when `GetProcessMemoryInfo()` succeeds (`src/server/http_server.cpp`).
-- `index.avg_postings_per_term` appears only when `total_terms > 0` (`src/server/http_server.cpp`).
-- When the cache manager is absent or disabled, `cache` is exactly `{"enabled": false}` (`src/server/http_server.cpp`).
-- A table whose metrics are missing from the snapshot is omitted from `tables` (`src/server/http_server.cpp`).
+- `replication.gtid` and `replication.events` are absent when no binlog reader is configured; `replication.status` is then `"disabled"`, otherwise `"running"` or `"stopped"` (`src/server/http_operational_handlers.cpp`).
+- The system-memory block (`total_system_memory` … `system_memory_usage_ratio`) appears only when `GetSystemMemoryInfo()` succeeds; `system_memory_usage_ratio` additionally requires a non-zero total (`src/server/http_operational_handlers.cpp`).
+- The process block (`process_rss*`) appears only when `GetProcessMemoryInfo()` succeeds (`src/server/http_operational_handlers.cpp`).
+- `index.avg_postings_per_term` appears only when `total_terms > 0` (`src/server/http_operational_handlers.cpp`).
+- When the cache manager is absent or disabled, `cache` is exactly `{"enabled": false}` (`src/server/http_operational_handlers.cpp`).
+- A table whose metrics are missing from the snapshot is omitted from `tables` (`src/server/http_operational_handlers.cpp`).
 
-Errors: `500` `kInternalError` on an unhandled exception (`src/server/http_server.cpp`).
+Errors: `500` `kInternalError` on an unhandled exception (`src/server/http_operational_handlers.cpp`).
 
 ---
 
 ## GET /health
 
-Always `200`, `application/json` (`src/server/http_server.cpp`).
+Always `200`, `application/json` (`src/server/http_operational_handlers.cpp`).
 
 ```json
 { "status": "ok", "timestamp": 1756150000 }
 ```
 
-`timestamp` is Unix seconds from `system_clock` (`src/server/http_server.cpp`).
+`timestamp` is Unix seconds from `system_clock` (`src/server/http_operational_handlers.cpp`).
 
 ## GET /health/live
 
-Always `200` while the process serves requests (`src/server/http_server.cpp`).
+Always `200` while the process serves requests (`src/server/http_operational_handlers.cpp`).
 
 ```json
 { "status": "alive", "timestamp": 1756150000 }
@@ -420,9 +420,9 @@ Always `200` while the process serves requests (`src/server/http_server.cpp`).
 
 ## GET /health/ready
 
-`200` when ready, `503` when not (`src/server/http_server.cpp`).
+`200` when ready, `503` when not (`src/server/http_operational_handlers.cpp`).
 
-`HttpServer::CurrentReadinessInputs` collects the binlog reader, the dump-pause flag, the sync state, and the initialization state and phase (`src/server/http_server.cpp`). `EvaluateReadiness` supplies the verdict to this route, `GET /health/detail`, and the TCP `INFO` command (`src/server/readiness.cpp`, `src/server/handlers/admin_handler.cpp`).
+`HttpServer::CurrentReadinessInputs` collects the binlog reader, the dump-pause flag, the sync state, and the initialization state and phase (`src/server/http_operational_handlers.cpp`). `EvaluateReadiness` supplies the verdict to this route, `GET /health/detail`, and the TCP `INFO` command (`src/server/readiness.cpp`, `src/server/handlers/admin_handler.cpp`).
 
 Readiness is `data_initialized && !loading && !sync_in_progress && replication_available` (`src/server/readiness.cpp`). Replication availability is one of seven states (`src/server/readiness.h`), classified in this order (`src/server/readiness.cpp`):
 
@@ -457,13 +457,13 @@ A `SYNC` leaves replication available in the readiness calculation and makes the
 }
 ```
 
-The whole `replication_*` block is present only in `USE_MYSQL` builds with a non-null binlog reader (`src/server/http_server.cpp`). `replication_running` reports availability rather than the reader's raw running flag (`src/server/http_server.cpp`), so it stays `true` through the `starting`, `paused_for_dump` and `paused_for_sync` states (`src/server/readiness.cpp`).
+The whole `replication_*` block is present only in `USE_MYSQL` builds with a non-null binlog reader (`src/server/http_operational_handlers.cpp`). `replication_running` reports availability rather than the reader's raw running flag (`src/server/http_operational_handlers.cpp`), so it stays `true` through the `starting`, `paused_for_dump` and `paused_for_sync` states (`src/server/readiness.cpp`).
 
 `replication_last_error` is the *description of the error code*, produced by `ReplicationErrorSummary` via `ErrorCodeToString` (`src/server/readiness.cpp`), and is empty when the reader reports no error. It is deliberately not the reader's own message: that text is verbatim MySQL output and can name the replication account and the address the server connects from, so it is confined to the credentialed `GET /replication/status`.
 
-This route requires no token, but two of its fields are credential-conditional: `replication_crc_errors` and `replication_schema_incompatible` are emitted only when the request carries accepted admin credentials (`src/server/http_server.cpp`). They are part of what `GET /replication/status` protects, so an uncredentialed probe does not receive them here either.
+This route requires no token, but two of its fields are credential-conditional: `replication_crc_errors` and `replication_schema_incompatible` are emitted only when the request carries accepted admin credentials (`src/server/http_operational_handlers.cpp`). They are part of what `GET /replication/status` protects, so an uncredentialed probe does not receive them here either.
 
-The remaining conditional fields are `reason`, added only when the verdict is not ready (see below), and the `replication_*` block as a whole. `loading`, `data_initialized`, `status` and `timestamp` are unconditional (`src/server/http_server.cpp`).
+The remaining conditional fields are `reason`, added only when the verdict is not ready (see below), and the `replication_*` block as a whole. `loading`, `data_initialized`, `status` and `timestamp` are unconditional (`src/server/http_operational_handlers.cpp`).
 
 When `status` is `"not_ready"`, the first matching condition determines `reason` (`src/server/readiness.cpp`).
 
@@ -484,7 +484,7 @@ A successful operator-initiated `SYNC` can clear the operator-action reason by i
 
 ## GET /health/detail
 
-Always `200`, `application/json` (`src/server/http_server.cpp`).
+Always `200`, `application/json` (`src/server/http_operational_handlers.cpp`).
 
 ```json
 {
@@ -517,22 +517,22 @@ Always `200`, `application/json` (`src/server/http_server.cpp`).
 }
 ```
 
-- Top-level `status` is `"healthy"` when the readiness verdict is ready and `"degraded"` otherwise — the same verdict `GET /health/ready` renders, so this route never reports a fault the readiness probe calls healthy (`src/server/http_server.cpp`).
-- `reason` is present only when `status` is `"degraded"`, and carries the same string `/health/ready` puts in its own `reason` (`src/server/http_server.cpp`).
+- Top-level `status` is `"healthy"` when the readiness verdict is ready and `"degraded"` otherwise — the same verdict `GET /health/ready` renders, so this route never reports a fault the readiness probe calls healthy (`src/server/http_operational_handlers.cpp`).
+- `reason` is present only when `status` is `"degraded"`, and carries the same string `/health/ready` puts in its own `reason` (`src/server/http_operational_handlers.cpp`).
 - During automatic initial loading, the top-level verdict is `"degraded"` while any table is uninitialized. Automatic loading alone leaves `components.server.status` at `"ready"` and `components.server.loading` at `false`. Those fields describe whether the server is loading a dump.
-- `uptime_seconds` here is measured from this `HttpServer`'s construction, not from the shared server stats (`src/server/http_server.cpp`).
-- `components.cache` appears only when a cache manager is wired (`src/server/http_server.cpp`).
-- `components.binlog` appears only in `USE_MYSQL` builds with a non-null reader (`src/server/http_server.cpp`). `status` is the availability state's own name — `connected`, `starting`, `paused_for_dump`, `paused_for_sync`, `failed` or `disconnected` (`src/server/http_server.cpp`, `src/server/readiness.cpp`). Outside `connected`/`starting` the object carries `running: false` and `paused_for_dump` instead of `starting`/`current_gtid`/`processed_events`/`queue_size` (`src/server/http_server.cpp`).
-- `components.binlog.replication_state` is the reader's own three-state lifecycle value, rendered by `ToString(ReplicationState)` as one of `running`, `stopped` or `failed` (`src/mysql/binlog_reader_interface.h`), and is independent of the availability classification (`src/server/http_server.cpp`).
+- `uptime_seconds` here is measured from this `HttpServer`'s construction, not from the shared server stats (`src/server/http_operational_handlers.cpp`).
+- `components.cache` appears only when a cache manager is wired (`src/server/http_operational_handlers.cpp`).
+- `components.binlog` appears only in `USE_MYSQL` builds with a non-null reader (`src/server/http_operational_handlers.cpp`). `status` is the availability state's own name — `connected`, `starting`, `paused_for_dump`, `paused_for_sync`, `failed` or `disconnected` (`src/server/http_operational_handlers.cpp`, `src/server/readiness.cpp`). Outside `connected`/`starting` the object carries `running: false` and `paused_for_dump` instead of `starting`/`current_gtid`/`processed_events`/`queue_size` (`src/server/http_operational_handlers.cpp`).
+- `components.binlog.replication_state` is the reader's own three-state lifecycle value, rendered by `ToString(ReplicationState)` as one of `running`, `stopped` or `failed` (`src/mysql/binlog_reader_interface.h`), and is independent of the availability classification (`src/server/http_operational_handlers.cpp`).
 - `components.binlog.last_error` is the *description of the error code*, produced by `ReplicationErrorSummary` via `ErrorCodeToString` (`src/server/readiness.cpp`), the same string `/health/ready` reports as `replication_last_error`. The reader's raw MySQL text is exposed only by `GET /replication/status`.
-- This route requires no token, but the binlog fields that `GET /replication/status` protects are credential-conditional: `current_gtid`, `processed_events` and `queue_size` (`src/server/http_server.cpp`), and `crc_errors` and `schema_incompatible`, are emitted only when the request carries accepted admin credentials.
-- Credentials aside, the conditional parts of the body are the ones named above: `reason`, `components.cache`, `components.binlog`, and the availability-driven split inside `components.binlog`. `status`, `timestamp`, `uptime_seconds`, `components.server` and `components.index` are unconditional (`src/server/http_server.cpp`).
+- This route requires no token, but the binlog fields that `GET /replication/status` protects are credential-conditional: `current_gtid`, `processed_events` and `queue_size` (`src/server/http_operational_handlers.cpp`), and `crc_errors` and `schema_incompatible`, are emitted only when the request carries accepted admin credentials.
+- Credentials aside, the conditional parts of the body are the ones named above: `reason`, `components.cache`, `components.binlog`, and the availability-driven split inside `components.binlog`. `status`, `timestamp`, `uptime_seconds`, `components.server` and `components.index` are unconditional (`src/server/http_operational_handlers.cpp`).
 
 ---
 
 ## GET /config
 
-Redacted configuration summary. No parameters. `200`, `application/json` (`src/server/http_server.cpp`).
+Redacted configuration summary. No parameters. `200`, `application/json` (`src/server/http_operational_handlers.cpp`).
 
 Requires a bearer token when `api.admin_token` is configured (`src/server/http_server.cpp`). The check runs in the shared route wrapper, so an uncredentialed request gets `401` without the handler assembling any part of the body, and without `CONFIG_SHOW` being counted (`src/server/http_server.cpp`).
 
@@ -546,7 +546,7 @@ Requires a bearer token when `api.admin_token` is configured (`src/server/http_s
 }
 ```
 
-`api.tcp.enabled` is a hard-coded `true` (`src/server/http_server.cpp`). No credential, bind or port value is exposed.
+`api.tcp.enabled` is a hard-coded `true` (`src/server/http_operational_handlers.cpp`). No credential, bind or port value is exposed.
 
 | Status | Condition | `error_code` |
 |---|---|---|
@@ -554,13 +554,13 @@ Requires a bearer token when `api.admin_token` is configured (`src/server/http_s
 | 503 | No configuration wired | `kServerInitMissingDependency` (6026), same error message as TCP `CONFIG SHOW` |
 | 500 | Unhandled exception | `kInternalError` (5) |
 
-Every row in this table is implemented in `src/server/http_server.cpp`.
+The missing configuration is answered in `src/server/http_operational_handlers.cpp`; every other row in this table is implemented in `src/server/http_server.cpp`.
 
 ---
 
 ## GET /replication/status
 
-`200`, `application/json` (`src/server/http_server.cpp`).
+`200`, `application/json` (`src/server/http_operational_handlers.cpp`).
 
 Requires a bearer token when `api.admin_token` is configured (`src/server/http_server.cpp`). The check runs in the shared route wrapper, so an uncredentialed request gets `401` without the handler reading the binlog reader, and without `REPLICATION_STATUS` being counted (`src/server/http_server.cpp`).
 
@@ -580,11 +580,11 @@ Requires a bearer token when `api.admin_token` is configured (`src/server/http_s
 }
 ```
 
-- `enabled` reflects `IsRunning()`, not configuration (`src/server/http_server.cpp`).
+- `enabled` reflects `IsRunning()`, not configuration (`src/server/http_operational_handlers.cpp`).
 - `status` is the reader's lifecycle value rendered by `ToString(ReplicationState)`, one of `running`, `stopped` or `failed` (`src/mysql/binlog_reader_interface.h`).
-- `last_error` is the reader's raw `GetLastError()` text, which is MySQL's own message (`src/server/http_server.cpp`). This route is the only place that surface text is exposed: `GET /health/ready` and `GET /health/detail` report the same fault as the error code's description instead.
+- `last_error` is the reader's raw `GetLastError()` text, which is MySQL's own message (`src/server/http_operational_handlers.cpp`). This route is the only place that surface text is exposed: `GET /health/ready` and `GET /health/detail` report the same fault as the error code's description instead.
 
-With a `USE_MYSQL` build and no reader, the route returns `200` with `{"enabled":false,"status":"not_configured"}` and no replication details (`src/server/http_server.cpp`). Without MySQL support, it returns `503` with `kNotImplemented` (4).
+With a `USE_MYSQL` build and no reader, the route returns `200` with `{"enabled":false,"status":"not_configured"}` and no replication details (`src/server/http_operational_handlers.cpp`). Without MySQL support, it returns `503` with `kNotImplemented` (4).
 
 | Status | Condition | `error_code` |
 |---|---|---|
@@ -605,13 +605,13 @@ Order of checks: network ACL → rate limit → `Content-Encoding` → bearer to
 
 | Field | Type | Required | Meaning |
 |---|---|---|---|
-| `table` | string | no | Optimize this table; absent or `{}` optimizes every configured table (`src/server/http_server.cpp`) |
+| `table` | string | no | Optimize this table; absent or `{}` optimizes every configured table (`src/server/http_operational_handlers.cpp`) |
 
-The body must be a JSON object (`src/server/http_server.cpp`) and **any field other than `table` is rejected**. An empty `table` (`""`) is `404` with `kTableNotFound`, as on TCP, and never means every table.
+The body must be a JSON object (`src/server/http_operational_handlers.cpp`) and **any field other than `table` is rejected**. An empty `table` (`""`) is `404` with `kTableNotFound`, as on TCP, and never means every table.
 
 ### Success
 
-`200`, `application/json`, when the callback's return value starts with `"OK "` (`src/server/http_server.cpp`):
+`200`, `application/json`, when the callback's return value starts with `"OK "` (`src/server/http_operational_handlers.cpp`):
 
 ```json
 { "status": "ok", "result": "OPTIMIZED tables=1 terms=5000 delta=4000 roaring=1000 memory=60.00 MB" }
@@ -635,21 +635,21 @@ The body must be a JSON object (`src/server/http_server.cpp`) and **any field ot
 | 503 | No optimize callback wired | `kServerInitMissingDependency` (6026) |
 | 503 | Any other `ERROR` frame from the callback: `SYNC` in flight (4011), another long operation, critical or insufficient memory (6030), shutdown (6027), no configured table (4007), catalog missing (4008) | the frame's own code |
 
-The JSON text is parsed in `src/server/http_query_request.cpp` and the `Content-Type` is checked in `src/server/http_query_handlers.cpp`; every other row in this table is implemented in `src/server/http_server.cpp`. The body carries the handler's own code and message in every case.
+The JSON text is parsed in `src/server/http_query_request.cpp` and the `Content-Type` is checked in `src/server/http_query_handlers.cpp`; the token, the `Content-Encoding` and unhandled exceptions are answered in `src/server/http_server.cpp`, and every other row in this table is implemented in `src/server/http_operational_handlers.cpp`. The body carries the handler's own code and message in every case.
 
 ---
 
 ## GET /metrics
 
-Prometheus text exposition. `200`, `Content-Type: text/plain; version=0.0.4; charset=utf-8` (`src/server/http_server.cpp`). Body is produced by `ResponseFormatter::FormatPrometheusMetrics` (`src/server/prometheus_formatter.cpp` onward).
+Prometheus text exposition. `200`, `Content-Type: text/plain; version=0.0.4; charset=utf-8` (`src/server/http_operational_handlers.cpp`). Body is produced by `ResponseFormatter::FormatPrometheusMetrics` (`src/server/prometheus_formatter.cpp` onward).
 
 Metric families emitted (all prefixed `mygramdb_`): `server_info`, `server_uptime_seconds`, `server_commands_total`, `text_normalization_failures_total`, `command_total{command}`, `memory_used_bytes{type}`, `memory_peak_bytes`, `memory_fragmentation_ratio`, `memory_system_total_bytes`, `memory_system_available_bytes`, `memory_system_usage_ratio`, `memory_process_rss_bytes`, `memory_process_rss_peak_bytes`, `memory_health_status`, `index_documents_total{table}`, `index_terms_total{table}`, `index_postings_total{table}`, `index_postings_per_term_avg{table}`, `index_delta_encoded_lists{table}`, `index_roaring_bitmap_lists{table}`, `index_optimization_in_progress{table}`, `clients_connected`, `clients_total`, `dump_last_success_timestamp_seconds`, `dump_failures_total{trigger}`, `requests_denied_total{reason,surface}`, `thread_pool_queue_depth`, `thread_pool_queue_capacity`, `thread_pool_workers`, `replication_*`, `cache_*` (`src/server/prometheus_formatter.cpp`).
 
-`requests_denied_total` carries a `surface` label with values `tcp` and `http`, so ACL and rate-limit denials are attributable per protocol (`src/server/prometheus_formatter.cpp`). The route remains public, but without accepted admin credentials the response omits every `mygramdb_replication_` metric, including HELP/TYPE declarations and operation counters; an empty configured token counts as accepted (`src/server/http_server.cpp`, `src/server/prometheus_formatter.cpp`).
+`requests_denied_total` carries a `surface` label with values `tcp` and `http`, so ACL and rate-limit denials are attributable per protocol (`src/server/prometheus_formatter.cpp`). The route remains public, but without accepted admin credentials the response omits every `mygramdb_replication_` metric, including HELP/TYPE declarations and operation counters; an empty configured token counts as accepted (`src/server/http_operational_handlers.cpp`, `src/server/prometheus_formatter.cpp`).
 
 The open health routes (`/health/ready`, `/health/detail`) expose the readiness-relevant replication state (replication state, last error code, last applied time, seconds since last applied) for probing; `/metrics` withholds the replication counters and gauges before authentication.
 
-Errors: `500` `kInternalError` (`application/json`) on an unhandled exception (`src/server/http_server.cpp`).
+Errors: `500` `kInternalError` (`application/json`) on an unhandled exception (`src/server/http_operational_handlers.cpp`).
 
 ---
 
@@ -668,13 +668,13 @@ Errors: `500` `kInternalError` (`application/json`) on an unhandled exception (`
 | Failure body | `{"error":"Administrative endpoint requires a valid bearer token","error_code":7}`, `Content-Type: application/json` | |
 | Failure accounting | Increments `total_requests`; records no command counter, because the handler that would record one never runs | |
 
-Every citation in this table is `src/server/http_server.cpp` unless the cell names another file.
+`HandleHealthReady` and `HandleHealthDetail` are in `src/server/http_operational_handlers.cpp`; every other citation in this table is `src/server/http_server.cpp` unless the cell names another file.
 
 An empty `api.admin_token` leaves the three routes above open. Configuration validation refuses to start in that state whenever `api.tcp.bind` or `api.http.bind` is not a loopback address, so an open administrative surface is reachable only from loopback or through a Unix socket (`src/config/config_network.cpp`).
 
 There is no session, cookie, API-key-parameter or query-string authentication path; credentials are presented per request.
 
-Three routes consult `api.admin_token` without requiring it. `GET /health/ready`, `GET /health/detail` and `GET /metrics` answer every caller, but suppress the replication fields that `GET /replication/status` protects unless the request carries accepted credentials (`src/server/http_server.cpp`). `/metrics` omits the complete replication metric family, including HELP/TYPE declarations and operation counters, from unauthenticated responses. An empty configured token counts as accepted credentials. No other route reads the token.
+Three routes consult `api.admin_token` without requiring it. `GET /health/ready`, `GET /health/detail` and `GET /metrics` answer every caller, but suppress the replication fields that `GET /replication/status` protects unless the request carries accepted credentials (`src/server/http_operational_handlers.cpp`). `/metrics` omits the complete replication metric family, including HELP/TYPE declarations and operation counters, from unauthenticated responses. An empty configured token counts as accepted credentials. No other route reads the token.
 
 ## Network ACL
 
@@ -731,7 +731,7 @@ Every row in this table is implemented in `src/server/http_server.cpp`.
 
 The preflight response is `204` with no body (`src/server/http_server.cpp`).
 
-No other security headers are emitted: there is no `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`, `Referrer-Policy`, or `Access-Control-Allow-Credentials` anywhere in `src/server/http_server.cpp` or `src/server/http_query_handlers.cpp`. TLS is not terminated by this server; only `httplib::Server` (plain HTTP) is instantiated (`src/server/http_server.cpp`).
+No other security headers are emitted: there is no `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`, `Referrer-Policy`, or `Access-Control-Allow-Credentials` anywhere in `src/server/http_server.cpp`, `src/server/http_query_handlers.cpp` or `src/server/http_operational_handlers.cpp`. TLS is not terminated by this server; only `httplib::Server` (plain HTTP) is instantiated (`src/server/http_server.cpp`).
 
 ## Status-code mapping
 
@@ -758,7 +758,7 @@ A small set of handlers supplies a status explicitly because the transport or op
 | Optimize callback missing | 503 | `kServerInitMissingDependency` (6026) |
 | Not ready (`/health/ready`) | 503 | — (health body has no `error_code`) |
 
-The wrong `Content-Type` is answered in `src/server/http_query_handlers.cpp`; every other row in these tables is implemented in `src/server/http_server.cpp`. The JSON error envelope remains exactly `{"error": ..., "error_code": ...}`; an explicit HTTP status does not replace or rewrite the error code.
+The wrong `Content-Type` is answered in `src/server/http_query_handlers.cpp`, and the replication, optimize and readiness rows are implemented in `src/server/http_operational_handlers.cpp`; every other row in these tables is implemented in `src/server/http_server.cpp`. The JSON error envelope remains exactly `{"error": ..., "error_code": ...}`; an explicit HTTP status does not replace or rewrite the error code.
 
 By error-code range (ranges from the project's error taxonomy, `src/utils/error.h`):
 
@@ -773,7 +773,7 @@ By error-code range (ranges from the project's error taxonomy, `src/utils/error.
 
 The TCP surface is normative. Remaining differences are listed below; shared validation errors and HTTP status mapping are described in the route tables above.
 
-In every table of this section, the *HTTP behaviour* column describes the HTTP server unless the cell names another file: request bodies are parsed in `src/server/http_query_request.cpp`, the `/tables/` routes are handled in `src/server/http_query_handlers.cpp`, and everything else is in `src/server/http_server.cpp`.
+In every table of this section, the *HTTP behaviour* column describes the HTTP server unless the cell names another file: request bodies are parsed in `src/server/http_query_request.cpp`, the `/tables/` routes are handled in `src/server/http_query_handlers.cpp` and the other routes in `src/server/http_operational_handlers.cpp`, and routing, access control and error statuses are in `src/server/http_server.cpp`.
 
 ### Authentication and authorization
 
@@ -869,6 +869,6 @@ Both surfaces order a result page through `search_pipeline::SortAndPaginateResul
 
 ### TCP commands with no HTTP route
 
-`AUTH`, `DUMP SAVE/LOAD/VERIFY/INFO/STATUS`, `SAVE`, `LOAD`, `REPLICATION STOP`, `REPLICATION START`, `SYNC`, `SYNC STATUS`, `SYNC STOP`, `CONFIG HELP`, `CONFIG VERIFY`, `DEBUG ON`, `DEBUG OFF`, `CACHE CLEAR`, `CACHE STATS`, `CACHE ENABLE`, `CACHE DISABLE`, `SET`, and `SHOW VARIABLES` exist only on the TCP surface (`src/query/query_parser.h`, `src/server/http_server.cpp`). Cache statistics are the only one of these that is partially reachable over HTTP, as the read-only `cache` object inside `GET /info` (`src/server/http_server.cpp`).
+`AUTH`, `DUMP SAVE/LOAD/VERIFY/INFO/STATUS`, `SAVE`, `LOAD`, `REPLICATION STOP`, `REPLICATION START`, `SYNC`, `SYNC STATUS`, `SYNC STOP`, `CONFIG HELP`, `CONFIG VERIFY`, `DEBUG ON`, `DEBUG OFF`, `CACHE CLEAR`, `CACHE STATS`, `CACHE ENABLE`, `CACHE DISABLE`, `SET`, and `SHOW VARIABLES` exist only on the TCP surface (`src/query/query_parser.h`, `src/server/http_server.cpp`). Cache statistics are the only one of these that is partially reachable over HTTP, as the read-only `cache` object inside `GET /info` (`src/server/http_operational_handlers.cpp`).
 
 `GET /metrics`, `GET /health`, `GET /health/live`, `GET /health/ready` and `GET /health/detail` have no TCP counterpart (`src/server/http_server.cpp`).
