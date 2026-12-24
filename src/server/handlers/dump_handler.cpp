@@ -32,7 +32,6 @@
 #include "storage/dump_source_identity.h"
 #include "utils/fd_guard.h"
 #include "utils/flag_guard.h"
-#include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
 #ifdef USE_MYSQL
@@ -650,17 +649,8 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
     // overwritten by the rebuild stores below.
     for (const auto& [table_name, table_ctx] : ctx_.table_catalog->GetTables()) {
       if (table_ctx->doc_store) {
-        auto all_doc_ids = table_ctx->doc_store->GetAllDocIds();
-        auto all_texts = table_ctx->doc_store->GetNormalizedTextBatch(all_doc_ids);
-        uint64_t total_length = 0;
-        uint64_t doc_count = 0;
-        for (const auto& text_opt : all_texts) {
-          if (text_opt.has_value() && !text_opt->empty()) {
-            total_length += mygram::utils::CountCodePoints(*text_opt);
-            ++doc_count;
-          }
-        }
-        table_ctx->bm25_stats.SetCorpusStats(total_length, doc_count);
+        const auto totals = table_ctx->doc_store->CountNormalizedTexts();
+        table_ctx->bm25_stats.SetCorpusStats(totals.code_points, totals.documents);
       }
     }
 

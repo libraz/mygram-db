@@ -22,6 +22,7 @@
 
 #include "storage/dump_format_limits.h"
 #include "storage/filter_index.h"
+#include "utils/string_utils.h"
 
 using namespace mygramdb::storage;
 
@@ -2201,6 +2202,31 @@ TEST(DocumentStoreTest, VisitNormalizedTextChunksHandlesSparseIdsAtExhaustedHigh
 
   EXPECT_EQ(callback_count, 2U);
   EXPECT_EQ(visited, (std::vector<DocId>{*first, 3, UINT32_MAX}));
+}
+
+TEST(DocumentStoreTest, CountNormalizedTextsMatchesCountingCopies) {
+  DocumentStore store;
+  EXPECT_EQ(store.CountNormalizedTexts().documents, 0U);
+  const std::vector<std::string> texts{"glass", "ガラス", "", "a漢😀"};
+  // Several chunks, with documents that store no text and removed ones between them.
+  for (int i = 0; i < 5000; ++i) {
+    ASSERT_TRUE(store.AddDocument(std::to_string(i), {}, texts[static_cast<size_t>(i) % texts.size()]));
+  }
+  for (DocId doc_id = 1; doc_id < 5000; doc_id += 7) {
+    ASSERT_TRUE(store.RemoveDocument(doc_id));
+  }
+
+  uint64_t code_points = 0;
+  uint64_t documents = 0;
+  for (const auto& text : store.GetNormalizedTextBatch(store.GetAllDocIds())) {
+    if (text.has_value() && !text->empty()) {
+      code_points += mygramdb::utils::CountCodePoints(*text);
+      ++documents;
+    }
+  }
+  const auto totals = store.CountNormalizedTexts();
+  EXPECT_EQ(totals.code_points, code_points);
+  EXPECT_EQ(totals.documents, documents);
 }
 
 #ifndef NDEBUG

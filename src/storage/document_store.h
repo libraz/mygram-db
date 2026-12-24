@@ -480,6 +480,20 @@ class DocumentStore {
    */
   void VisitNormalizedTextChunks(size_t max_doc_ids_per_chunk, const NormalizedTextChunkVisitor& visitor) const;
 
+  /// Number of stored normalized texts and their code points together.
+  struct NormalizedTextTotals {
+    uint64_t code_points = 0;
+    uint64_t documents = 0;
+  };
+
+  /**
+   * @brief Count the stored normalized texts in place, for BM25 corpus statistics
+   *
+   * The store's lock is taken here, chunk by chunk: the caller must not hold it,
+   * and must keep writers out for the totals to describe one moment.
+   */
+  [[nodiscard]] NormalizedTextTotals CountNormalizedTexts() const;
+
   /// Set original, non-normalized source text for user-facing highlights.
   /// @throws std::length_error if the text exceeds the dump format text limit
   void SetOriginalText(DocId doc_id, std::string_view text);

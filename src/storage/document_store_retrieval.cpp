@@ -11,6 +11,7 @@
 
 #include "storage/document_store.h"
 #include "storage/filter_index.h"
+#include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::storage {
@@ -445,6 +446,19 @@ void DocumentStore::VisitNormalizedTextChunks(size_t max_doc_ids_per_chunk,
     }
     begin = end;
   }
+}
+
+DocumentStore::NormalizedTextTotals DocumentStore::CountNormalizedTexts() const {
+  constexpr size_t kChunkSize = 1024;
+  NormalizedTextTotals totals;
+  VisitNormalizedTextChunks(kChunkSize, [&totals](const std::vector<NormalizedTextView>& chunk) {
+    for (const auto& entry : chunk) {
+      totals.code_points += mygram::utils::CountCodePoints(entry.text);
+    }
+    totals.documents += chunk.size();
+    return true;
+  });
+  return totals;
 }
 
 std::optional<std::string> DocumentStore::GetOriginalText(DocId doc_id) const {
