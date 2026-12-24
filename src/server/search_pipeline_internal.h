@@ -5,11 +5,13 @@
 
 #pragma once
 
+#include <functional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
 
+#include "query/query_ast.h"
 #include "server/search_pipeline.h"
 
 namespace mygramdb::server::search_pipeline::internal {
@@ -59,5 +61,58 @@ SynonymTermGroup ExpandNormalizedTermWithSynonyms(std::string_view normalized,
                                                   const query::SynonymDictionary* synonym_dict,
                                                   index::Index* current_index, int ngram_size, int kanji_ngram_size,
                                                   bool cross_boundary_ngrams);
+
+// search_boolean_ast.cpp
+
+bool ContainsBooleanSyntax(const std::string& search_text);
+
+const std::string& SemanticSearchExpression(const query::Query& query);
+
+void CollectAstTerms(const query::QueryNode& node, std::vector<std::string>& terms);
+
+bool ContainsAstNot(const query::QueryNode& node);
+
+void CollectAstScoringTerms(const query::QueryNode& node, std::vector<std::string>& terms, bool under_not = false);
+
+/// Term callbacks of the boolean evaluators receive the term and whether it stands under a NOT.
+/// FUZZY widens what a positive term matches, never what a NOT removes, so negated terms match exactly.
+using AstTermMatcher = std::function<bool(const std::string& term, bool negated)>;
+using AstTermSearch = std::function<std::vector<storage::DocId>(const std::string& term, bool negated)>;
+
+bool BooleanAstMatchesExpandedText(const query::QueryNode& node, const AstTermMatcher& term_matches,
+                                   bool negated = false);
+
+std::vector<storage::DocId> UnionSortedDocuments(std::vector<storage::DocId> lhs, std::vector<storage::DocId> rhs);
+
+/// Narrows an exclusion set to the documents whose stored text really satisfies
+/// the negated subexpression. Empty when the verification policy is off.
+using ExclusionVerifier =
+    std::function<std::vector<storage::DocId>(const std::vector<storage::DocId>&, const query::QueryNode&)>;
+
+/// The documents a subexpression selects, possibly named by what it excludes.
+///
+/// `docs` is the selection itself when `complement` is false, and the documents
+/// removed from the corpus when it is true. A NOT is a complement, and naming a
+/// complement outright means producing every document in the table -- an
+/// allocation and a sort proportional to the corpus, on every request. Carrying
+/// the exclusion instead lets the enclosing AND subtract it from the matches it
+/// already has, which is what the flat NOT clause does.
+struct AstDocumentSet {
+  std::vector<storage::DocId> docs;
+  bool complement = false;
+};
+
+/// Supplies the corpus to the shapes that genuinely need it.
+using CorpusProvider = std::function<const std::vector<storage::DocId>&()>;
+
+/// Whether answering a query requires enumerating the table at all.
+bool AstNeedsCorpus(const query::QueryNode& node);
+
+AstDocumentSet EvaluateBooleanAstExpanded(const query::QueryNode& node, const AstTermSearch& search_term,
+                                          const CorpusProvider& corpus,
+                                          const ExclusionVerifier& verify_exclusion = nullptr, bool negated = false);
+
+/// Resolve a subexpression result to the documents it selects.
+std::vector<storage::DocId> MaterializeAstDocumentSet(AstDocumentSet evaluated, const CorpusProvider& corpus);
 
 }  // namespace mygramdb::server::search_pipeline::internal
