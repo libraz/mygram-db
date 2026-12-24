@@ -28,13 +28,21 @@ from typing import Any
 # MygramDB Client
 # ============================================================================
 
+def checked_reply(data: bytes) -> str:
+    """Decode a reply, raising on an error or a closed connection so it is never timed."""
+    reply = data.decode("utf-8", errors="replace")
+    if not reply.startswith("OK"):
+        raise RuntimeError(f"MygramDB did not answer the query: {reply.strip() or 'connection closed'}")
+    return reply
+
+
 class MygramDBClient:
     def __init__(self, host: str, port: int):
         self.host = host
         self.port = port
 
     def _query(self, cmd: str) -> tuple[str, float]:
-        """Send command and return (response, elapsed_ms)."""
+        """Send command and return (response, elapsed_ms); raise unless the server answered OK."""
         sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
         sock.settimeout(30)
         sock.connect((self.host, self.port))
@@ -51,17 +59,17 @@ class MygramDBClient:
                 if joined.endswith(b"\r\n"):
                     break
             elapsed = (time.perf_counter() - start) * 1000
-            return joined.decode("utf-8", errors="replace"), elapsed
+            return checked_reply(b"".join(chunks)), elapsed
         finally:
             sock.close()
 
-    def search(self, table: str, query: str, sort: str = "id", limit: int = 100) -> tuple[int, float]:
+    def search(self, table: str, query: str, sort: str = "id ASC", limit: int = 100) -> tuple[int, float]:
         """SEARCH and return (result_count, elapsed_ms)."""
         cmd = f"SEARCH {table} {query} SORT {sort} LIMIT {limit}"
         resp, elapsed = self._query(cmd)
         return len(self._parse_ids(resp)), elapsed
 
-    def search_ids(self, table: str, query: str, sort: str = "id", limit: int = 100) -> list[int]:
+    def search_ids(self, table: str, query: str, sort: str = "id ASC", limit: int = 100) -> list[int]:
         """SEARCH and return list of matching IDs."""
         cmd = f"SEARCH {table} {query} SORT {sort} LIMIT {limit}"
         resp, _ = self._query(cmd)
@@ -98,6 +106,11 @@ class MygramDBClient:
 # ============================================================================
 # MySQL Client
 # ============================================================================
+
+def mysql_search_text(query: str) -> str:
+    """Boolean-mode text for the phrase MygramDB searches; bare words would be ORed."""
+    return f'"{query}"' if " " in query else query
+
 
 def _mysql_connect(host: str, port: int, user: str, password: str, db: str):
     import mysql.connector
@@ -165,7 +178,7 @@ def benchmark_mysql_search(
     sql = f"SELECT id FROM articles WHERE MATCH(content) AGAINST(%s IN BOOLEAN MODE) ORDER BY id LIMIT {limit}"
     try:
         for _ in range(warmup):
-            cursor.execute(sql, (query,))
+            cursor.execute(sql, (mysql_search_text(query),))
             cursor.fetchall()
     except Exception as e:
         cursor.close()
@@ -179,14 +192,17 @@ def benchmark_mysql_search(
     for _ in range(iterations):
         start = time.perf_counter()
         try:
-            cursor.execute(sql, (query,))
+            cursor.execute(sql, (mysql_search_text(query),))
             rows = cursor.fetchall()
             elapsed = (time.perf_counter() - start) * 1000
             times.append(elapsed)
             row_count = len(rows)
-        except Exception:
-            elapsed = (time.perf_counter() - start) * 1000
-            times.append(elapsed)
+        except Exception as e:
+            cursor.close()
+            conn.close()
+            stats = error_stats(str(e))
+            stats["rows"] = 0
+            return stats
     cursor.close()
     conn.close()
     stats = summarize(times)
@@ -208,7 +224,7 @@ def benchmark_mysql_count(
     sql = "SELECT COUNT(*) FROM articles WHERE MATCH(content) AGAINST(%s IN BOOLEAN MODE)"
     try:
         for _ in range(warmup):
-            cursor.execute(sql, (query,))
+            cursor.execute(sql, (mysql_search_text(query),))
             cursor.fetchall()
     except Exception as e:
         cursor.close()
@@ -221,14 +237,17 @@ def benchmark_mysql_count(
     for _ in range(iterations):
         start = time.perf_counter()
         try:
-            cursor.execute(sql, (query,))
+            cursor.execute(sql, (mysql_search_text(query),))
             rows = cursor.fetchall()
             elapsed = (time.perf_counter() - start) * 1000
             times.append(elapsed)
             count = rows[0][0]
-        except Exception:
-            elapsed = (time.perf_counter() - start) * 1000
-            times.append(elapsed)
+        except Exception as e:
+            cursor.close()
+            conn.close()
+            stats = error_stats(str(e))
+            stats["count"] = 0
+            return stats
     cursor.close()
     conn.close()
     stats = summarize(times)
@@ -733,7 +752,7 @@ def main():
             cursor = conn.cursor()
             cursor.execute(
                 "SELECT COUNT(*) FROM articles WHERE MATCH(content) AGAINST(%s IN BOOLEAN MODE)",
-                (query,),
+                (mysql_search_text(query),),
             )
             mysql_count = cursor.fetchone()[0]
             cursor.close()
@@ -801,7 +820,7 @@ def main():
                 cur = c.cursor()
                 sql = "SELECT id FROM articles WHERE MATCH(content) AGAINST(%s IN BOOLEAN MODE) ORDER BY id LIMIT 100"
                 start = time.perf_counter()
-                cur.execute(sql, (query_for_concurrent,))
+                cur.execute(sql, (mysql_search_text(query_for_concurrent),))
                 cur.fetchall()
                 elapsed = (time.perf_counter() - start) * 1000
                 cur.close()
@@ -818,7 +837,7 @@ def main():
                     s.connect((args.mygramdb_host, args.mygramdb_port))
                     socks[tid] = s
                 s = socks[tid]
-                cmd = f"SEARCH articles {query_for_concurrent} SORT id LIMIT 100\r\n"
+                cmd = f"SEARCH articles {query_for_concurrent} SORT id ASC LIMIT 100\r\n"
                 start = time.perf_counter()
                 s.sendall(cmd.encode())
                 chunks = []
@@ -831,6 +850,7 @@ def main():
                     if joined.endswith(b"\r\n"):
                         break
                 elapsed = (time.perf_counter() - start) * 1000
+                checked_reply(b"".join(chunks))
                 return None, elapsed
             return mg_func, socks
 
