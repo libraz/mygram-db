@@ -30,9 +30,10 @@ inline constexpr std::size_t kInlineStringLength = 15;
 /// Failure cause when the real one cannot be built.
 inline constexpr char kOutOfMemoryCause[] = "out of memory";
 
-/// @return The string @p build makes, or @p fallback when that throws. @p fallback is a string literal or a
-///         constexpr char array of at most kInlineStringLength characters, so returning it allocates nothing.
-///         Moving the result on allocates nothing either; copying it may.
+/// The string @p build makes, or @p fallback when that throws. @p fallback is a string literal or a constexpr
+/// char array of at most kInlineStringLength characters, so returning it allocates nothing. That relies on the
+/// buffers of both libraries; the standard does not promise it.
+/// Handing the text on can allocate again: MakeError() and Expected copy a message. Mind that in a catch block.
 template <std::size_t Size, typename Build>
 std::string BuildOr(const char (&fallback)[Size], Build&& build) noexcept {
   static_assert(Size - 1 <= kInlineStringLength, "the fallback text must fit inside a std::string");
