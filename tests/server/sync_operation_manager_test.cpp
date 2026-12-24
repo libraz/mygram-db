@@ -16,6 +16,7 @@
 #include <future>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <optional>
 #include <string>
 #include <thread>
@@ -450,6 +451,23 @@ TEST_F(SyncOutcomeTest, ObserverRunsAfterTheStateIsTerminalAndTheTableIsReleased
   EXPECT_NE(observed.front().status_during_call.find("status=FAILED"), std::string::npos)
       << observed.front().status_during_call;
   EXPECT_FALSE(observed.front().table_still_syncing);
+}
+
+TEST_F(SyncOutcomeTest, StartThatThrowsLeavesTheTableAsItWas) {
+  ASSERT_TRUE(manager_->StartSync("users"));
+  ASSERT_EQ(DrainAndCollect().size(), 1U);
+  const auto status_before = manager_->GetSyncStatus();
+  ASSERT_NE(status_before.find("status=FAILED"), std::string::npos) << status_before;
+
+  manager_->SetCurrentConfigProvider([]() -> config::Config { throw std::bad_alloc(); });
+  EXPECT_THROW((void)manager_->StartSync("users"), std::bad_alloc);
+  EXPECT_EQ(manager_->GetSyncStatus(), status_before);
+  EXPECT_FALSE(manager_->IsAnySyncing());
+
+  manager_->SetCurrentConfigProvider([this]() { return *config_; });
+  const auto restarted = manager_->StartSync("users");
+  EXPECT_TRUE(restarted) << restarted.error().to_string();
+  EXPECT_EQ(DrainAndCollect().size(), 2U);
 }
 
 TEST_F(SyncOutcomeTest, RejectedStartReportsNothing) {

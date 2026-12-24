@@ -247,6 +247,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
 
   // Step 1: validation + grab any stale thread under the lock.
   std::thread previous_thread;
+  std::string previous_status;
   OperationCoordinator::Token operation_token;
   {
     std::unique_lock<std::mutex> lock(sync_mutex_);
@@ -279,8 +280,8 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
     // Concurrent StartSync racers checking is_running above must see this
     // claim and bail out, so only one racer proceeds to spawn the thread
     // in Step 3, including the first burst with no stale thread.
+    previous_status = std::exchange(sync_states_[table_name].status, "JOINING_PREVIOUS");
     sync_states_[table_name].is_running = true;
-    sync_states_[table_name].status = "JOINING_PREVIOUS";
 
     // Move any stale thread out of sync_threads_ for joining outside the
     // lock. The JOINING_PREVIOUS status is set above whether or not a stale
@@ -291,6 +292,14 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
       sync_threads_.erase(thread_iter);
     }
   }
+
+  // An exit before the state is initialized, an exception included, leaves the table as it was.
+  auto withdraw_claim = mygram::utils::ScopeGuard([this, &table_name, &previous_status]() {
+    std::lock_guard<std::mutex> lock(sync_mutex_);
+    auto& state = sync_states_[table_name];
+    state.status.swap(previous_status);
+    state.is_running = false;
+  });
 
   // Step 2: join the previous thread WITHOUT holding sync_mutex_, so that
   // its terminal update_state lambda (which itself acquires sync_mutex_) can
@@ -306,11 +315,6 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
     // Memory health check (deferred until after join so we use fresh data).
     auto health = mygram::utils::GetMemoryHealthStatus();
     if (health == mygram::utils::MemoryHealthStatus::CRITICAL) {
-      // Roll back the JOINING_PREVIOUS claim if we set it.
-      if (sync_states_[table_name].status == "JOINING_PREVIOUS") {
-        sync_states_[table_name].is_running = false;
-        sync_states_[table_name].status.clear();
-      }
       return MakeUnexpected(MakeError(ErrorCode::kSyncMemoryCritical, "Memory critically low. Cannot start SYNC."));
     }
 
@@ -326,44 +330,42 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
         .Field("hint", "ensure session_timeout_sec is sufficient for snapshot duration")
         .Info();
 
-    // Mark as syncing
-    {
-      std::lock_guard<std::mutex> sync_lock(syncing_tables_mutex_);
-      syncing_tables_.insert(table_name);
-    }
-
-    // Initialize state. is_running may already be true if we set it during
-    // Step 1 (JOINING_PREVIOUS); in either case we want it true now.
-    sync_states_[table_name].is_running = true;
-    sync_states_[table_name].cancel_requested = false;
-    sync_states_[table_name].status = "STARTING";
-    sync_states_[table_name].table_name = table_name;
-    sync_states_[table_name].processed_rows = 0;
-    sync_states_[table_name].error_code = ErrorCode::kSuccess;
-    sync_states_[table_name].error_message.clear();
-    sync_states_[table_name].replication_status.clear();
-    sync_states_[table_name].end_time.reset();
-
-    // Launch async build (store thread instead of detaching)
-    // Wrap in try/catch to rollback state if thread creation fails
+    // From here a failure is published as FAILED. The table's thread slot exists before
+    // the thread does, so storing the started thread cannot fail.
+    withdraw_claim.Release();
+    auto& state = sync_states_[table_name];
     try {
-      sync_threads_[table_name] = std::thread([this, table_name, origin, token = std::move(operation_token)]() mutable {
+      {
+        std::lock_guard<std::mutex> sync_lock(syncing_tables_mutex_);
+        syncing_tables_.insert(table_name);
+      }
+
+      // is_running has been true since Step 1.
+      state.cancel_requested = false;
+      state.status = "STARTING";
+      state.table_name = table_name;
+      state.processed_rows = 0;
+      state.error_code = ErrorCode::kSuccess;
+      state.error_message.clear();
+      state.replication_status.clear();
+      state.end_time.reset();
+
+      auto& thread_slot = sync_threads_[table_name];
+      thread_slot = std::thread([this, table_name, origin, token = std::move(operation_token)]() mutable {
         BuildSnapshotAsync(table_name, origin);
       });
-    } catch (const std::system_error& e) {
-      // Rollback: remove from syncing_tables_ and reset sync state
+    } catch (const std::exception& e) {
+      state.is_running = false;
+      state.status = "FAILED";
+      state.error_code = ErrorCode::kSyncThreadCreationFailed;
+      state.end_time = std::chrono::steady_clock::now();
       {
         std::lock_guard<std::mutex> sync_lock(syncing_tables_mutex_);
         syncing_tables_.erase(table_name);
       }
       syncing_tables_cv_.notify_all();
-      sync_states_[table_name].is_running = false;
-      sync_states_[table_name].status = "FAILED";
-      sync_states_[table_name].error_code = ErrorCode::kSyncThreadCreationFailed;
-      sync_states_[table_name].error_message = std::string("Failed to create sync thread: ") + e.what();
-      sync_states_[table_name].end_time = std::chrono::steady_clock::now();
-      return MakeUnexpected(
-          MakeError(ErrorCode::kSyncThreadCreationFailed, "Failed to create sync thread: " + std::string(e.what())));
+      state.error_message = std::string("Failed to create sync thread: ") + e.what();
+      return MakeUnexpected(MakeError(ErrorCode::kSyncThreadCreationFailed, state.error_message));
     }
   }
 
