@@ -23,26 +23,15 @@
 #include "cache_test_fixtures.h"
 #include "config/config.h"
 #include "query/query_parser.h"
+#include "support/address_sanitizer.h"
 #include "support/cache_insert.h"
 
 namespace mygramdb::cache {
 
 using mygramdb::testing::InsertCacheEntry;
+using mygramdb::testing::IsAddressSanitizerBuild;
 
 namespace {
-
-constexpr bool IsAddressSanitizerBuild() {
-#if defined(__has_feature)
-#if __has_feature(address_sanitizer)
-  return true;
-#endif
-#endif
-#if defined(__SANITIZE_ADDRESS__)
-  return true;
-#else
-  return false;
-#endif
-}
 
 std::optional<size_t> CurrentResidentBytes() {
 #if defined(__APPLE__)

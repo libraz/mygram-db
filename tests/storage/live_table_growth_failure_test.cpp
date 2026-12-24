@@ -23,6 +23,7 @@
 #include "absl/container/flat_hash_map.h"
 #include "index/index.h"
 #include "storage/document_store.h"
+#include "support/address_sanitizer.h"
 
 namespace {
 
@@ -240,6 +241,10 @@ class LiveTableCostTest : public ::testing::Test {
 };
 
 TEST_F(LiveTableCostTest, DeletedAndInsertedRowsDoNotRebuildAFullTable) {
+  if (mygramdb::testing::IsAddressSanitizerBuild()) {
+    GTEST_SKIP() << "Under AddressSanitizer the hash table rebuilds itself on random insertions, so its allocations "
+                    "cannot be counted";
+  }
   const int64_t allocations = CountLargeTableAllocations([this] {
     for (size_t i = 0; i < kPairs; ++i) {
       ASSERT_TRUE(store_.RemoveDocument(static_cast<DocId>(i + 1)));
@@ -251,6 +256,10 @@ TEST_F(LiveTableCostTest, DeletedAndInsertedRowsDoNotRebuildAFullTable) {
 }
 
 TEST_F(LiveTableCostTest, ClearedAndRefilledTextsDoNotRebuildAFullTable) {
+  if (mygramdb::testing::IsAddressSanitizerBuild()) {
+    GTEST_SKIP() << "Under AddressSanitizer the hash table rebuilds itself on random insertions, so its allocations "
+                    "cannot be counted";
+  }
   const int64_t allocations = CountLargeTableAllocations([this] {
     for (size_t i = 0; i < kPairs; ++i) {
       const auto doc_id = static_cast<DocId>(i + 1);
@@ -263,6 +272,10 @@ TEST_F(LiveTableCostTest, ClearedAndRefilledTextsDoNotRebuildAFullTable) {
 
 // Every other allocation of the same insert and update, the growth of the filter index included.
 TEST(LiveTableGrowthTest, AnyOtherRefusedAllocationOnlyFailsTheOperation) {
+  if (mygramdb::testing::IsAddressSanitizerBuild()) {
+    GTEST_SKIP() << "Under AddressSanitizer the hash table rebuilds itself on insertion, so a refused allocation falls "
+                    "inside a live table";
+  }
   FilterMap filters;
   filters.emplace("status", std::string(100, 's'));
   const std::string key(100, 'k');
