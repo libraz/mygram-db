@@ -478,11 +478,15 @@ TEST(DumpFormatV1Test, SerializeConfigPreflightsEverySerializedStringBeforeWriti
        }},
       {"tables[0].filters[0].name",
        [](Config& config) {
-         config.tables[0].filters.push_back({std::string(kMaxIdentifierLength + 1, 'x'), "string"});
+         auto& filter = config.tables[0].filters.emplace_back();
+         filter.name = std::string(kMaxIdentifierLength + 1, 'x');
+         filter.type = "string";
        }},
       {"tables[0].filters[0].type",
        [](Config& config) {
-         config.tables[0].filters.push_back({"name", std::string(kMaxIdentifierLength + 1, 'x')});
+         auto& filter = config.tables[0].filters.emplace_back();
+         filter.name = "name";
+         filter.type = std::string(kMaxIdentifierLength + 1, 'x');
        }},
       {"tables[0].filters[0].bucket",
        [](Config& config) {

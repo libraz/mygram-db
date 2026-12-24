@@ -52,8 +52,8 @@ class DumpAutoSaveTest : public ::testing::Test {
     auto doc_store = std::make_unique<storage::DocumentStore>();
 
     // Add test data
-    doc_store->AddDocument("test1", {});
-    doc_store->AddDocument("test2", {});
+    ASSERT_TRUE(doc_store->AddDocument("test1", {}).has_value());
+    ASSERT_TRUE(doc_store->AddDocument("test2", {}).has_value());
     index->AddDocument(1, "hello world");
     index->AddDocument(2, "test data");
 
@@ -102,7 +102,7 @@ TEST_F(DumpAutoSaveTest, DumpDirectoryCreation) {
 
   // Start and immediately stop
   EXPECT_TRUE(server.Start());
-  server.Stop();
+  EXPECT_TRUE(server.Stop().has_value());
 
   // Directory should exist but may not have been created by server
   // (main.cpp does the creation, not TcpServer)
@@ -150,7 +150,7 @@ TEST_F(DumpAutoSaveTest, AutoSaveDisabled) {
   // Wait a bit
   std::this_thread::sleep_for(std::chrono::milliseconds(500));
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop().has_value());
 
   // No auto-saved files should be created
   int auto_file_count = 0;
@@ -182,7 +182,7 @@ TEST_F(DumpAutoSaveTest, AutoSaveEnabled) {
   // Wait for at least one auto-save
   std::this_thread::sleep_for(std::chrono::seconds(2));
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop().has_value());
 
   // Check that at least one auto-saved file was created
   int auto_file_count = 0;
@@ -224,7 +224,7 @@ TEST_F(DumpAutoSaveTest, DumpFileCleanup) {
   // Wait for multiple auto-saves
   std::this_thread::sleep_for(std::chrono::seconds(4));
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop().has_value());
 
   // Count auto-saved files
   int auto_file_count = 0;
@@ -265,7 +265,7 @@ TEST_F(DumpAutoSaveTest, ManualDumpsNotAffected) {
   // Wait for multiple auto-saves
   std::this_thread::sleep_for(std::chrono::seconds(3));
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop().has_value());
 
   // Neither removed nor written over
   const auto contents = [](const std::filesystem::path& path) {
@@ -308,7 +308,7 @@ TEST_F(DumpAutoSaveTest, FilenameFormat) {
   // Wait for one auto-save
   std::this_thread::sleep_for(std::chrono::seconds(2));
 
-  server.Stop();
+  EXPECT_TRUE(server.Stop().has_value());
 
   // Check filename format: auto_YYYYMMDD_HHMMSS.dmp
   bool found_valid_filename = false;

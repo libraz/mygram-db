@@ -144,7 +144,7 @@ TEST_F(SnapshotSchedulerTest, StartAndStop) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   EXPECT_TRUE(scheduler.IsRunning());
 
   scheduler.Stop();
@@ -159,11 +159,11 @@ TEST_F(SnapshotSchedulerTest, DoubleStartIsIdempotent) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   EXPECT_TRUE(scheduler.IsRunning());
 
   // Second start should be no-op
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   EXPECT_TRUE(scheduler.IsRunning());
 
   scheduler.Stop();
@@ -177,7 +177,7 @@ TEST_F(SnapshotSchedulerTest, DoubleStopIsIdempotent) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   scheduler.Stop();
   EXPECT_FALSE(scheduler.IsRunning());
 
@@ -194,7 +194,7 @@ TEST_F(SnapshotSchedulerTest, DestructorStopsScheduler) {
   {
     SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                                 dump_save_in_progress_, replication_paused_for_dump_);
-    scheduler.Start();
+    ASSERT_TRUE(scheduler.Start().has_value());
     EXPECT_TRUE(scheduler.IsRunning());
     // Destructor should stop the scheduler
   }
@@ -215,7 +215,7 @@ TEST_F(SnapshotSchedulerTest, DisabledWithZeroInterval) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   // Should not start thread when interval is 0
   EXPECT_FALSE(scheduler.IsRunning());
 }
@@ -228,7 +228,7 @@ TEST_F(SnapshotSchedulerTest, DisabledWithNegativeInterval) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   EXPECT_FALSE(scheduler.IsRunning());
 }
 
@@ -251,10 +251,12 @@ TEST_F(SnapshotSchedulerTest, ReadinessSkipLeavesStateCountersAndRetentionUntouc
   ServerStats stats;
   replication_pause::Counter pause_counter;
 
+  InitialDataHooks not_ready;
+  not_ready.is_ready = [] { return false; };
+
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_, &pause_counter, nullptr, nullptr,
-                              {}, &optimization_in_progress_, nullptr, &progress, &stats, nullptr,
-                              InitialDataHooks{.is_ready = [] { return false; }});
+                              {}, &optimization_in_progress_, nullptr, &progress, &stats, nullptr, not_ready);
   mygramdb::server::SnapshotSchedulerTestAccess::RunCycle(scheduler);
 
   const auto progress_after = progress.GetSnapshot();
@@ -586,7 +588,7 @@ TEST_F(SnapshotSchedulerTest, EmptyTableCatalog) {
   SnapshotScheduler scheduler(dump_config, empty_catalog.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   EXPECT_TRUE(scheduler.IsRunning());
 
   scheduler.Stop();
@@ -661,7 +663,7 @@ TEST_F(SnapshotSchedulerTest, CleanupContinuesOnDeleteFailure) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   // Wait enough time for at least one scheduler cycle
   std::this_thread::sleep_for(std::chrono::seconds(3));
   scheduler.Stop();
@@ -686,7 +688,7 @@ TEST_F(SnapshotSchedulerTest, StartStopRapidly) {
 
   // Rapid start/stop cycles
   for (int i = 0; i < 5; ++i) {
-    scheduler.Start();
+    ASSERT_TRUE(scheduler.Start().has_value());
     std::this_thread::sleep_for(std::chrono::milliseconds(10));
     scheduler.Stop();
   }
@@ -713,7 +715,7 @@ TEST_F(SnapshotSchedulerTest, StartStopConcurrentDoesNotLeakThread) {
     SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
                                 dump_save_in_progress_, replication_paused_for_dump_);
 
-    std::thread starter([&scheduler]() { scheduler.Start(); });
+    std::thread starter([&scheduler]() { EXPECT_TRUE(scheduler.Start().has_value()); });
     std::thread stopper([&scheduler]() { scheduler.Stop(); });
 
     starter.join();
@@ -860,7 +862,7 @@ TEST_F(SnapshotSchedulerTest, TakeSnapshotPausesAndResumesReplication) {
                               dump_save_in_progress_, replication_paused_for_dump_, nullptr, nullptr, nullptr, {},
                               nullptr, nullptr, &dump_progress, &stats);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   // Wait long enough for at least one snapshot cycle to run to completion.
   std::this_thread::sleep_for(std::chrono::milliseconds(2500));
   scheduler.Stop();
@@ -954,7 +956,7 @@ TEST_F(SnapshotSchedulerTest, TakeSnapshotSkipsReplicationControlWhenStopped) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), &stub,
                               dump_save_in_progress_, replication_paused_for_dump_);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   std::this_thread::sleep_for(std::chrono::milliseconds(2500));
   scheduler.Stop();
 
@@ -979,7 +981,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotDoesNotRestartIfManualStopWinsRaceBefo
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), &stub,
                               dump_save_in_progress_, replication_paused_for_dump_, &counter);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   std::this_thread::sleep_for(std::chrono::milliseconds(1500));
   scheduler.Stop();
 
@@ -1014,7 +1016,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotRejectsEmptyGtidAfterManualStopRace) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), &stub,
                               dump_save_in_progress_, replication_paused_for_dump_, &counter);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   std::this_thread::sleep_for(std::chrono::milliseconds(1500));
   scheduler.Stop();
 
@@ -1070,7 +1072,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotDoesNotRestartWhenAnotherOperationHold
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), &stub,
                               dump_save_in_progress_, replication_paused_for_dump_, &counter);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   std::this_thread::sleep_for(std::chrono::milliseconds(2500));
   scheduler.Stop();
 
@@ -1118,7 +1120,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotPauseResumeStillWorksOnCleanCounter) {
   SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), &stub,
                               dump_save_in_progress_, replication_paused_for_dump_, &counter);
 
-  scheduler.Start();
+  ASSERT_TRUE(scheduler.Start().has_value());
   std::this_thread::sleep_for(std::chrono::milliseconds(2500));
   scheduler.Stop();
 

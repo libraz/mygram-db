@@ -571,7 +571,7 @@ TEST_F(DumpHandlerTest, DumpVerifyCorruptedFile) {
   std::filesystem::path full_path = test_dump_dir_ / test_filepath_;
   std::fstream file(full_path, std::ios::binary | std::ios::in | std::ios::out);
   file.seekp(100);
-  file.put(0xFF);
+  file.put(static_cast<char>(0xFF));
   file.close();
 
   // Verify

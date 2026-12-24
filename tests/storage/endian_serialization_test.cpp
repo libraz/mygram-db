@@ -145,7 +145,7 @@ TEST(EndianUtilsTest, RoundtripConversion) {
   uint64_t u64 = 0x123456789ABCDEF0ULL;
   EXPECT_EQ(FromLittleEndian(ToLittleEndian(u64)), u64);
 
-  int64_t i64 = -9876543210123456789LL;
+  int64_t i64 = -8876543210123456789LL;
   EXPECT_EQ(FromLittleEndian(ToLittleEndian(i64)), i64);
 }
 

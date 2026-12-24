@@ -1701,7 +1701,6 @@ TEST(DumpFormatV2Test, UnknownSectionSkipped) {
   // but header_size value = 4+4+8+8+4+4+4+gtid.size()
   // We need to skip the entire header. Let's parse it:
   // header_size(4) + flags(4) + timestamp(8) + file_size(8) + crc(4) + section_count(4) + gtid_len(4) + gtid(N)
-  size_t header_start = pos;
   pos += 4;  // header_size
   pos += 4;  // flags
   pos += 8;  // timestamp
@@ -1713,7 +1712,6 @@ TEST(DumpFormatV2Test, UnknownSectionSkipped) {
   pos += 4 + gtid_len;
 
   // Now at start of first section. Read it to find where it ends.
-  size_t first_section_start = pos;
   // type(4) + crc(4) + data_length(8)
   uint64_t first_data_length = 0;
   std::memcpy(&first_data_length, &file_data[pos + 8], 8);

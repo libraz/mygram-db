@@ -427,7 +427,7 @@ TEST(DocumentStoreTest, MemoryUsageNoDoubleCount) {
   // Add enough documents to make the double-counting measurable
   constexpr int kNumDocs = 500;
   for (int i = 0; i < kNumDocs; ++i) {
-    store.AddDocument("pk" + std::to_string(i));
+    EXPECT_TRUE(store.AddDocument("pk" + std::to_string(i)).has_value());
   }
 
   size_t usage = store.MemoryUsage();
@@ -639,9 +639,9 @@ TEST(DocumentStoreTest, AddDocumentBatch) {
 
   // Prepare batch of documents
   std::vector<DocumentStore::DocumentItem> batch;
-  batch.push_back({"pk1", {}});
-  batch.push_back({"pk2", {{"status", static_cast<int32_t>(1)}}});
-  batch.push_back({"pk3", {{"status", static_cast<int32_t>(2)}}});
+  batch.push_back({"pk1", {}, "", ""});
+  batch.push_back({"pk2", {{"status", static_cast<int32_t>(1)}}, "", ""});
+  batch.push_back({"pk3", {{"status", static_cast<int32_t>(2)}}, "", ""});
 
   // Add batch
   std::vector<DocId> doc_ids = *store.AddDocumentBatch(batch);
@@ -690,7 +690,7 @@ TEST(DocumentStoreTest, AddDocumentBatchLarge) {
   std::vector<DocumentStore::DocumentItem> batch;
   for (int i = 1; i <= 10000; ++i) {
     std::string pk = "pk" + std::to_string(i);
-    batch.push_back({pk, {{"index", static_cast<int32_t>(i)}}});
+    batch.push_back({pk, {{"index", static_cast<int32_t>(i)}}, "", ""});
   }
 
   std::vector<DocId> doc_ids = *store.AddDocumentBatch(batch);
@@ -725,8 +725,8 @@ TEST(DocumentStoreTest, AddDocumentBatchDuplicates) {
 
   // Try to add batch with duplicate primary key
   std::vector<DocumentStore::DocumentItem> batch;
-  batch.push_back({"pk1", {{"status", static_cast<int32_t>(2)}}});  // Duplicate
-  batch.push_back({"pk2", {{"status", static_cast<int32_t>(3)}}});  // New
+  batch.push_back({"pk1", {{"status", static_cast<int32_t>(2)}}, "", ""});  // Duplicate
+  batch.push_back({"pk2", {{"status", static_cast<int32_t>(3)}}, "", ""});  // New
 
   std::vector<DocId> doc_ids = *store.AddDocumentBatch(batch);
 
@@ -748,9 +748,9 @@ TEST(DocumentStoreTest, AddDocumentBatchExistingIdsOnlyContainsPreexistingDocume
   ASSERT_TRUE(store.AddDocument("preexisting"));
 
   const std::vector<DocumentStore::DocumentItem> batch = {
-      {"preexisting"},
-      {"new"},
-      {"new"},
+      {"preexisting", {}, "", ""},
+      {"new", {}, "", ""},
+      {"new", {}, "", ""},
   };
   std::unordered_set<DocId> existing_doc_ids{777};
 
@@ -776,9 +776,9 @@ TEST(DocumentStoreTest, AddDocumentBatchPreflightsAllNewRowsBeforeMutation) {
       std::string(kMaxNormalizedTextLength + 1, 'n'),
       std::string(kMaxOriginalTextLength + 1, 'o')};
   std::vector<DocumentStore::DocumentItem> invalid_batch;
-  invalid_batch.push_back({"valid-before-error", {{"status", int32_t{2}}}});
+  invalid_batch.push_back({"valid-before-error", {{"status", int32_t{2}}}, "", ""});
   invalid_batch.push_back(std::move(duplicate_with_invalid_payload));
-  invalid_batch.push_back({"invalid-new-row", {}, std::string(kMaxNormalizedTextLength + 1, 'x')});
+  invalid_batch.push_back({"invalid-new-row", {}, std::string(kMaxNormalizedTextLength + 1, 'x'), ""});
   std::unordered_set<DocId> existing_ids{777};
 
   auto result = store.AddDocumentBatch(invalid_batch, &existing_ids);
@@ -797,7 +797,7 @@ TEST(DocumentStoreTest, AddDocumentBatchPreflightsAllNewRowsBeforeMutation) {
   std::vector<DocumentStore::DocumentItem> duplicate_payload_batch;
   duplicate_payload_batch.push_back(
       {"existing", {}, std::string(kMaxNormalizedTextLength + 1, 'x'), std::string(kMaxOriginalTextLength + 1, 'y')});
-  duplicate_payload_batch.push_back({"new", {}});
+  duplicate_payload_batch.push_back({"new", {}, "", ""});
   std::unordered_set<DocId> duplicate_ids;
   auto duplicate_result = duplicate_store.AddDocumentBatch(duplicate_payload_batch, &duplicate_ids);
   ASSERT_TRUE(duplicate_result.has_value()) << duplicate_result.error().message();
@@ -985,7 +985,7 @@ TEST(DocumentStoreTest, EmojiBatchOperations) {
     FilterMap filters;
     filters["emoji"] = FilterValue("😀");
     filters["number"] = FilterValue(i);
-    batch.push_back({"emoji_pk_" + std::to_string(i), filters});
+    batch.push_back({"emoji_pk_" + std::to_string(i), filters, "", ""});
   }
 
   // Add batch
@@ -1271,7 +1271,7 @@ TEST(DocumentStoreTest, ConcurrentBatchOperations) {
         std::string pk = "batch_thread" + std::to_string(t) + "_doc" + std::to_string(i);
         FilterMap filters;
         filters["batch_id"] = static_cast<int64_t>(t);
-        batch.push_back({pk, filters});
+        batch.push_back({pk, filters, "", ""});
       }
 
       std::vector<DocId> doc_ids = *store.AddDocumentBatch(batch);
@@ -1353,7 +1353,7 @@ TEST(DocumentStoreTest, Bug20_CompactReducesMemoryUsage) {
     FilterMap filters;
     filters["category"] = static_cast<int64_t>(i % 100);
     filters["status"] = std::string("active");
-    store.AddDocument(pk, filters);
+    EXPECT_TRUE(store.AddDocument(pk, filters).has_value());
   }
 
   // Record peak memory with all documents
@@ -1400,7 +1400,7 @@ TEST(DocumentStoreTest, Bug20_ClearReclaimsMemory) {
     std::string pk = "pk" + std::to_string(i);
     FilterMap filters;
     filters["value"] = static_cast<int64_t>(i);
-    store.AddDocument(pk, filters);
+    EXPECT_TRUE(store.AddDocument(pk, filters).has_value());
   }
 
   // Memory should be significant
@@ -1435,12 +1435,12 @@ TEST(DocumentStoreTest, Bug36_LoadFromFileBasicValidation) {
   filters1["status"] = static_cast<int32_t>(1);
   filters1["name"] = std::string("test document with long name");
   filters1["score"] = 95.5;
-  store.AddDocument("pk1", filters1);
+  EXPECT_TRUE(store.AddDocument("pk1", filters1).has_value());
 
   FilterMap filters2;
   filters2["status"] = static_cast<int64_t>(2);
   filters2["is_active"] = true;
-  store.AddDocument("pk2", filters2);
+  EXPECT_TRUE(store.AddDocument("pk2", filters2).has_value());
 
   // Save to file
   std::string filepath = "/tmp/bug36_test_snapshot.bin";
@@ -1764,8 +1764,8 @@ TEST(DocumentStoreTest, AddDocumentBatch_Uint32MaxBoundary) {
 
   // Batch with two new documents cannot fit in the one remaining ID.
   std::vector<DocumentStore::DocumentItem> batch;
-  batch.push_back({"pk_max", {}, ""});
-  batch.push_back({"pk_overflow", {}, ""});
+  batch.push_back({"pk_max", {}, "", ""});
+  batch.push_back({"pk_overflow", {}, "", ""});
 
   auto result = store.AddDocumentBatch(batch);
   EXPECT_FALSE(result.has_value()) << "AddDocumentBatch should reject a batch that cannot fit in remaining IDs";
@@ -1784,7 +1784,7 @@ TEST(DocumentStoreTest, AddDocumentBatch_Uint32MaxSingleDoc) {
 
   // Single document batch should succeed
   std::vector<DocumentStore::DocumentItem> batch;
-  batch.push_back({"pk_max", {}, ""});
+  batch.push_back({"pk_max", {}, "", ""});
 
   auto result = store.AddDocumentBatch(batch);
   ASSERT_TRUE(result.has_value()) << "Single-doc batch at UINT32_MAX should succeed";
@@ -1796,7 +1796,7 @@ TEST(DocumentStoreTest, AddDocumentBatch_Uint32MaxSingleDoc) {
 
   // Next batch should fail
   std::vector<DocumentStore::DocumentItem> batch2;
-  batch2.push_back({"pk_next", {}, ""});
+  batch2.push_back({"pk_next", {}, "", ""});
   auto result2 = store.AddDocumentBatch(batch2);
   EXPECT_FALSE(result2.has_value()) << "Batch after UINT32_MAX should fail";
 }
@@ -1817,8 +1817,8 @@ TEST(DocumentStoreTest, AddDocumentBatch_DuplicateAtUint32Max) {
 
   // Batch: duplicate (should return existing ID) + new (should get UINT32_MAX)
   std::vector<DocumentStore::DocumentItem> batch;
-  batch.push_back({"pk_existing", {}, ""});  // Duplicate - returns existing DocId
-  batch.push_back({"pk_max", {}, ""});       // New - should get UINT32_MAX
+  batch.push_back({"pk_existing", {}, "", ""});  // Duplicate - returns existing DocId
+  batch.push_back({"pk_max", {}, "", ""});       // New - should get UINT32_MAX
 
   auto result = store.AddDocumentBatch(batch);
   ASSERT_TRUE(result.has_value()) << "Batch with duplicate + new at UINT32_MAX should succeed";
@@ -1871,8 +1871,8 @@ TEST(DocumentStoreTest, SetStoreTextsFalseBatchSkipsText) {
   store.SetStoreTexts(false);
 
   std::vector<DocumentStore::DocumentItem> batch;
-  batch.push_back({"pk1", {}, "text1"});
-  batch.push_back({"pk2", {}, "text2"});
+  batch.push_back({"pk1", {}, "text1", ""});
+  batch.push_back({"pk2", {}, "text2", ""});
 
   auto result = store.AddDocumentBatch(batch);
   ASSERT_TRUE(result.has_value());

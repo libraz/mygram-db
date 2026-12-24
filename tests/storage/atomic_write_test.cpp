@@ -38,7 +38,7 @@ class AtomicWriteTest : public ::testing::Test {
       std::string pk = "pk" + std::to_string(i);
       FilterMap filters;
       filters["status"] = static_cast<int64_t>(i % 10);
-      doc_store_->AddDocument(pk, filters);
+      ASSERT_TRUE(doc_store_->AddDocument(pk, filters).has_value());
     }
   }
 
@@ -171,7 +171,7 @@ TEST_F(AtomicWriteTest, ConcurrentWritesSafe) {
 
       for (int i = 0; i < 10; ++i) {
         std::string pk = "t" + std::to_string(t) + "_pk" + std::to_string(i);
-        thread_doc_store->AddDocument(pk);
+        EXPECT_TRUE(thread_doc_store->AddDocument(pk).has_value());
       }
 
       std::unordered_map<std::string, std::pair<mygramdb::index::Index*, DocumentStore*>> contexts;

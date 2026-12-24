@@ -77,7 +77,7 @@ TEST_F(DocumentStoreDocIdOverflowTest, AddDocumentBatchOverflowDetection) {
   // Try to add batch of documents (should fail immediately)
   std::vector<DocumentStore::DocumentItem> batch;
   for (int i = 0; i < 10; ++i) {
-    batch.push_back({"batch_pk_" + std::to_string(i), {}});
+    batch.push_back({"batch_pk_" + std::to_string(i), {}, "", ""});
   }
 
   auto result = store_.AddDocumentBatch(batch);
