@@ -205,6 +205,24 @@ TEST_F(DumpDirectoryStartupTest, TraversalIsRefusedAndCreatesNothing) {
   EXPECT_FALSE(std::filesystem::exists(base_dir_ / "a" / "escaped"));
 }
 
+TEST_F(DumpDirectoryStartupTest, SymlinkToAnotherDirectoryIsFollowed) {
+  MYGRAMDB_SKIP_AS_ROOT();
+  const auto target = base_dir_ / "elsewhere";
+  const auto link = base_dir_ / "dumps";
+  std::filesystem::create_directory(target);
+  std::filesystem::create_directory_symlink(target, link);
+  const std::string log = LogOfRun(link.string());
+  EXPECT_NE(log.find("initialization_failed"), std::string::npos) << "startup ended at the dump directory" << log;
+  EXPECT_TRUE(std::filesystem::is_symlink(link));
+  EXPECT_TRUE(std::filesystem::is_empty(target)) << "the write probe stayed in the target";
+
+  // The probe writes through the link: a read-only target ends the start.
+  std::filesystem::permissions(target, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
+  const std::string refused = LogOfRun(link.string());
+  std::filesystem::permissions(target, std::filesystem::perms::owner_all);
+  EXPECT_NE(refused.find("dump_directory_verification_failed"), std::string::npos) << refused;
+}
+
 TEST_F(DumpDirectoryStartupTest, UnwritableDirectoryEndsStartup) {
   MYGRAMDB_SKIP_AS_ROOT();
   const auto dump_dir = base_dir_ / "read_only";
