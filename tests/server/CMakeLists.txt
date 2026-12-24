@@ -473,6 +473,27 @@ gtest_discover_tests(http_server_table_test
     LABELS "SLOW"
 )
 
+# Request and command counters
+add_executable(http_server_stats_test
+  http_server_stats_test.cpp
+)
+
+target_link_libraries(http_server_stats_test
+  mygramdb_server
+  httplib::httplib
+  nlohmann_json::nlohmann_json
+  GTest::gtest_main
+)
+
+target_include_directories(http_server_stats_test PRIVATE ${CMAKE_BINARY_DIR}/src)
+
+gtest_discover_tests(http_server_stats_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    LABELS "SLOW"
+)
+
 add_executable(http_server_test
   http_server_test.cpp
 )
