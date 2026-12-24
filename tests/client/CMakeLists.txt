@@ -19,23 +19,25 @@ target_include_directories(mygramclient_static_testing
 target_compile_definitions(mygramclient_static_testing PRIVATE MYGRAMCLIENT_C_TEST_HOOKS)
 target_link_libraries(mygramclient_static_testing PUBLIC Threads::Threads)
 
-add_executable(mygramclient_test
-  mygramclient_test.cpp
-)
-
-target_link_libraries(mygramclient_test
-  mygramclient_static_testing
-  mygramdb_server
-  GTest::gtest_main
-)
-target_compile_definitions(mygramclient_test PRIVATE MYGRAMCLIENT_C_TEST_HOOKS)
-
+# One binary per subject; they share the fixture in tests/support/client_server_fixture.h.
 # RESOURCE_LOCK: Prevent parallel execution to avoid server connection conflicts
-gtest_discover_tests(mygramclient_test
-  DISCOVERY_MODE POST_BUILD
-  DISCOVERY_TIMEOUT 30
-  PROPERTIES RESOURCE_LOCK client_server_connection
+foreach(client_test
+    mygramclient_test
+    protocol_framing_test
 )
+  add_executable(${client_test} ${client_test}.cpp)
+  target_link_libraries(${client_test}
+    mygramclient_static_testing
+    mygramdb_server
+    GTest::gtest_main
+  )
+  target_compile_definitions(${client_test} PRIVATE MYGRAMCLIENT_C_TEST_HOOKS)
+  gtest_discover_tests(${client_test}
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES RESOURCE_LOCK client_server_connection
+  )
+endforeach()
 
 add_executable(c_api_v2_smoke c_api_v2_smoke.c)
 set_target_properties(c_api_v2_smoke PROPERTIES LINKER_LANGUAGE CXX)
