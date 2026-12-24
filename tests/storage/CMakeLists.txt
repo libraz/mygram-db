@@ -86,6 +86,22 @@ gtest_discover_tests(document_store_batch_test
   DISCOVERY_TIMEOUT 30
 )
 
+# DocumentStore saved and loaded back
+add_executable(document_store_persistence_test
+  document_store_persistence_test.cpp
+)
+
+target_link_libraries(document_store_persistence_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+gtest_discover_tests(document_store_persistence_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK storage_io
+)
+
 # DocumentStore serialization tests
 add_executable(document_store_serialization_test
   document_store_serialization_test.cpp
