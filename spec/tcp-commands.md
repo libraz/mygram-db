@@ -890,6 +890,11 @@ status: IDLE|SAVING|LOADING|COMPLETED|FAILED\r\n
 END
 ```
 
+`tables_processed` is the number of tables completed. During a save it grows as each table is
+written; during a load it stays 0 and moves only at completion. With `status: COMPLETED` it equals
+`tables_total`. A failed or cancelled operation keeps the count it reached
+(`src/server/server_types.h`).
+
 Without progress tracking the `status` value is one of `SAVE_IN_PROGRESS`, `LOAD_IN_PROGRESS`,
 `IDLE` and no detail lines are emitted (`src/server/handlers/dump_handler.cpp`).
 

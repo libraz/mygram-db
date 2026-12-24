@@ -1318,7 +1318,7 @@
 < replication_paused_for_dump: false\r
 < status: COMPLETED\r
 < filepath: <PATH>\r
-< tables_processed: 0\r
+< tables_processed: 1\r
 < tables_total: 1\r
 < current_table: app.articles\r
 < elapsed_seconds: <DURATION_S>\r

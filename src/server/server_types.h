@@ -289,7 +289,7 @@ struct DumpProgress {
   DumpStatus status = DumpStatus::IDLE;
   std::string filepath;                              // Target/source file path
   std::string current_table;                         // Currently processing table
-  size_t tables_processed = 0;                       // Number of tables processed
+  size_t tables_processed = 0;                       // Number of tables completed
   size_t tables_total = 0;                           // Total number of tables
   std::chrono::steady_clock::time_point start_time;  // Operation start time
   std::chrono::steady_clock::time_point end_time;    // Operation end time (if completed/failed)
@@ -350,6 +350,7 @@ struct DumpProgress {
       free_slots();
     }
     status = DumpStatus::COMPLETED;
+    tables_processed = tables_total;
     end_time = std::chrono::steady_clock::now();
     last_result_filepath = result_path;
     error_message.clear();

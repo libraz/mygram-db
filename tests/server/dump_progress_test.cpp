@@ -7,9 +7,11 @@
 
 #include <atomic>
 #include <chrono>
+#include <string>
 #include <thread>
 #include <vector>
 
+#include "dump_handler_test_fixture.h"
 #include "server/server_types.h"
 
 namespace mygramdb::server {
@@ -165,9 +167,40 @@ TEST(DumpProgressTest, GetSnapshotReturnsConsistentProgressFields) {
   auto completed = progress.GetSnapshot();
   EXPECT_EQ(completed.status, DumpStatus::COMPLETED);
   EXPECT_FALSE(completed.IsInProgress());
+  EXPECT_EQ(completed.tables_processed, completed.tables_total);
   EXPECT_EQ(completed.last_result_filepath, "/tmp/snapshot.dmp");
   EXPECT_TRUE(completed.error_message.empty());
   EXPECT_GE(completed.elapsed_seconds, 0.0);
+}
+
+TEST(DumpProgressTest, FailedOperationKeepsTheCountItReached) {
+  DumpProgress progress;
+  progress.Reset(DumpStatus::SAVING, "/tmp/snapshot.dmp", 3);
+  progress.UpdateTable("articles", 1);
+  progress.Fail("disk full");
+
+  EXPECT_EQ(progress.GetSnapshot().tables_processed, 1U);
+}
+
+TEST_F(DumpHandlerTest, FinishedSaveAndLoadCountEveryTable) {
+  DumpProgress progress;
+  handler_ctx_->dump_progress = &progress;
+  query::Query status;
+  status.type = query::QueryType::DUMP_STATUS;
+
+  for (const auto command : {query::QueryType::DUMP_SAVE, query::QueryType::DUMP_LOAD}) {
+    query::Query query;
+    query.type = command;
+    query.filepath = test_filepath_;
+    const std::string answer = handler_->Handle(query, conn_ctx_);
+    ASSERT_EQ(answer.rfind("OK ", 0), 0U) << answer;
+    progress.JoinWorker();
+
+    const std::string reported = handler_->Handle(status, conn_ctx_);
+    EXPECT_NE(reported.find("status: COMPLETED\r\n"), std::string::npos) << reported;
+    EXPECT_NE(reported.find("tables_processed: 1\r\ntables_total: 1\r\n"), std::string::npos) << reported;
+  }
+  handler_ctx_->dump_progress = nullptr;
 }
 
 }  // namespace mygramdb::server
