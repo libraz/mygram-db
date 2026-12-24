@@ -84,10 +84,11 @@ TEST(SearchTopNOptimizationTest, SkipsWhenPrimaryKeyDocIdOrderIsUnknown) {
   index::Index index(2);
   storage::DocumentStore doc_store;
 
-  auto doc1 = doc_store.AddDocument("pk1", {}, "alpha");
-  auto doc2 = doc_store.AddDocument("pk2", {}, "alpha");
+  auto doc1 = doc_store.AddDocument("pk2", {}, "alpha");
+  auto doc2 = doc_store.AddDocument("pk1", {}, "alpha");
   ASSERT_TRUE(doc1.has_value());
   ASSERT_TRUE(doc2.has_value());
+  ASSERT_FALSE(doc_store.IsPrimaryKeyDocIdOrderValid());
   index.AddDocument(*doc1, "alpha");
   index.AddDocument(*doc2, "alpha");
 
