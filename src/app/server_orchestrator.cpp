@@ -165,20 +165,6 @@ Expected<void, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& 
   return mygram::utils::MakeUnexpected(catchup_result.error());
 }
 
-std::vector<mysql::ConnectionValidator::RequiredTable> CollectRequiredTables(
-    const std::unordered_map<std::string, std::unique_ptr<server::TableContext>>& table_contexts) {
-  std::vector<mysql::ConnectionValidator::RequiredTable> required_tables;
-  required_tables.reserve(table_contexts.size());
-  for (const auto& [name, ctx] : table_contexts) {
-    if (ctx != nullptr && !ctx->config.name.empty()) {
-      required_tables.push_back({ctx->config.database, ctx->config.name});
-    } else {
-      required_tables.push_back({"", name});
-    }
-  }
-  return required_tables;
-}
-
 Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::string_view start_from,
                                                                         const LatestGtidProvider& latest_provider) {
   if (start_from == "snapshot" || start_from == "latest") {
@@ -195,16 +181,6 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
   }
 
   return std::string{};
-}
-
-bool ShouldStoreNormalizedTexts(const config::Config& config, const config::TableConfig& table_config) {
-  (void)config;
-  (void)table_config;
-  // HIGHLIGHT is a query-level feature with no startup-time disable switch, so
-  // regular server initialization must retain normalized text independently of
-  // memory.verify_text. Defensive runtime guards still cover tests/manual
-  // setups that explicitly disable storage via DocumentStore::SetStoreTexts().
-  return true;
 }
 
 bool RequiresMysqlConnectionForStartup(const config::Config& config) {
@@ -475,13 +451,6 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
         table_config.cross_boundary_ngrams, deps_.config.memory.normalize.nfkc, deps_.config.memory.normalize.width,
         deps_.config.memory.normalize.lower);
     ctx->doc_store = std::make_unique<storage::DocumentStore>();
-
-    // Retain normalized text for text-dependent query features; the decision is
-    // intentionally decoupled from memory.verify_text, which only controls
-    // post-filtering.
-    if (!ShouldStoreNormalizedTexts(deps_.config, table_config)) {
-      ctx->doc_store->SetStoreTexts(false);
-    }
 
     // Load synonym dictionary if configured
     if (table_config.synonyms.enable) {

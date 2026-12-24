@@ -9,7 +9,6 @@
 #include <spdlog/sinks/stdout_sinks.h>
 #include <spdlog/spdlog.h>
 
-#include <algorithm>
 #include <chrono>
 #include <cstdlib>
 #include <filesystem>
@@ -25,7 +24,6 @@
 #include "app/application_lifecycle.h"
 #include "app/configuration_manager.h"
 #include "app/server_orchestrator.h"
-#include "app/signal_manager.h"
 #include "cache/cache_manager.h"
 #include "config/runtime_variable_manager.h"
 #include "mysql/null_binlog_reader.h"
@@ -415,30 +413,6 @@ TEST(ServerOrchestratorReplicationTest, CatchupFailureAfterDumpRestoreStopsTheRe
   EXPECT_TRUE(caught_up_reader.IsRunning());
 }
 
-TEST(ServerOrchestratorReplicationTest, CollectRequiredTablesUsesConfiguredDatabaseAndNames) {
-  std::unordered_map<std::string, std::unique_ptr<mygramdb::server::TableContext>> tables;
-
-  auto articles = std::make_unique<mygramdb::server::TableContext>();
-  articles->name = "articles_map_key";
-  articles->config.database = "app_db";
-  articles->config.name = "articles";
-  tables.emplace("articles_map_key", std::move(articles));
-
-  auto comments = std::make_unique<mygramdb::server::TableContext>();
-  comments->name = "comments";
-  comments->config.database = "archive_db";
-  comments->config.name = "comments";
-  tables.emplace("comments", std::move(comments));
-
-  auto required_tables = mygramdb::app::CollectRequiredTables(tables);
-  std::sort(required_tables.begin(), required_tables.end(),
-            [](const auto& lhs, const auto& rhs) { return lhs.DisplayName() < rhs.DisplayName(); });
-
-  ASSERT_EQ(required_tables.size(), 2u);
-  EXPECT_EQ(required_tables[0].DisplayName(), "app_db.articles");
-  EXPECT_EQ(required_tables[1].DisplayName(), "archive_db.comments");
-}
-
 TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidUsesLatestProvider) {
   auto result = mygramdb::app::ResolveReplicationStartGtid(
       "latest", []() { return mygram::utils::Expected<std::string, mygram::utils::Error>("uuid:1-10"); });
@@ -501,52 +475,6 @@ TEST(ServerOrchestratorReplicationTest, ResolveReplicationStartGtidKeepsExplicit
   EXPECT_FALSE(latest_called);
 }
 
-TEST(ServerOrchestratorTextStorageTest, BigramTablesStoreTextEvenWhenVerifyTextIsOff) {
-  mygramdb::config::Config config;
-  config.memory.verify_text = "off";
-
-  mygramdb::config::TableConfig table;
-  table.ngram_size = 2;
-  table.kanji_ngram_size = 2;
-
-  EXPECT_TRUE(mygramdb::app::ShouldStoreNormalizedTexts(config, table));
-}
-
-TEST(ServerOrchestratorTextStorageTest, UnigramTablesStoreTextForHighlightSupport) {
-  mygramdb::config::Config config;
-  config.memory.verify_text = "off";
-  config.bm25.enable = false;
-
-  mygramdb::config::TableConfig table;
-  table.ngram_size = 1;
-  table.kanji_ngram_size = 1;
-
-  EXPECT_TRUE(mygramdb::app::ShouldStoreNormalizedTexts(config, table));
-}
-
-TEST(ServerOrchestratorTextStorageTest, VerifyTextRequiresTextStorage) {
-  mygramdb::config::Config config;
-  config.memory.verify_text = "all";
-
-  mygramdb::config::TableConfig table;
-  table.ngram_size = 1;
-  table.kanji_ngram_size = 1;
-
-  EXPECT_TRUE(mygramdb::app::ShouldStoreNormalizedTexts(config, table));
-}
-
-TEST(ServerOrchestratorTextStorageTest, Bm25RequiresTextStorage) {
-  mygramdb::config::Config config;
-  config.memory.verify_text = "off";
-  config.bm25.enable = true;
-
-  mygramdb::config::TableConfig table;
-  table.ngram_size = 1;
-  table.kanji_ngram_size = 1;
-
-  EXPECT_TRUE(mygramdb::app::ShouldStoreNormalizedTexts(config, table));
-}
-
 TEST(ServerOrchestratorMysqlStartupTest, SkipsMysqlWhenReplicationAndAutoSnapshotAreDisabled) {
   mygramdb::config::Config config;
   config.replication.enable = false;
@@ -600,9 +528,6 @@ TEST(InitialDataReadinessTrackerTest, StartsUninitializedEvenForEmptySourceTable
 }
 
 TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization) {
-  auto signal_manager = mygramdb::app::SignalManager::Create();
-  ASSERT_TRUE(signal_manager) << signal_manager.error().to_string();
-
   mygramdb::config::Config config;
   config.replication.enable = false;
   config.replication.auto_initial_snapshot = false;
@@ -618,7 +543,6 @@ TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization
 
   mygramdb::app::ServerOrchestrator::Dependencies deps{
       /*config=*/config,
-      /*signal_manager=*/**signal_manager,
       /*dump_dir=*/dump_dir,
   };
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
@@ -635,9 +559,6 @@ TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpS
   // with, every HTTP request runs outside the cache and the cache reports
   // itself as disabled over HTTP while TCP reports it as enabled -- a split
   // that no single-protocol test can see.
-  auto signal_manager = mygramdb::app::SignalManager::Create();
-  ASSERT_TRUE(signal_manager) << signal_manager.error().to_string();
-
   mygramdb::config::Config config;
   config.replication.enable = false;
   config.replication.auto_initial_snapshot = false;
@@ -658,7 +579,6 @@ TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpS
   const std::string dump_dir = std::filesystem::temp_directory_path().string();
   mygramdb::app::ServerOrchestrator::Dependencies deps{
       /*config=*/config,
-      /*signal_manager=*/**signal_manager,
       /*dump_dir=*/dump_dir,
   };
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
@@ -686,9 +606,6 @@ TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpS
 }
 
 TEST(ServerOrchestratorStartupTest, HttpPortInUseLeavesNoTcpListenerBehind) {
-  auto signal_manager = mygramdb::app::SignalManager::Create();
-  ASSERT_TRUE(signal_manager) << signal_manager.error().to_string();
-
   // Another process on the HTTP port.
   mygramdb::utils::FDGuard occupied(::socket(AF_INET, SOCK_STREAM, 0));
   ASSERT_GE(occupied.Get(), 0);
@@ -714,7 +631,7 @@ TEST(ServerOrchestratorStartupTest, HttpPortInUseLeavesNoTcpListenerBehind) {
   table.text_source.column = "body";
   config.tables.push_back(std::move(table));
   const std::string dump_dir = std::filesystem::temp_directory_path().string();
-  mygramdb::app::ServerOrchestrator::Dependencies deps{config, **signal_manager, dump_dir};
+  mygramdb::app::ServerOrchestrator::Dependencies deps{config, dump_dir};
 
   mygramdb::testing::LogCapture log;
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);

@@ -244,7 +244,7 @@ mygram::utils::Expected<void, StartupFailure> Application::Initialize() {
   // Dependencies contains references, so C++17 requires construction in the
   // declaration order shown in ServerOrchestrator::Dependencies.
   const auto& config = config_manager_->GetConfig();
-  ServerOrchestrator::Dependencies deps{config, *signal_manager_, config.dump.dir};
+  ServerOrchestrator::Dependencies deps{config, config.dump.dir};
 
   auto orchestrator = ServerOrchestrator::Create(deps);
   if (!orchestrator) {

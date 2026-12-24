@@ -20,7 +20,6 @@
 
 #include "app/command_line_parser.h"
 #include "app/server_orchestrator.h"
-#include "app/signal_manager.h"
 #include "app/surface_descriptor.h"
 #include "config/config.h"
 #include "query/query_parser.h"
@@ -145,8 +144,6 @@ std::string CommandWithArgs(const CommandRow& row, int count) {
  * bounded row, reject one more; a registered row must have a dispatcher handler.
  */
 TEST(SurfaceSnapshotTest, CommandRowsMatchParserAndDispatcher) {
-  auto signal_manager = mygramdb::app::SignalManager::Create();
-  ASSERT_TRUE(signal_manager) << signal_manager.error().to_string();
   mygramdb::config::Config config;
   config.replication.enable = false;
   config.replication.auto_initial_snapshot = false;
@@ -165,7 +162,6 @@ TEST(SurfaceSnapshotTest, CommandRowsMatchParserAndDispatcher) {
 
   mygramdb::app::ServerOrchestrator::Dependencies deps{
       /*config=*/config,
-      /*signal_manager=*/**signal_manager,
       /*dump_dir=*/dump_dir,
   };
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);

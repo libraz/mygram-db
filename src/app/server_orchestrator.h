@@ -29,7 +29,6 @@
 #ifdef USE_MYSQL
 #include "mysql/binlog_reader.h"
 #include "mysql/connection.h"
-#include "mysql/connection_validator.h"
 #endif
 
 namespace mygramdb {
@@ -44,8 +43,6 @@ namespace app {
 // Import Expected from utils namespace
 using mygram::utils::Error;
 using mygram::utils::Expected;
-
-class SignalManager;
 
 /**
  * @brief Tracks whether every configured table has its initial data.
@@ -124,12 +121,6 @@ struct StartupDump {
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
     std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables,
     const std::function<void()>& before_install = {}, const std::function<bool()>& cancelled = {});
-
-/**
- * @brief Collect configured table identities for MySQL reconnection validation.
- */
-[[nodiscard]] std::vector<mysql::ConnectionValidator::RequiredTable> CollectRequiredTables(
-    const std::unordered_map<std::string, std::unique_ptr<server::TableContext>>& table_contexts);
 
 using LatestGtidProvider = std::function<Expected<std::string, mygram::utils::Error>()>;
 
@@ -212,15 +203,6 @@ Expected<std::string, mygram::utils::Error> ResolveReplicationStartGtid(std::str
                                                                         const LatestGtidProvider& latest_provider);
 
 /**
- * @brief Decide whether normalized text must be retained for a table.
- *
- * `memory.verify_text` controls n-gram post-filtering only. Text retention is
- * also required by short-term substring fallback, BM25 score sorting, and
- * HIGHLIGHT.
- */
-[[nodiscard]] bool ShouldStoreNormalizedTexts(const config::Config& config, const config::TableConfig& table_config);
-
-/**
  * @brief Decide whether startup needs an eager MySQL connection.
  */
 [[nodiscard]] bool RequiresMysqlConnectionForStartup(const config::Config& config);
@@ -259,7 +241,6 @@ class ServerOrchestrator {
   struct Dependencies {
     // NOLINTBEGIN(cppcoreguidelines-avoid-const-or-ref-data-members) - Dependency injection pattern
     const config::Config& config;
-    SignalManager& signal_manager;  ///< For cancellation checks during snapshot build
     const std::string& dump_dir;
     // NOLINTEND(cppcoreguidelines-avoid-const-or-ref-data-members)
   };

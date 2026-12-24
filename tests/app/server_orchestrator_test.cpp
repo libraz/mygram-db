@@ -23,7 +23,6 @@
 #include <string>
 #include <thread>
 
-#include "app/signal_manager.h"
 #include "config/config.h"
 #include "server/operation_coordinator.h"
 #include "server/tcp_server.h"
@@ -90,8 +89,6 @@ std::string SendTcpCommand(uint16_t port, const std::string& command) {
  * ~TcpServer waits for the held long operation.
  */
 TEST(ServerOrchestratorShutdownTest, DestructionAfterStopTimeoutKeepsTcpCallbackTargetsAlive) {
-  auto signal_manager = mygramdb::app::SignalManager::Create();
-  ASSERT_TRUE(signal_manager) << signal_manager.error().to_string();
   const auto config = MakeServerConfig();
   const std::string dump_dir =
       (std::filesystem::temp_directory_path() / ("server_orchestrator_" + std::to_string(getpid()))).string();
@@ -100,7 +97,6 @@ TEST(ServerOrchestratorShutdownTest, DestructionAfterStopTimeoutKeepsTcpCallback
 
   mygramdb::app::ServerOrchestrator::Dependencies deps{
       /*config=*/config,
-      /*signal_manager=*/**signal_manager,
       /*dump_dir=*/dump_dir,
   };
   auto orchestrator_result = mygramdb::app::ServerOrchestrator::Create(deps);

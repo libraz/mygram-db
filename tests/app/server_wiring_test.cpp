@@ -21,7 +21,6 @@
 #include <string>
 
 #include "app/server_orchestrator.h"
-#include "app/signal_manager.h"
 #include "config/config.h"
 #include "server/http_server.h"
 #include "server/rate_limiter.h"
@@ -106,10 +105,6 @@ int64_t MetricValue(const std::string& body, const std::string& metric_name) {
 class ServerWiringTest : public ::testing::Test {
  protected:
   void StartOrchestrator(mygramdb::config::Config config) {
-    auto signal_manager = mygramdb::app::SignalManager::Create();
-    ASSERT_TRUE(signal_manager) << signal_manager.error().to_string();
-    signal_manager_ = std::move(*signal_manager);
-
     config_ = std::make_unique<mygramdb::config::Config>(std::move(config));
     const auto* test_info = ::testing::UnitTest::GetInstance()->current_test_info();
     const auto dump_path = std::filesystem::temp_directory_path() /
@@ -120,7 +115,6 @@ class ServerWiringTest : public ::testing::Test {
 
     mygramdb::app::ServerOrchestrator::Dependencies deps{
         /*config=*/*config_,
-        /*signal_manager=*/*signal_manager_,
         /*dump_dir=*/dump_dir_,
     };
     auto orchestrator = mygramdb::app::ServerOrchestrator::Create(deps);
@@ -141,7 +135,6 @@ class ServerWiringTest : public ::testing::Test {
 
   int HttpPort() const { return config_->api.http.port; }
 
-  std::unique_ptr<mygramdb::app::SignalManager> signal_manager_;
   std::unique_ptr<mygramdb::config::Config> config_;
   std::string dump_dir_;
   std::unique_ptr<mygramdb::app::ServerOrchestrator> orchestrator_;
