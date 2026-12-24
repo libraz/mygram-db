@@ -202,8 +202,16 @@ target_link_libraries(dump_text_conversion_test
 )
 
 gtest_discover_tests(dump_text_conversion_test
+  TEST_FILTER "-*.CancelledDuringTheFirstBatch*"
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
+)
+
+gtest_discover_tests(dump_text_conversion_test
+  TEST_FILTER "*.CancelledDuringTheFirstBatch*"
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES LABELS "SLOW"
 )
 
 # Dump restore cancellation tests
@@ -233,9 +241,19 @@ target_link_libraries(dump_format_v2_test
 
 # RESOURCE_LOCK: Prevent parallel execution to avoid file I/O conflicts
 gtest_discover_tests(dump_format_v2_test
+  TEST_FILTER "-*.LargeRestore*"
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
   PROPERTIES RESOURCE_LOCK storage_io
+)
+
+gtest_discover_tests(dump_format_v2_test
+  TEST_FILTER "*.LargeRestore*"
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    LABELS "SLOW"
+    RESOURCE_LOCK storage_io
 )
 
 # DocumentStore retrieval tests

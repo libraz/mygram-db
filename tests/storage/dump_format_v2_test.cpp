@@ -9,7 +9,6 @@
 #include <zlib.h>
 
 #include <algorithm>
-#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -2416,11 +2415,6 @@ TEST(DumpFormatV2Test, DuplicateSingletonSectionsAreRejected) {
 }
 
 TEST(DumpFormatV2Test, LargeRestoreStaysWithinConfiguredStagingBudget) {
-  const char* enabled = std::getenv("ENABLE_LARGE_DUMP_TESTS");
-  if (enabled == nullptr || std::string(enabled) != "1") {
-    GTEST_SKIP() << "Set ENABLE_LARGE_DUMP_TESTS=1 to run the large restore/RSS check";
-  }
-
   const auto filepath = TempFilePath("large_restore_budget");
   CleanupFile(filepath);
   Index source_index;
