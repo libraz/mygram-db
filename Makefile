@@ -623,8 +623,6 @@ pkg-test-rpm-el10:
 		-v $$(pwd)/dist:/dist \
 		almalinux:10 bash -c "\
 		set -e && \
-		dnf install -y https://dev.mysql.com/get/mysql84-community-release-el10-1.noarch.rpm && \
-		dnf module disable -y mysql 2>/dev/null || true && \
 		dnf install -y /dist/rpm/mygramdb-$(PKG_VERSION)-1.el10.$$(uname -m).rpm && \
 		echo '=== Verifying installation ===' && \
 		test -x /usr/bin/mygramdb && echo 'mygramdb: OK' && \
