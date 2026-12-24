@@ -739,7 +739,11 @@ AtomicFileWriter::AtomicFileWriter(std::string filepath, bool unique_suffix) : f
 
 AtomicFileWriter::~AtomicFileWriter() {
   if (!committed_ && !rolled_back_) {
-    Rollback();
+    try {
+      Rollback();
+    } catch (const std::exception&) {
+      // Out of memory. The temp file stays for the sweep of abandoned dump temps.
+    }
   }
   if (!live_temp_basename_.empty()) {
     UnregisterLiveDumpTemp(live_temp_basename_);

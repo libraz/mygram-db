@@ -12,6 +12,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
+#include <new>
 #include <optional>
 #include <sstream>
 
@@ -33,6 +34,7 @@
 #include "storage/dump_source_identity.h"
 #include "utils/fd_guard.h"
 #include "utils/flag_guard.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 #ifdef USE_MYSQL
@@ -249,14 +251,21 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
 
 bool DumpHandler::DumpSaveWorker(const std::string& filepath,
                                  const std::shared_ptr<OperationCoordinator::Token>& operation_token) {
+  // The worker thread has no caller to propagate to, so nothing may leave this function.
   std::string gtid;
   mygram::utils::Expected<void, mygram::utils::Error> result;
+  const auto fail = [&result](const std::string& cause) {
+    result = mygram::utils::MakeUnexpected(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpWriteError, cause));
+  };
   try {
     result = WriteSaveDump(filepath, gtid);
   } catch (const std::exception& e) {
-    // The worker thread has no caller to propagate to.
-    result = mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-        mygram::utils::ErrorCode::kStorageDumpWriteError, std::string("Dump save raised an exception: ") + e.what()));
+    try {
+      fail(std::string("Dump save raised an exception: ") + e.what());
+    } catch (const std::bad_alloc&) {
+      fail(mygram::utils::kOutOfMemoryCause);
+    }
   }
 
   const auto free_slots = [this, &operation_token] {
@@ -266,7 +275,13 @@ bool DumpHandler::DumpSaveWorker(const std::string& filepath,
     }
   };
   if (result) {
-    mygram::utils::StructuredLog().Event("dump_save_completed").Field("filepath", filepath).Field("gtid", gtid).Info();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("dump_save_completed")
+          .Field("filepath", filepath)
+          .Field("gtid", gtid)
+          .Info();
+    });
     PublishOutcome(filepath, nullptr, free_slots);
     ctx_.stats.RecordDumpSuccess();
     return true;
@@ -281,21 +296,26 @@ void DumpHandler::PublishOutcome(const std::string& filepath, const std::string*
   if (ctx_.dump_progress == nullptr) {
     free_slots();
   } else if (failure != nullptr) {
-    ctx_.dump_progress->Fail(*failure, free_slots);
+    ctx_.dump_progress->Fail(mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [failure] { return *failure; }),
+                             free_slots);
   } else {
-    ctx_.dump_progress->Complete(filepath, free_slots);
+    // Without memory for the path, DUMP STATUS reports the completed save without one.
+    ctx_.dump_progress->Complete(mygram::utils::BuildOr("", [&filepath] { return filepath; }), free_slots);
   }
 }
 
 void DumpHandler::PublishSaveFailure(const std::string& filepath, const std::string& gtid,
                                      const mygram::utils::Error& error, const std::function<void()>& free_slots) {
-  mygram::utils::StructuredLog()
-      .Event("dump_save_failed")
-      .Field("filepath", filepath)
-      .Field("gtid", gtid)
-      .FieldError(error)
-      .Error();
-  const std::string failure = "Failed to save dump: " + error.message();
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog()
+        .Event("dump_save_failed")
+        .Field("filepath", filepath)
+        .Field("gtid", gtid)
+        .FieldError(error)
+        .Error();
+  });
+  const std::string failure = mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause,
+                                                     [&error] { return "Failed to save dump: " + error.message(); });
   PublishOutcome(filepath, &failure, free_slots);
   ctx_.stats.IncrementDumpFailureManual();
 }

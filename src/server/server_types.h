@@ -337,11 +337,14 @@ struct DumpProgress {
 
   /**
    * @brief Reset progress for a new operation
+   *
+   * Reset(), Complete() and Fail() take their string by value: a copy that runs
+   * out of memory fails at the call, before the status changes.
    */
-  void Reset(DumpStatus new_status, const std::string& path, size_t total_tables) {
+  void Reset(DumpStatus new_status, std::string path, size_t total_tables) {
     std::lock_guard<std::mutex> lock(mutex);
     status = new_status;
-    filepath = path;
+    filepath = std::move(path);
     current_table.clear();
     tables_processed = 0;
     tables_total = total_tables;
@@ -365,7 +368,7 @@ struct DumpProgress {
    *        visible and before a later operation can Reset(). Optional.
    *        Runs under DumpProgress::mutex; lock order is that mutex, then OperationCoordinator's.
    */
-  void Complete(const std::string& result_path, const std::function<void()>& free_slots = {}) {
+  void Complete(std::string result_path, const std::function<void()>& free_slots = {}) {
     std::lock_guard<std::mutex> lock(mutex);
     if (free_slots) {
       free_slots();
@@ -373,7 +376,7 @@ struct DumpProgress {
     status = DumpStatus::COMPLETED;
     tables_processed = tables_total;
     end_time = std::chrono::steady_clock::now();
-    last_result_filepath = result_path;
+    last_result_filepath = std::move(result_path);
     error_message.clear();
   }
 
@@ -381,14 +384,14 @@ struct DumpProgress {
    * @brief Mark operation as failed
    * @param free_slots As for Complete()
    */
-  void Fail(const std::string& error, const std::function<void()>& free_slots = {}) {
+  void Fail(std::string error, const std::function<void()>& free_slots = {}) {
     std::lock_guard<std::mutex> lock(mutex);
     if (free_slots) {
       free_slots();
     }
     status = DumpStatus::FAILED;
     end_time = std::chrono::steady_clock::now();
-    error_message = error;
+    error_message = std::move(error);
   }
 
   /**

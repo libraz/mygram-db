@@ -599,6 +599,22 @@ gtest_discover_tests(dump_handler_async_test
   PROPERTIES RESOURCE_LOCK storage_io
 )
 
+# Dumps when memory runs out. Replaces the global allocator, so it needs its own binary.
+add_executable(dump_allocation_failure_test
+  dump_allocation_failure_test.cpp
+)
+
+target_link_libraries(dump_allocation_failure_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(dump_allocation_failure_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK storage_io
+)
+
 # Paths of the DUMP commands
 
 add_executable(dump_handler_path_test
