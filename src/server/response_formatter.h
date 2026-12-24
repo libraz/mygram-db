@@ -121,13 +121,6 @@ class ResponseFormatter {
                                         bool include_replication = true);
 
   /**
-   * @brief Format SAVE response
-   * @param filepath Path to saved snapshot
-   * @return Formatted response
-   */
-  static std::string FormatSaveResponse(const std::string& filepath);
-
-  /**
    * @brief Format LOAD response
    * @param filepath Path to loaded snapshot
    * @return Formatted response

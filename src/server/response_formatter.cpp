@@ -442,13 +442,6 @@ std::string ResponseFormatter::FormatGetResponse(const std::optional<storage::Do
   return oss.str();
 }
 
-std::string ResponseFormatter::FormatSaveResponse(const std::string& filepath) {
-  std::string response;
-  response.append(protocol::kOkSavedPrefix);
-  response += SanitizeDelimitedField(filepath);
-  return response;
-}
-
 std::string ResponseFormatter::FormatLoadResponse(const std::string& filepath) {
   std::string response;
   response.append(protocol::kOkLoadedPrefix);

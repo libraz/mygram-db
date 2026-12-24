@@ -523,16 +523,6 @@ TEST_F(ResponseFormatterTest, CacheDebugLinesAreConsistentBetweenSearchAndCount)
 }
 
 /**
- * @brief Test SAVE response
- */
-TEST_F(ResponseFormatterTest, FormatSaveResponse) {
-  std::string response = ResponseFormatter::FormatSaveResponse("/path/to/snapshot.dump");
-
-  EXPECT_TRUE(response.find("OK SAVE") != std::string::npos || response.find("OK") != std::string::npos);
-  EXPECT_TRUE(response.find("/path/to/snapshot.dump") != std::string::npos);
-}
-
-/**
  * @brief Test LOAD response
  */
 TEST_F(ResponseFormatterTest, FormatLoadResponse) {
@@ -675,8 +665,7 @@ TEST_F(ResponseFormatterTest, FormattersCanOmitEveryReplicationFieldAndCounter) 
 }
 #endif
 
-TEST_F(ResponseFormatterTest, SaveAndLoadResponsesSanitizeDelimitedPaths) {
-  EXPECT_EQ(ResponseFormatter::FormatSaveResponse("/tmp/snapshot\r\nOK\tother"), "OK SAVED /tmp/snapshot  OK other");
+TEST_F(ResponseFormatterTest, LoadResponseSanitizesDelimitedPath) {
   EXPECT_EQ(ResponseFormatter::FormatLoadResponse("/tmp/snapshot\r\nOK\tother"), "OK LOADED /tmp/snapshot  OK other");
 }
 
