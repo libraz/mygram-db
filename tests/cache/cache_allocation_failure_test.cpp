@@ -35,7 +35,7 @@ thread_local int64_t t_allowance = -1;
 }  // namespace
 
 // NOLINTBEGIN(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
-void* operator new(std::size_t size) {
+[[gnu::noinline]] void* operator new(std::size_t size) {
   if (t_allowance >= 0 && t_allowance-- == 0) {
     throw std::bad_alloc();
   }
@@ -47,7 +47,7 @@ void* operator new(std::size_t size) {
 }
 
 // Replaced too: AddressSanitizer brings its own, whose memory the delete below must not free.
-void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
+[[gnu::noinline]] void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
   try {
     return ::operator new(size);
   } catch (const std::bad_alloc&) {

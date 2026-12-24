@@ -61,41 +61,41 @@ void* AllocateCppMemory(size_t size, size_t alignment) noexcept {
 
 }  // namespace
 
-void* operator new(size_t size) {
+[[gnu::noinline]] void* operator new(size_t size) {
   if (void* ptr = AllocateCppMemory(size, alignof(std::max_align_t)); ptr != nullptr) {
     return ptr;
   }
   throw std::bad_alloc();
 }
 
-void* operator new[](size_t size) {
+[[gnu::noinline]] void* operator new[](size_t size) {
   return ::operator new(size);
 }
 
-void* operator new(size_t size, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void* operator new(size_t size, const std::nothrow_t&) noexcept {
   return AllocateCppMemory(size, alignof(std::max_align_t));
 }
 
-void* operator new[](size_t size, const std::nothrow_t& tag) noexcept {
+[[gnu::noinline]] void* operator new[](size_t size, const std::nothrow_t& tag) noexcept {
   return ::operator new(size, tag);
 }
 
-void* operator new(size_t size, std::align_val_t alignment) {
+[[gnu::noinline]] void* operator new(size_t size, std::align_val_t alignment) {
   if (void* ptr = AllocateCppMemory(size, static_cast<size_t>(alignment)); ptr != nullptr) {
     return ptr;
   }
   throw std::bad_alloc();
 }
 
-void* operator new[](size_t size, std::align_val_t alignment) {
+[[gnu::noinline]] void* operator new[](size_t size, std::align_val_t alignment) {
   return ::operator new(size, alignment);
 }
 
-void* operator new(size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void* operator new(size_t size, std::align_val_t alignment, const std::nothrow_t&) noexcept {
   return AllocateCppMemory(size, static_cast<size_t>(alignment));
 }
 
-void* operator new[](size_t size, std::align_val_t alignment, const std::nothrow_t& tag) noexcept {
+[[gnu::noinline]] void* operator new[](size_t size, std::align_val_t alignment, const std::nothrow_t& tag) noexcept {
   return ::operator new(size, alignment, tag);
 }
 
@@ -103,37 +103,37 @@ void* operator new[](size_t size, std::align_val_t alignment, const std::nothrow
 [[gnu::noinline]] void operator delete(void* ptr) noexcept {
   std::free(ptr);
 }
-void operator delete[](void* ptr) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr) noexcept {
   std::free(ptr);
 }
 [[gnu::noinline]] void operator delete(void* ptr, size_t) noexcept {
   std::free(ptr);
 }
-void operator delete[](void* ptr, size_t) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr, size_t) noexcept {
   std::free(ptr);
 }
-void operator delete(void* ptr, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void operator delete(void* ptr, const std::nothrow_t&) noexcept {
   std::free(ptr);
 }
-void operator delete[](void* ptr, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr, const std::nothrow_t&) noexcept {
   std::free(ptr);
 }
-void operator delete(void* ptr, std::align_val_t) noexcept {
+[[gnu::noinline]] void operator delete(void* ptr, std::align_val_t) noexcept {
   std::free(ptr);
 }
-void operator delete[](void* ptr, std::align_val_t) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr, std::align_val_t) noexcept {
   std::free(ptr);
 }
-void operator delete(void* ptr, size_t, std::align_val_t) noexcept {
+[[gnu::noinline]] void operator delete(void* ptr, size_t, std::align_val_t) noexcept {
   std::free(ptr);
 }
-void operator delete[](void* ptr, size_t, std::align_val_t) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr, size_t, std::align_val_t) noexcept {
   std::free(ptr);
 }
-void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void operator delete(void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
   std::free(ptr);
 }
-void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr, std::align_val_t, const std::nothrow_t&) noexcept {
   std::free(ptr);
 }
 

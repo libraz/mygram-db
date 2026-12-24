@@ -44,7 +44,7 @@ bool Refuse() {
 }
 
 // Replaced too: AddressSanitizer brings its own, whose memory the delete below must not free.
-void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
+[[gnu::noinline]] void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
   return Refuse() ? nullptr : std::malloc(size == 0 ? 1 : size);
 }
 

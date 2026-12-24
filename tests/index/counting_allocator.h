@@ -74,7 +74,7 @@ size_t TrackedSizeOf(void* ptr) {
 
 }  // namespace
 
-void* operator new(size_t size) {
+[[gnu::noinline]] void* operator new(size_t size) {
   void* ptr = TrackedAllocate(size == 0 ? 1 : size);
   if (ptr == nullptr) {
     throw std::bad_alloc();
@@ -82,15 +82,15 @@ void* operator new(size_t size) {
   return ptr;
 }
 
-void* operator new[](size_t size) {
+[[gnu::noinline]] void* operator new[](size_t size) {
   return ::operator new(size);
 }
 
-void* operator new(size_t size, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void* operator new(size_t size, const std::nothrow_t&) noexcept {
   return TrackedAllocate(size == 0 ? 1 : size);
 }
 
-void* operator new[](size_t size, const std::nothrow_t& tag) noexcept {
+[[gnu::noinline]] void* operator new[](size_t size, const std::nothrow_t& tag) noexcept {
   return ::operator new(size, tag);
 }
 
@@ -99,19 +99,19 @@ void* operator new[](size_t size, const std::nothrow_t& tag) noexcept {
 [[gnu::noinline]] void operator delete(void* ptr) noexcept {
   TrackedRelease(ptr);
 }
-void operator delete[](void* ptr) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr) noexcept {
   TrackedRelease(ptr);
 }
 [[gnu::noinline]] void operator delete(void* ptr, size_t) noexcept {
   TrackedRelease(ptr);
 }
-void operator delete[](void* ptr, size_t) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr, size_t) noexcept {
   TrackedRelease(ptr);
 }
-void operator delete(void* ptr, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void operator delete(void* ptr, const std::nothrow_t&) noexcept {
   TrackedRelease(ptr);
 }
-void operator delete[](void* ptr, const std::nothrow_t&) noexcept {
+[[gnu::noinline]] void operator delete[](void* ptr, const std::nothrow_t&) noexcept {
   TrackedRelease(ptr);
 }
 

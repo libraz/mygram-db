@@ -88,7 +88,7 @@ bool ShouldFail(size_t size) noexcept {
 
 }  // namespace
 
-void* operator new(size_t size) {
+[[gnu::noinline]] void* operator new(size_t size) {
   if (size > g_largest_requested.load(std::memory_order_relaxed)) {
     g_largest_requested.store(size, std::memory_order_relaxed);
   }
@@ -100,7 +100,7 @@ void* operator new(size_t size) {
 }
 
 // Replaced too: AddressSanitizer brings its own, whose memory the delete below must not free.
-void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
+[[gnu::noinline]] void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
   try {
     return ::operator new(size);
   } catch (const std::bad_alloc&) {
