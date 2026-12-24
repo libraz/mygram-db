@@ -10,7 +10,7 @@ services:
     image: mariadb:${MARIADB_VERSION:-11.8}
     container_name: inttest_mariadb
     ports:
-      - "${MYSQL_PORT:-13306}:3306"
+      - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
     environment:
       MARIADB_ROOT_PASSWORD: test_root_password
       MARIADB_DATABASE: testdb

@@ -118,7 +118,7 @@ bash e2e/run-all.sh tests/unicode/test_cjk_search.py
 The E2E runner starts a dedicated MySQL container and a native MygramDB process.
 
 - **Container**: `inttest_mysql`; the MygramDB process is started by pytest
-- **Ports**: MySQL is exposed on host port `23306` by default; set `MYSQL_PORT` to change it. MygramDB uses TCP `11016` and HTTP `20080` by default. `run-all.sh` takes `MYGRAMDB_TCP_PORT`, `MYGRAMDB_HTTP_PORT` and `MYGRAMDB_CONFIG`. A supplied config is used as is, so its `api.tcp.port` and `api.http.port` must match the two ports; without one, a port that differs from the committed config's makes the script write a copy with only the API ports replaced to `$TMPDIR` (`api-port-config.sh`, shared with `run-matrix.sh`).
+- **Ports**: MySQL is published on `127.0.0.1:23306` by default; set `MYSQL_PORT` to change it. MygramDB uses TCP `11016` and HTTP `20080` by default. `run-all.sh` takes `MYGRAMDB_TCP_PORT`, `MYGRAMDB_HTTP_PORT` and `MYGRAMDB_CONFIG`. A supplied config is used as is, so its `api.tcp.port` and `api.http.port` must match the two ports; without one, a port that differs from the committed config's makes the script write a copy with only the API ports replaced to `$TMPDIR` (`api-port-config.sh`, shared with `run-matrix.sh`).
 - **Matrix ports**: `run-matrix.sh` refuses to start when a port of a flavor it is about to run is already listening. Configs are chosen the same way as for `run-all.sh`, per leg.
 
   | Variable | Leg | Default |

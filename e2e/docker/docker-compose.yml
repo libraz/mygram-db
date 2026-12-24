@@ -8,7 +8,7 @@ services:
     image: mysql:${MYSQL_VERSION:-8.4}
     container_name: inttest_mysql
     ports:
-      - "${MYSQL_PORT:-23306}:3306"
+      - "127.0.0.1:${MYSQL_PORT:-23306}:3306"
     environment:
       MYSQL_ROOT_PASSWORD: ${MYSQL_TEST_PASSWORD:-test_root_password}
       MYSQL_DATABASE: testdb
