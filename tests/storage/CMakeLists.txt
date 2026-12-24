@@ -427,6 +427,23 @@ gtest_discover_tests(filter_index_allocation_failure_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Growth of the live index and document tables when memory runs out.
+# Replaces the global allocator, so it needs its own binary.
+add_executable(live_table_growth_failure_test
+  live_table_growth_failure_test.cpp
+)
+
+target_link_libraries(live_table_growth_failure_test
+  mygramdb_storage
+  mygramdb_index
+  GTest::gtest_main
+)
+
+gtest_discover_tests(live_table_growth_failure_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Dump save/load integration test (MySQL only)
 if(USE_MYSQL AND MYSQL_FOUND)
   add_executable(dump_save_load_test

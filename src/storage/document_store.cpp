@@ -22,6 +22,7 @@
 #include "storage/filter_index.h"
 #include "storage/primary_key_order.h"
 #include "utils/fd_guard.h"
+#include "utils/grow_or_terminate.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::storage {
@@ -295,21 +296,22 @@ Expected<DocId, Error> DocumentStore::InsertDocumentLocked(std::string_view prim
         .Error();
   };
 
-  // A flat_hash_map cannot be used, or rolled back, after a failed growth. Grow
-  // here, outside the handler below, so such a failure reaches the caller.
+  // With this room, none of the entries below can make a table grow.
   const bool store_texts = store_texts_.load(std::memory_order_relaxed);
-  doc_id_to_pk_.reserve(doc_id_to_pk_.size() + 1);
-  pk_to_doc_id_.reserve(pk_to_doc_id_.size() + 1);
-  if (!filters.empty()) {
-    doc_filters_.reserve(doc_filters_.size() + 1);
-    filter_column_ids_.reserve(filter_column_ids_.size() + filters.size());
-  }
-  if (store_texts && !normalized_text.empty()) {
-    doc_texts_.reserve(doc_texts_.size() + 1);
-  }
-  if (store_texts && !original_text.empty()) {
-    original_texts_.reserve(original_texts_.size() + 1);
-  }
+  mygram::utils::GrowOrTerminate([&] {
+    doc_id_to_pk_.reserve(doc_id_to_pk_.size() + 1);
+    pk_to_doc_id_.reserve(pk_to_doc_id_.size() + 1);
+    if (!filters.empty()) {
+      doc_filters_.reserve(doc_filters_.size() + 1);
+      filter_column_ids_.reserve(filter_column_ids_.size() + filters.size());
+    }
+    if (store_texts && !normalized_text.empty()) {
+      doc_texts_.reserve(doc_texts_.size() + 1);
+    }
+    if (store_texts && !original_text.empty()) {
+      original_texts_.reserve(original_texts_.size() + 1);
+    }
+  });
 
   try {
     // Allocate the listing-set edits before anything changes; they commit last.
@@ -403,6 +405,21 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
     }
   }
 
+  // As for an insert: with this room, none of the entries below can make a table grow.
+  const bool store_texts = replace_texts && store_texts_.load(std::memory_order_relaxed);
+  mygram::utils::GrowOrTerminate([&] {
+    if (!doc_filters_.contains(doc_id)) {
+      doc_filters_.reserve(doc_filters_.size() + 1);
+    }
+    filter_column_ids_.reserve(filter_column_ids_.size() + filters.size());
+    if (store_texts && !normalized_text.empty() && !doc_texts_.contains(doc_id)) {
+      doc_texts_.reserve(doc_texts_.size() + 1);
+    }
+    if (store_texts && !original_text.empty() && !original_texts_.contains(doc_id)) {
+      original_texts_.reserve(original_texts_.size() + 1);
+    }
+  });
+
   // filter_index_ works in terms of FilterMap, so the previous values are
   // rebuilt from their interned form first. That copy is bounded by the number
   // of configured filter columns, not by the document count.
@@ -414,14 +431,9 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
   mygram::utils::ScopeGuard rollback_new_columns([&] { TruncateFilterColumnsLocked(old_interned_column_count); });
   DocumentFilterValues new_filter_values = InternFilterMapLocked(filters);
 
-  // Reserve the flat-hash table before the index is changed. With this room
-  // reserved, moving the prepared vector into the entry does not allocate.
   const auto current_filter_it = doc_filters_.find(doc_id);
   const bool had_stored_filters = current_filter_it != doc_filters_.end();
   DocumentFilterValues previous_filter_values;
-  if (!had_stored_filters) {
-    doc_filters_.reserve(doc_filters_.size() + 1);
-  }
   if (had_stored_filters) {
     previous_filter_values = std::move(current_filter_it->second);
     current_filter_it->second = std::move(new_filter_values);
@@ -439,7 +451,6 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
     }
   });
 
-  const bool store_texts = replace_texts && store_texts_.load(std::memory_order_relaxed);
   std::optional<StagedTextUpdate<decltype(doc_texts_)>> normalized_update;
   std::optional<StagedTextUpdate<decltype(original_texts_)>> original_update;
   if (store_texts) {

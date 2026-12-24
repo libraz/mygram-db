@@ -14,6 +14,7 @@
 #include <tuple>
 #include <unordered_set>
 
+#include "utils/grow_or_terminate.h"
 #include "utils/ngram_sets.h"
 #include "utils/roaring_bitmap_ptr.h"
 #include "utils/string_utils.h"
@@ -26,6 +27,17 @@ namespace {
 // Query optimization thresholds for streaming vs standard intersection
 constexpr double kSelectivityThreshold = 0.5;  // 50% threshold
 constexpr size_t kMinSizeThreshold = 10000;    // Don't optimize for tiny lists
+
+/// Posting list of @p term, created when missing. The caller cannot tell whether searches already read
+/// @p postings, so a failed growth ends the process for an index that is still being built too.
+template <typename PostingMap>
+PostingList& FindOrCreatePosting(PostingMap& postings, std::string_view term, double roaring_threshold) {
+  std::string key(term);
+  auto posting = std::make_shared<PostingList>(roaring_threshold);
+  const auto entry =
+      mygram::utils::GrowOrTerminate([&] { return postings.try_emplace(std::move(key), std::move(posting)).first; });
+  return *entry->second;
+}
 
 std::vector<DocId> UnionPostingSnapshots(const std::vector<std::shared_ptr<PostingList>>& snapshots) {
   if (snapshots.empty()) {
@@ -829,10 +841,7 @@ void Index::AddToPostingList(std::string_view term, DocId doc_id) {
   }
 
   std::unique_lock<std::shared_mutex> lock(postings_mutex_);
-  auto [iterator, inserted] =
-      term_postings_.try_emplace(std::string(term), std::make_shared<PostingList>(roaring_threshold_));
-  (void)inserted;
-  iterator->second->Add(doc_id);
+  FindOrCreatePosting(term_postings_, term, roaring_threshold_).Add(doc_id);
 }
 
 void Index::AddBatchToPostingList(std::string_view term, const std::vector<DocId>& doc_ids) {
@@ -846,10 +855,7 @@ void Index::AddBatchToPostingList(std::string_view term, const std::vector<DocId
   }
 
   std::unique_lock<std::shared_mutex> lock(postings_mutex_);
-  auto [iterator, inserted] =
-      term_postings_.try_emplace(std::string(term), std::make_shared<PostingList>(roaring_threshold_));
-  (void)inserted;
-  iterator->second->AddBatch(doc_ids);
+  FindOrCreatePosting(term_postings_, term, roaring_threshold_).AddBatch(doc_ids);
 }
 
 bool Index::RemoveFromPostingList(std::string_view term, DocId doc_id) {
