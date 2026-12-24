@@ -25,7 +25,7 @@
 - **Client libraries** — C/C++ ships in this repository; Go, Node.js and Python live alongside it. [go-mygram-client](https://github.com/libraz/go-mygram-client) · [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) · [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client)
 - **Shared binlog libraries** — the binlog wire format is decoded by libmybinlog, which refuses malformed input instead of guessing; mysql-event-stream is a standalone CDC engine for MySQL/MariaDB with Node.js and Python bindings, built on the same decoding. [libmybinlog](https://github.com/libraz/libmybinlog) · [mysql-event-stream](https://github.com/libraz/mysql-event-stream)
 
-The source server needs `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` and `binlog_checksum=CRC32`. MySQL also needs `gtid_mode=ON`, `binlog_transaction_compression=OFF` and no `PARTIAL_JSON` in `binlog_row_value_options`; MariaDB also needs `log_bin_compress=OFF` and `binlog_storage_engine` unset. A source that is itself a replica needs `log_replica_updates=ON` (MariaDB: `log_slave_updates=ON`). MygramDB checks all of this at startup and refuses to start when a requirement is not met.
+The source server needs `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` and `binlog_checksum=CRC32`. MySQL also needs `gtid_mode=ON`, `binlog_transaction_compression=OFF` and no `PARTIAL_JSON` in `binlog_row_value_options`; MariaDB also needs `log_bin_compress=OFF` and `binlog_storage_engine` unset. A source that is itself a replica needs `log_replica_updates=ON` (MariaDB: `log_slave_updates=ON`). MygramDB checks these settings at startup and refuses to start when one is not met. The account it connects with needs `SELECT` on the indexed tables, `REPLICATION SLAVE` and `REPLICATION CLIENT`. [Source requirements](https://mygramdb.libraz.net/docs/replication#mysql-server-requirements)
 
 ## Installation
 
@@ -52,7 +52,7 @@ docker pull ghcr.io/libraz/mygram-db:latest
 
 ## Getting started
 
-Copy the example configuration, set the MySQL connection, the tables to index and `network.allow_cidrs`, then start the service and load the existing rows:
+Copy the example configuration, set the MySQL connection, the tables to index, a unique `replication.server_id` and `network.allow_cidrs`, then start the service and load the existing rows:
 
 ```bash
 sudo cp /etc/mygramdb/config.yaml.example /etc/mygramdb/config.yaml
@@ -73,26 +73,7 @@ SYNC STARTED table=mydb.articles
 
 Once `SYNC STATUS` reports `COMPLETED`, binlog replication keeps the index current. The [Getting started](https://mygramdb.libraz.net/docs/getting-started) guide walks through the full configuration; for a Docker Compose setup with a bundled MySQL, see [Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment).
 
-## Credentials from the environment
-
-MygramDB reads these variables itself, and they take precedence over the corresponding configuration keys:
-
-| Variable | Key it overrides |
-| --- | --- |
-| `MYGRAM_MYSQL_HOST` / `MYGRAM_MYSQL_PORT` | `mysql.host` / `mysql.port` |
-| `MYGRAM_MYSQL_USER` / `MYGRAM_MYSQL_PASSWORD` | `mysql.user` / `mysql.password` |
-| `MYGRAM_MYSQL_DATABASE` | `mysql.database` |
-| `MYGRAM_API_ADMIN_TOKEN` | `api.admin_token` |
-
-A variable set to the empty string counts as unset. `API_ADMIN_TOKEN` in `.env` is a different thing: the Docker entrypoint writes it into the generated `config.yaml`, so use it with the shipped compose files and `MYGRAM_API_ADMIN_TOKEN` when running the binary yourself. `CONFIG VERIFY` checks the file on its own without these overrides, so a configuration that relies on them is reported as incomplete there even though the server starts from it.
-
-The MySQL connection is fixed at startup. Changing `mysql.host` or `mysql.port` takes a restart, automatic reconnection never moves to another endpoint, and a change of source server UUID is rejected.
-
-## Network safety
-
-The shipped Docker environment publishes its ports on localhost only; inside the container the server listens on every interface. A non-loopback bind, whether TCP or an enabled HTTP API, requires `api.admin_token`, and the configuration is rejected without one. Use a high-entropy value. When `api.admin_token` is set, as it is in this environment, a TCP connection must send `AUTH <token>` before any administrative command (`SET`, `SHOW VARIABLES`, `DUMP`, `SYNC`, `REPLICATION`, `OPTIMIZE`, `CACHE`, `CONFIG`, `DEBUG`); HTTP `POST /optimize`, `GET /config` and `GET /replication/status` take the same token as `Authorization: Bearer <token>`. Without a token, all of these are open to every client the network settings admit. `GET /info`, `/health/ready`, `/health/detail` and `/metrics` answer without the token but then leave out the replication fields. While `.env` still holds a placeholder password or token, the MygramDB container exits with an error that names it.
-
-Keep the TCP port behind a restrictive `NETWORK_ALLOW_CIDRS` list on a private or encrypted network: the protocol does not encrypt the `AUTH` token, and an allow-all IPv4 or IPv6 list combined with a public bind is rejected. Under Docker the address the server sees is the bridge gateway, not the client host, so the shipped compose files allow the bridge range and limit exposure through loopback port mappings. [Network security](https://mygramdb.libraz.net/docs/configuration#network-security)
+To keep credentials out of the file, set `MYGRAM_MYSQL_USER`, `MYGRAM_MYSQL_PASSWORD` or `MYGRAM_API_ADMIN_TOKEN` in the server's environment; they override the file. The compose files use the names in `.env.example` instead. [All variables](https://mygramdb.libraz.net/docs/configuration#mysql-mariadb-connection)
 
 ## Build from source
 
@@ -105,12 +86,18 @@ make install      # install binaries and files
 
 Build prerequisites and CMake options are listed in the [development guide](https://mygramdb.libraz.net/docs/development).
 
+## Network safety
+
+By default the server listens on loopback only, and it refuses every client that `network.allow_cidrs` does not list. Binding TCP or HTTP to any other address requires `api.admin_token`, and such a bind is rejected together with `0.0.0.0/0` or `::/0`. With a token set, a TCP connection must send `AUTH <token>` before administrative commands; without one, those commands are open to every client the network settings admit.
+
+The server has no TLS, so tokens, queries and results cross the network unencrypted. Keep its ports on a private or encrypted network. The shipped compose files publish them on localhost only; keep `127.0.0.1/32` in `NETWORK_ALLOW_CIDRS`, because the container's health check connects from there. [Network security](https://mygramdb.libraz.net/docs/configuration#network-security) · [Administrative authentication](https://mygramdb.libraz.net/docs/configuration#administrative-authentication)
+
 ## Documentation
 
 The documentation lives at [mygramdb.libraz.net](https://mygramdb.libraz.net), in English and Japanese.
 
 - **Learn** — [Getting started](https://mygramdb.libraz.net/docs/getting-started) · [How it works](https://mygramdb.libraz.net/docs/how-it-works) · [Architecture](https://mygramdb.libraz.net/docs/architecture)
-- **Guides** — [Installation](https://mygramdb.libraz.net/docs/installation) · [Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment) · [Operations](https://mygramdb.libraz.net/docs/operations) · [Upgrading to v1.12](https://mygramdb.libraz.net/docs/upgrade-v1.12)
+- **Guides** — [Installation](https://mygramdb.libraz.net/docs/installation) · [Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment) · [Operations](https://mygramdb.libraz.net/docs/operations) · [Upgrading to v1.15](docs/releases/v1.15.0.md#upgrade-actions-required)
 - **Reference** — [Configuration](https://mygramdb.libraz.net/docs/configuration) · [Protocol](https://mygramdb.libraz.net/docs/protocol) · [HTTP API](https://mygramdb.libraz.net/docs/http-api) · [Client library](https://mygramdb.libraz.net/docs/client-library) · [Release notes](docs/releases/README.md)
 
 ## License

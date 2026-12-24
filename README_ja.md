@@ -25,7 +25,7 @@
 - **クライアントライブラリ** — C/C++ はこのリポジトリに同梱し、Go・Node.js・Python は別リポジトリで提供しています。[go-mygram-client](https://github.com/libraz/go-mygram-client) · [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) · [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client)
 - **binlog 関連ライブラリ** — binlog のワイヤーフォーマットは libmybinlog がデコードし、不正な入力は推測で読まずに拒否します。mysql-event-stream は同じデコード処理を土台にした MySQL/MariaDB 向けの独立した CDC エンジンで、Node.js と Python のバインディングを備えています。[libmybinlog](https://github.com/libraz/libmybinlog) · [mysql-event-stream](https://github.com/libraz/mysql-event-stream)
 
-ソースサーバーには `log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、`binlog_row_metadata=FULL`、`binlog_checksum=CRC32` が必要です。MySQL ではさらに `gtid_mode=ON` と `binlog_transaction_compression=OFF` を設定し、`binlog_row_value_options` から `PARTIAL_JSON` を外します。MariaDB では `log_bin_compress=OFF` にし、`binlog_storage_engine` は設定しません。ソース自身がレプリカの場合は `log_replica_updates=ON`（MariaDB は `log_slave_updates=ON`）も必要です。MygramDB は起動時にすべて検査し、満たさない項目があれば起動しません。
+ソースサーバーには `log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、`binlog_row_metadata=FULL`、`binlog_checksum=CRC32` が必要です。MySQL ではさらに `gtid_mode=ON` と `binlog_transaction_compression=OFF` を設定し、`binlog_row_value_options` から `PARTIAL_JSON` を外します。MariaDB では `log_bin_compress=OFF` にし、`binlog_storage_engine` は設定しません。ソース自身がレプリカの場合は `log_replica_updates=ON`（MariaDB は `log_slave_updates=ON`）も必要です。MygramDB は起動時にこれらの設定を検査し、満たさない項目があれば起動しません。接続に使うアカウントには、index するテーブルへの `SELECT` と、`REPLICATION SLAVE`、`REPLICATION CLIENT` の権限が必要です。[ソースの要件](https://mygramdb.libraz.net/ja/docs/replication#mysql-%E3%82%B5%E3%83%BC%E3%83%8F%E3%82%99%E3%83%BC%E8%A6%81%E4%BB%B6)
 
 ## インストール
 
@@ -52,7 +52,7 @@ docker pull ghcr.io/libraz/mygram-db:latest
 
 ## はじめに
 
-設定例をコピーして MySQL の接続先、index するテーブル、`network.allow_cidrs` を設定し、サービスを起動して既存の行を読み込みます。
+設定例をコピーして、MySQL の接続先、index するテーブル、他と重複しない `replication.server_id`、`network.allow_cidrs` を設定し、サービスを起動して既存の行を読み込みます。
 
 ```bash
 sudo cp /etc/mygramdb/config.yaml.example /etc/mygramdb/config.yaml
@@ -73,26 +73,7 @@ SYNC STARTED table=mydb.articles
 
 `SYNC STATUS` が `COMPLETED` を返した後は、binlog レプリケーションが index を最新に保ちます。設定の詳細は [はじめに](https://mygramdb.libraz.net/ja/docs/getting-started) を、MySQL 同梱の Docker Compose 構成は [Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment) を参照してください。
 
-## 環境変数からの資格情報
-
-MygramDB は次の変数を自身で読み取り、対応する設定キーより優先します。
-
-| 変数 | 上書きするキー |
-| --- | --- |
-| `MYGRAM_MYSQL_HOST` / `MYGRAM_MYSQL_PORT` | `mysql.host` / `mysql.port` |
-| `MYGRAM_MYSQL_USER` / `MYGRAM_MYSQL_PASSWORD` | `mysql.user` / `mysql.password` |
-| `MYGRAM_MYSQL_DATABASE` | `mysql.database` |
-| `MYGRAM_API_ADMIN_TOKEN` | `api.admin_token` |
-
-空文字列を設定した変数は未設定として扱います。`.env` の `API_ADMIN_TOKEN` は別物で、Docker の entrypoint が生成する `config.yaml` に書き込む値です。同梱の compose では `API_ADMIN_TOKEN` を、バイナリを直接動かす場合は `MYGRAM_API_ADMIN_TOKEN` を使ってください。`CONFIG VERIFY` はこれらの上書きを適用せずにファイル単体を検査するため、上書きに依存した構成はサーバーが起動できる場合でも不足として報告されます。
-
-MySQL の接続先は起動時に確定します。`mysql.host` や `mysql.port` の変更には再起動が必要で、自動再接続が別の接続先へ移ることはなく、ソースサーバーの UUID が変わった場合は拒否します。
-
-## ネットワークの安全性
-
-同梱の Docker 環境では、サーバーはコンテナ内の全インターフェースで待ち受けますが、ホスト側に公開するポートは localhost に限っています。TCP か、有効にした HTTP API のどちらかをループバック以外に bind するには `api.admin_token` が必須で、未設定なら設定を拒否します。推測されにくい十分に長い値にしてください。この環境のように `api.admin_token` を設定した場合、TCP 接続では管理コマンド（`SET`、`SHOW VARIABLES`、`DUMP`、`SYNC`、`REPLICATION`、`OPTIMIZE`、`CACHE`、`CONFIG`、`DEBUG`）の前に同一接続で `AUTH <token>` を送る必要があります。HTTP の `POST /optimize`、`GET /config`、`GET /replication/status` は同じトークンを `Authorization: Bearer <token>` として受け取ります。トークンを設定していなければ、接続を許可されたクライアントは誰でもこれらを実行できます。`GET /info`、`/health/ready`、`/health/detail`、`/metrics` はトークンなしでも応答しますが、レプリケーションの項目は省かれます。`.env` のパスワードやトークンがプレースホルダーのままだと、MygramDB のコンテナは該当する変数名をエラーに出して終了します。
-
-TCP ポートは限定した `NETWORK_ALLOW_CIDRS` と、プライベートまたは暗号化されたネットワークの内側に置いてください。プロトコルは `AUTH` トークンを暗号化せず、IPv4/IPv6 の全許可リストと public bind の組み合わせは拒否します。Docker ではサーバーから見えるアドレスがクライアントのホストではなく bridge gateway になるため、同梱の compose は bridge のレンジを許可し、公開範囲は loopback への ports マッピングで絞っています。[ネットワークセキュリティ](https://mygramdb.libraz.net/ja/docs/configuration#ネットワークセキュリティ)
+資格情報をファイルに書きたくない場合は、サーバーの環境変数 `MYGRAM_MYSQL_USER`、`MYGRAM_MYSQL_PASSWORD`、`MYGRAM_API_ADMIN_TOKEN` で渡せます。環境変数はファイルの値より優先されます。同梱の compose では、代わりに `.env.example` にある変数名を使います。[変数の一覧](https://mygramdb.libraz.net/ja/docs/configuration#mysql-mariadb-接続)
 
 ## ソースからビルド
 
@@ -105,12 +86,18 @@ make install      # バイナリとファイルをインストール
 
 ビルドの前提条件と CMake オプションは [開発ガイド](https://mygramdb.libraz.net/ja/docs/development) にまとめています。
 
+## ネットワークの安全性
+
+デフォルトでは、サーバーはループバックだけで待ち受け、`network.allow_cidrs` にないクライアントをすべて拒否します。TCP か HTTP をそれ以外のアドレスに bind するには `api.admin_token` が必要で、`0.0.0.0/0` や `::/0` との組み合わせは拒否します。トークンを設定すると、TCP 接続では管理コマンドの前に `AUTH <token>` を送る必要があります。設定しなければ、接続を許可されたクライアントは誰でも管理コマンドを実行できます。
+
+サーバーは TLS に対応していないため、トークン、クエリ、検索結果は暗号化されずに流れます。ポートはプライベートまたは暗号化されたネットワークの内側に置いてください。同梱の compose は、ポートを localhost だけに公開します。コンテナのヘルスチェックは `127.0.0.1` から接続するので、`NETWORK_ALLOW_CIDRS` には `127.0.0.1/32` を残してください。[ネットワークセキュリティ](https://mygramdb.libraz.net/ja/docs/configuration#ネットワークセキュリティ) · [管理操作の認証](https://mygramdb.libraz.net/ja/docs/configuration#管理操作の認証)
+
 ## ドキュメント
 
 ドキュメントは [mygramdb.libraz.net](https://mygramdb.libraz.net/ja/) に日本語と英語で公開しています。
 
 - **学ぶ** — [はじめに](https://mygramdb.libraz.net/ja/docs/getting-started) · [仕組み](https://mygramdb.libraz.net/ja/docs/how-it-works) · [アーキテクチャ](https://mygramdb.libraz.net/ja/docs/architecture)
-- **ガイド** — [インストール](https://mygramdb.libraz.net/ja/docs/installation) · [Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment) · [運用](https://mygramdb.libraz.net/ja/docs/operations) · [v1.12 へのアップグレード](https://mygramdb.libraz.net/ja/docs/upgrade-v1.12)
+- **ガイド** — [インストール](https://mygramdb.libraz.net/ja/docs/installation) · [Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment) · [運用](https://mygramdb.libraz.net/ja/docs/operations) · [v1.15 へのアップグレード](docs/releases/v1.15.0.md#upgrade-actions-required)
 - **リファレンス** — [設定](https://mygramdb.libraz.net/ja/docs/configuration) · [プロトコル](https://mygramdb.libraz.net/ja/docs/protocol) · [HTTP API](https://mygramdb.libraz.net/ja/docs/http-api) · [クライアントライブラリ](https://mygramdb.libraz.net/ja/docs/client-library) · [リリースノート](docs/releases/README.md)
 
 ## ライセンス
