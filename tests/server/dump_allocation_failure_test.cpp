@@ -223,5 +223,24 @@ TEST_F(DumpAllocationFailureTest, ProgressIsUnchangedWhenItsTextCannotBeCopied) 
   EXPECT_FALSE(freed);
 }
 
+TEST_F(DumpAllocationFailureTest, WorkerThatCannotStartDoesNotRun) {
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    DumpProgress progress;
+    std::atomic<bool> ran{false};
+    const std::function<void()> work = [&ran] { ran = true; };
+    bool started = true;
+    RefuseAllocations(position, count);
+    try {
+      progress.StartWorker(work);
+    } catch (const std::bad_alloc&) {
+      started = false;
+    }
+    const int64_t refused = AllowAllocations();
+    progress.JoinWorker();
+    EXPECT_EQ(ran.load(), started);
+    return refused;
+  });
+}
+
 }  // namespace
 }  // namespace mygramdb::server

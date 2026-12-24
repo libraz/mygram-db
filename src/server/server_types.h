@@ -446,8 +446,10 @@ struct DumpProgress {
     std::lock_guard<std::mutex> lock(mutex);
     // Pre-condition: caller drained prior worker. Misuse should be loud.
     assert(!worker_thread || !worker_thread->joinable());
-    worker_thread = std::make_unique<std::thread>(worker_thread_factory ? worker_thread_factory(std::move(work))
-                                                                        : std::thread(std::move(work)));
+    // Allocated first: a running thread without its holder would end the process.
+    auto holder = std::make_unique<std::thread>();
+    *holder = worker_thread_factory ? worker_thread_factory(std::move(work)) : std::thread(std::move(work));
+    worker_thread = std::move(holder);
   }
 
   /**
