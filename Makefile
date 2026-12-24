@@ -232,7 +232,7 @@ test-mysql: build
 		export MYSQL_USER=root; \
 		export MYSQL_PASSWORD="$${MYSQL_TEST_PASSWORD:-test_root_password}"; \
 		export MYSQL_DATABASE=testdb; \
-		ctest --test-dir $(BUILD_DIR) -R '^(MySQLConnectionIntegrationTest\..*|ConnectionValidateIntegrationTest\..*|InitialLoaderIntegrationTest\..*|DDLSchemaValidatorIntegrationTest\..*|DumpSaveLoadIntegrationTest\..*|BinlogReaderResourceTest\..*|SyncOperationManagerTest\.ConcurrentStartSyncThreadSafe)$$' --output-on-failure
+		ctest --test-dir $(BUILD_DIR) -R '^(MySQLConnectionIntegrationTest\..*|ConnectionValidateIntegrationTest\..*|InitialLoaderIntegrationTest\..*|DDLSchemaValidatorIntegrationTest\..*|DumpSaveLoadIntegrationTest\..*|BinlogReaderResourceTest\..*|SyncOperationManagerTest\.ConcurrentStartSyncThreadSafe|SyncCancelReplicationTest\.(FailedHandoffRestoresTheReaderPositionOfAStoppedReader|StopDuringCatchupWaitCancelsInsteadOfCompleting))$$' --output-on-failure
 	@echo "MySQL integration tests complete!"
 
 # Run the opt-in large dump restore budget test
