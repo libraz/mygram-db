@@ -182,14 +182,6 @@ DDLType BinlogEvent::ClassifyDDL(const std::string& query, const config::TableCo
       .value_or(DDLType::kUnknown);
 }
 
-bool BinlogEventParser::IsTableAffectingDDL(const std::string& query, const std::string& table_name,
-                                            QueryLexOptions lex_options, bool names_case_insensitive) {
-  config::TableConfig table_config;
-  table_config.name = table_name;
-  return FindConfiguredTableDDL(ClassifyQueryEvent(query, lex_options), "", table_config, names_case_insensitive)
-      .has_value();
-}
-
 }  // namespace mygramdb::mysql
 
 // NOLINTEND(cppcoreguidelines-pro-*,cppcoreguidelines-avoid-*,readability-magic-numbers)

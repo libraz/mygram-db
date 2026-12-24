@@ -521,8 +521,9 @@ TEST(DdlClassifierTest, AnsiQuotesMakesADoubleQuotedSpanAnIdentifier) {
     EXPECT_TRUE(statements[0].malformed);
   }
   EXPECT_FALSE(BinlogEventParser::IsSafeIgnoredQuery(R"(RENAME TABLE "a" TO)", {}, QueryLexOptions{true, false}));
-  EXPECT_TRUE(
-      BinlogEventParser::IsTableAffectingDDL(R"(TRUNCATE TABLE "articles")", "articles", QueryLexOptions{true, false}));
+  EXPECT_TRUE(FindConfiguredTableDDL(ClassifyQueryEvent(R"(TRUNCATE TABLE "articles")", QueryLexOptions{true, false}),
+                                     "", config)
+                  .has_value());
 }
 
 TEST(DdlClassifierTest, NoBackslashEscapesMakesABackslashOrdinaryInAStringLiteral) {

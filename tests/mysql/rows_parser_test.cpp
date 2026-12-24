@@ -16,6 +16,7 @@
 #include "mysql/table_metadata.h"
 #include "mysql/text_materializer.h"
 #include "mysql/value_canonicalizer.h"
+#include "row_data_test_helpers.h"
 #include "utils/string_utils.h"
 
 #ifdef USE_MYSQL
@@ -295,8 +296,8 @@ TEST_F(RowsParserTest, ParseSimpleIntRow) {
 
   const auto& row = result->front();
   EXPECT_EQ("123", row.primary_key);
-  EXPECT_EQ("123", row.GetColumnValue("id"));
-  EXPECT_EQ("456", row.GetColumnValue("value"));
+  EXPECT_EQ("123", ColumnText(row, "id"));
+  EXPECT_EQ("456", ColumnText(row, "value"));
 }
 
 TEST_F(RowsParserTest, ParseVarcharRow) {
@@ -332,7 +333,7 @@ TEST_F(RowsParserTest, ParseVarcharRow) {
   const auto& row = result->front();
   EXPECT_EQ("1", row.primary_key);
   EXPECT_EQ("test", row.text);
-  EXPECT_EQ("test", row.GetColumnValue("name"));
+  EXPECT_EQ("test", ColumnText(row, "name"));
 }
 
 TEST_F(RowsParserTest, EmptyStringPrimaryKeyIsPresentAndNotNull) {
@@ -397,7 +398,7 @@ TEST_F(RowsParserTest, ParseTextRow) {
   const auto& row = result->front();
   EXPECT_EQ("100", row.primary_key);
   EXPECT_EQ("Hello, World!", row.text);
-  EXPECT_EQ("Hello, World!", row.GetColumnValue("content"));
+  EXPECT_EQ("Hello, World!", ColumnText(row, "content"));
   EXPECT_EQ(row.FindColumnValue("content"), &row.text);
   EXPECT_TRUE(row.column_values[1].empty()) << "The text column must not be duplicated in column_values";
 }
@@ -940,7 +941,7 @@ TEST_F(DateTimeParsingTest, Datetime2BasicParsing) {
   ASSERT_EQ(1, result->size());
 
   const auto& row = result->front();
-  EXPECT_EQ("2025-11-25 14:30:45", row.GetColumnValue("dt_col"));
+  EXPECT_EQ("2025-11-25 14:30:45", ColumnText(row, "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, Datetime2NegativePackedValueRejected) {
@@ -969,7 +970,7 @@ TEST_F(DateTimeParsingTest, Datetime2YearBoundary) {
 
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
-  EXPECT_EQ("2000-01-01 00:00:00", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2000-01-01 00:00:00", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -985,7 +986,7 @@ TEST_F(DateTimeParsingTest, Datetime2MaxTimeValues) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2023-12-31 23:59:59", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2023-12-31 23:59:59", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -1001,7 +1002,7 @@ TEST_F(DateTimeParsingTest, Datetime2WithMicroseconds) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2025-06-15 10:20:30.123456", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2025-06-15 10:20:30.123456", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -1017,7 +1018,7 @@ TEST_F(DateTimeParsingTest, Datetime2WithMilliseconds) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2025-06-15 10:20:30.123000", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2025-06-15 10:20:30.123000", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, Datetime2Precision1UsesMySQLStoredByteScale) {
@@ -1030,7 +1031,7 @@ TEST_F(DateTimeParsingTest, Datetime2Precision1UsesMySQLStoredByteScale) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2025-06-15 10:20:30.100000", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2025-06-15 10:20:30.100000", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, Datetime2Precision3UsesMySQLStoredByteScale) {
@@ -1044,7 +1045,7 @@ TEST_F(DateTimeParsingTest, Datetime2Precision3UsesMySQLStoredByteScale) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2025-06-15 10:20:30.123400", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2025-06-15 10:20:30.123400", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -1060,7 +1061,7 @@ TEST_F(DateTimeParsingTest, Time2BasicParsing) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("14:30:45", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("14:30:45", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -1076,7 +1077,7 @@ TEST_F(DateTimeParsingTest, Time2WithMicroseconds) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("10:20:30.654321", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("10:20:30.654321", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, Time2NegativeWithMicrosecondsUsesSignedFraction) {
@@ -1088,7 +1089,7 @@ TEST_F(DateTimeParsingTest, Time2NegativeWithMicrosecondsUsesSignedFraction) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("-10:20:30.654321", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("-10:20:30.654321", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, Time2Precision5UsesMySQLStoredByteScale) {
@@ -1103,7 +1104,7 @@ TEST_F(DateTimeParsingTest, Time2Precision5UsesMySQLStoredByteScale) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("10:20:30.123450", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("10:20:30.123450", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -1119,7 +1120,7 @@ TEST_F(DateTimeParsingTest, Time2MaxHour) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("838:59:59", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("838:59:59", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, Time2RejectsOutOfRangeHourWithoutMasking) {
@@ -1150,7 +1151,7 @@ TEST_F(DateTimeParsingTest, TimeOldFormat) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("12:34:56", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("12:34:56", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, OldTimeRejectsOutOfRangeComponents) {
@@ -1219,7 +1220,7 @@ TEST_F(DateTimeParsingTest, Timestamp2BasicParsing) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2024-11-25 14:40:00", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2024-11-25 14:40:00", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -1235,7 +1236,7 @@ TEST_F(DateTimeParsingTest, Timestamp2WithMicroseconds) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2024-11-25 14:40:00.123456", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2024-11-25 14:40:00.123456", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, ZeroTimestampMatchesSnapshotCanonicalText) {
@@ -1282,7 +1283,7 @@ TEST_F(DateTimeParsingTest, Timestamp2Precision1UsesMySQLStoredByteScale) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2024-11-25 14:40:00.100000", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2024-11-25 14:40:00.100000", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, TemporalBinlogValuesMatchCanonicalSnapshotText) {
@@ -1320,7 +1321,7 @@ TEST_F(DateTimeParsingTest, DateParsing) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2025-11-25", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2025-11-25", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(DateTimeParsingTest, DateRejectsOutOfRangeComponents) {
@@ -1358,7 +1359,7 @@ TEST_F(DateTimeParsingTest, DateLeapYear) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2024-02-29", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2024-02-29", ColumnText(result->front(), "dt_col"));
 }
 
 /**
@@ -1380,7 +1381,7 @@ TEST_F(DateTimeParsingTest, Datetime2BugReproduction) {
   ASSERT_TRUE(result.has_value());
   // Before fix: was "0110-00-25 14:30:00" (year=110, month=0)
   // After fix: should be "2025-11-25 14:30:00"
-  EXPECT_EQ("2025-11-25 14:30:00", result->front().GetColumnValue("dt_col"));
+  EXPECT_EQ("2025-11-25 14:30:00", ColumnText(result->front(), "dt_col"));
 }
 
 TEST_F(RowsParserTest, ExtractFiltersAllTypes) {
@@ -1582,7 +1583,7 @@ TEST_F(RowsParserTest, YearTypeParsing) {
   EXPECT_EQ("1", row.primary_key);
 
   // Should return "2024" (not "[UNSUPPORTED_TYPE:13]")
-  std::string year_value = row.GetColumnValue("birth_year");
+  std::string year_value = ColumnText(row, "birth_year");
   EXPECT_NE("[UNSUPPORTED_TYPE:13]", year_value);
   EXPECT_EQ("2024", year_value);
 }
@@ -1622,7 +1623,7 @@ TEST_F(RowsParserTest, YearMinValue) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("1901", result->front().GetColumnValue("year_col"));
+  EXPECT_EQ("1901", ColumnText(result->front(), "year_col"));
 }
 
 /**
@@ -1660,7 +1661,7 @@ TEST_F(RowsParserTest, YearMaxValue) {
       ParseWriteRowsEvent(buffer.data(), buffer.size(), &table_meta, "id", "", mybinlog::EventType::kWriteRowsEventV1);
 
   ASSERT_TRUE(result.has_value());
-  EXPECT_EQ("2155", result->front().GetColumnValue("year_col"));
+  EXPECT_EQ("2155", ColumnText(result->front(), "year_col"));
 }
 
 /**
@@ -1699,7 +1700,7 @@ TEST_F(RowsParserTest, YearZeroValue) {
 
   ASSERT_TRUE(result.has_value());
   // 0 is a special value in MySQL YEAR type representing 0000
-  EXPECT_EQ("0000", result->front().GetColumnValue("year_col"));
+  EXPECT_EQ("0000", ColumnText(result->front(), "year_col"));
 }
 
 /**
@@ -1747,7 +1748,7 @@ TEST_F(RowsParserTest, FloatTypeParsing) {
   EXPECT_EQ("1", row.primary_key);
 
   // Should return a float string (not "[UNSUPPORTED_TYPE:4]")
-  std::string float_value = row.GetColumnValue("price");
+  std::string float_value = ColumnText(row, "price");
   EXPECT_NE("[UNSUPPORTED_TYPE:4]", float_value);
 
   // Parse and check value is approximately 3.14
@@ -1822,7 +1823,7 @@ TEST_F(RowsParserTest, DoubleTypeParsing) {
   EXPECT_EQ("1", row.primary_key);
 
   // Should return a double string (not "[UNSUPPORTED_TYPE:5]")
-  std::string double_value = row.GetColumnValue("price");
+  std::string double_value = ColumnText(row, "price");
   EXPECT_NE("[UNSUPPORTED_TYPE:5]", double_value);
 
   // Parse and check value is approximately 3.14159265359
@@ -1887,7 +1888,7 @@ TEST_F(RowsParserTest, FloatSpecialValues) {
                                       mybinlog::EventType::kWriteRowsEventV1);
 
     ASSERT_TRUE(result.has_value());
-    double parsed = std::stod(result->front().GetColumnValue("val"));
+    double parsed = std::stod(ColumnText(result->front(), "val"));
     EXPECT_NEAR(0.0, parsed, 0.0001);
   }
 
@@ -1905,7 +1906,7 @@ TEST_F(RowsParserTest, FloatSpecialValues) {
                                       mybinlog::EventType::kWriteRowsEventV1);
 
     ASSERT_TRUE(result.has_value());
-    double parsed = std::stod(result->front().GetColumnValue("val"));
+    double parsed = std::stod(ColumnText(result->front(), "val"));
     EXPECT_NEAR(-123.456, parsed, 0.01);
   }
 }
@@ -1963,7 +1964,7 @@ TEST_F(RowsParserTest, BitTypeParsing) {
   EXPECT_EQ("1", row.primary_key);
 
   // Should return the numeric value (not "[UNSUPPORTED_TYPE:16]")
-  std::string bit_value = row.GetColumnValue("flags");
+  std::string bit_value = ColumnText(row, "flags");
   EXPECT_NE("[UNSUPPORTED_TYPE:16]", bit_value);
   EXPECT_EQ("170", bit_value);  // 0b10101010 = 170
 }
@@ -2010,7 +2011,7 @@ TEST_F(RowsParserTest, BitMultipleBytes) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string bit_value = result->front().GetColumnValue("flags");
+  std::string bit_value = ColumnText(result->front(), "flags");
   EXPECT_NE("[UNSUPPORTED_TYPE:16]", bit_value);
   // The value should be the numeric representation
   // 0x1234 = 4660 (big-endian)
@@ -2059,7 +2060,7 @@ TEST_F(RowsParserTest, BitPartialByte) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string bit_value = result->front().GetColumnValue("flags");
+  std::string bit_value = ColumnText(result->front(), "flags");
   EXPECT_NE("[UNSUPPORTED_TYPE:16]", bit_value);
   EXPECT_EQ("21", bit_value);  // 0b10101 = 21
 }
@@ -2122,7 +2123,7 @@ TEST_F(RowsParserTest, ValidUtf8PassThrough) {
 
     ASSERT_TRUE(result.has_value()) << "Failed for string: " << test_str;
     ASSERT_EQ(1, result->size());
-    EXPECT_EQ(test_str, result->front().GetColumnValue("content")) << "Mismatch for valid UTF-8 string: " << test_str;
+    EXPECT_EQ(test_str, ColumnText(result->front(), "content")) << "Mismatch for valid UTF-8 string: " << test_str;
   }
 }
 
@@ -2195,7 +2196,7 @@ TEST_F(RowsParserTest, InvalidUtf8Sanitized) {
     ASSERT_TRUE(result.has_value()) << "Failed for: " << tc.description;
     ASSERT_EQ(1, result->size());
 
-    const std::string content = result->front().GetColumnValue("content");
+    const std::string content = ColumnText(result->front(), "content");
     const std::string raw(tc.input.begin(), tc.input.end());
 
     // The binlog path must produce the same text the snapshot path does.
@@ -2250,7 +2251,7 @@ TEST_F(RowsParserTest, BlobTextUtf8Sanitization) {
   ASSERT_EQ(1, result->size());
 
   // The invalid bytes are replaced, so what reaches the index is valid UTF-8.
-  std::string content = result->front().GetColumnValue("data");
+  std::string content = ColumnText(result->front(), "data");
   EXPECT_FALSE(content.empty()) << "BLOB content should not be empty";
   EXPECT_TRUE(mygram::utils::IsValidUtf8(content)) << "BLOB content was not sanitized: " << content;
 }
@@ -2292,7 +2293,7 @@ TEST_F(RowsParserTest, EmptyStringHandling) {
 
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
-  EXPECT_EQ("", result->front().GetColumnValue("content"));
+  EXPECT_EQ("", ColumnText(result->front(), "content"));
 }
 
 // =============================================================================
@@ -2333,7 +2334,7 @@ TEST_F(RowsParserTest, UnsignedIntLargeValue) {
 
   // Before fix, this would be "-294967296" (overflow to negative)
   // After fix, this should be "4000000000"
-  EXPECT_EQ("4000000000", result->front().GetColumnValue("id")) << "UNSIGNED INT should preserve large positive values";
+  EXPECT_EQ("4000000000", ColumnText(result->front(), "id")) << "UNSIGNED INT should preserve large positive values";
 }
 
 /**
@@ -2367,7 +2368,7 @@ TEST_F(RowsParserTest, UnsignedTinyIntLargeValue) {
 
   // Before fix, this would be "-56" (overflow to negative)
   // After fix, this should be "200"
-  EXPECT_EQ("200", result->front().GetColumnValue("id")) << "UNSIGNED TINYINT should preserve values 128-255";
+  EXPECT_EQ("200", ColumnText(result->front(), "id")) << "UNSIGNED TINYINT should preserve values 128-255";
 }
 
 /**
@@ -2402,7 +2403,7 @@ TEST_F(RowsParserTest, UnsignedSmallIntLargeValue) {
 
   // Before fix, this would be "-15536" (overflow to negative)
   // After fix, this should be "50000"
-  EXPECT_EQ("50000", result->front().GetColumnValue("id")) << "UNSIGNED SMALLINT should preserve values 32768-65535";
+  EXPECT_EQ("50000", ColumnText(result->front(), "id")) << "UNSIGNED SMALLINT should preserve values 32768-65535";
 }
 
 /**
@@ -2437,7 +2438,7 @@ TEST_F(RowsParserTest, UnsignedBigIntLargeValue) {
 
   // Before fix, this would be negative (overflow)
   // After fix, this should be "10000000000000000000"
-  EXPECT_EQ("10000000000000000000", result->front().GetColumnValue("id"))
+  EXPECT_EQ("10000000000000000000", ColumnText(result->front(), "id"))
       << "UNSIGNED BIGINT should preserve values > INT64_MAX";
 }
 
@@ -2473,8 +2474,7 @@ TEST_F(RowsParserTest, SignedIntNegativeValue) {
   ASSERT_EQ(1, result->size());
 
   // Should correctly show negative value
-  EXPECT_EQ("-1000", result->front().GetColumnValue("id"))
-      << "SIGNED INT should still handle negative values correctly";
+  EXPECT_EQ("-1000", ColumnText(result->front(), "id")) << "SIGNED INT should still handle negative values correctly";
 }
 
 // =============================================================================
@@ -2542,7 +2542,7 @@ TEST_F(RowsParserTest, GeometryTypeBasic) {
 
   // The geometry column should exist and not contain [UNSUPPORTED_TYPE:255]
   ASSERT_NE(result->front().FindColumnValue("location"), nullptr);
-  std::string geo_value = result->front().GetColumnValue("location");
+  std::string geo_value = ColumnText(result->front(), "location");
   EXPECT_TRUE(geo_value.find("UNSUPPORTED") == std::string::npos)
       << "GEOMETRY should not return UNSUPPORTED_TYPE, got: " << geo_value;
 }
@@ -2589,7 +2589,7 @@ TEST_F(RowsParserTest, GeometryTypeEmpty) {
 
   // Empty geometry should result in empty string
   ASSERT_NE(result->front().FindColumnValue("location"), nullptr);
-  EXPECT_EQ("", result->front().GetColumnValue("location")) << "Empty GEOMETRY should return empty string";
+  EXPECT_EQ("", ColumnText(result->front(), "location")) << "Empty GEOMETRY should return empty string";
 }
 
 // =============================================================================
@@ -2655,7 +2655,7 @@ TEST_F(RowsParserTest, VectorTypeBasic) {
 
   // The vector column should exist and contain hex representation
   ASSERT_NE(result->front().FindColumnValue("embedding"), nullptr);
-  std::string vec_value = result->front().GetColumnValue("embedding");
+  std::string vec_value = ColumnText(result->front(), "embedding");
   EXPECT_TRUE(vec_value.find("UNSUPPORTED") == std::string::npos)
       << "VECTOR should not return UNSUPPORTED_TYPE, got: " << vec_value;
   // Verify hex output matches the input bytes
@@ -2703,7 +2703,7 @@ TEST_F(RowsParserTest, VectorTypeEmpty) {
   ASSERT_EQ(1, result->size());
 
   ASSERT_NE(result->front().FindColumnValue("embedding"), nullptr);
-  EXPECT_EQ("", result->front().GetColumnValue("embedding")) << "Empty VECTOR should return empty string";
+  EXPECT_EQ("", ColumnText(result->front(), "embedding")) << "Empty VECTOR should return empty string";
 }
 
 // =============================================================================
@@ -2841,7 +2841,7 @@ TEST_F(RowsParserTest, DecimalPositiveInteger) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string decimal_value = result->front().GetColumnValue("amount");
+  std::string decimal_value = ColumnText(result->front(), "amount");
   EXPECT_EQ("12345", decimal_value) << "DECIMAL positive integer should be parsed correctly";
 }
 
@@ -2882,7 +2882,7 @@ TEST_F(RowsParserTest, DecimalNegativeInteger) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string decimal_value = result->front().GetColumnValue("amount");
+  std::string decimal_value = ColumnText(result->front(), "amount");
   EXPECT_EQ("-12345", decimal_value) << "DECIMAL negative integer should be parsed correctly";
 }
 
@@ -2923,7 +2923,7 @@ TEST_F(RowsParserTest, DecimalWithFraction) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string decimal_value = result->front().GetColumnValue("price");
+  std::string decimal_value = ColumnText(result->front(), "price");
   EXPECT_EQ("12345678.90", decimal_value) << "DECIMAL with fraction should be parsed correctly";
 }
 
@@ -3041,7 +3041,7 @@ TEST_F(RowsParserTest, DecimalNegativeWithFraction) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string decimal_value = result->front().GetColumnValue("balance");
+  std::string decimal_value = ColumnText(result->front(), "balance");
   EXPECT_EQ("-99999.99", decimal_value) << "DECIMAL negative with fraction should be parsed correctly";
 }
 
@@ -3082,7 +3082,7 @@ TEST_F(RowsParserTest, DecimalZero) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string decimal_value = result->front().GetColumnValue("amount");
+  std::string decimal_value = ColumnText(result->front(), "amount");
   // Zero should be parsed as "0" or "0.00"
   EXPECT_TRUE(decimal_value == "0" || decimal_value == "0.00")
       << "DECIMAL zero should be parsed correctly, got: " << decimal_value;
@@ -3125,7 +3125,7 @@ TEST_F(RowsParserTest, DecimalSmallValue) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1, result->size());
 
-  std::string decimal_value = result->front().GetColumnValue("rate");
+  std::string decimal_value = ColumnText(result->front(), "rate");
   EXPECT_EQ("0.1234", decimal_value) << "DECIMAL small value should be parsed correctly";
 }
 
@@ -3427,8 +3427,8 @@ TEST_F(RowsParserV2Test, V2WriteRowsWithoutStmtEndFlag) {
 
   ASSERT_TRUE(result.has_value()) << "V2 WRITE_ROWS with flags=0x0000 should parse (was the bug case)";
   ASSERT_EQ(1, result->size());
-  EXPECT_EQ("1", result->front().GetColumnValue("id"));
-  EXPECT_EQ("hello", result->front().GetColumnValue("name"));
+  EXPECT_EQ("1", ColumnText(result->front(), "id"));
+  EXPECT_EQ("hello", ColumnText(result->front(), "name"));
 }
 
 /**
@@ -3455,8 +3455,8 @@ TEST_F(RowsParserV2Test, V2WriteRowsWithExtraDataPresent) {
 
   ASSERT_TRUE(result.has_value()) << "V2 WRITE_ROWS with extra data should skip extra bytes and parse correctly";
   ASSERT_EQ(1, result->size());
-  EXPECT_EQ("42", result->front().GetColumnValue("id"));
-  EXPECT_EQ("world", result->front().GetColumnValue("name"));
+  EXPECT_EQ("42", ColumnText(result->front(), "id"));
+  EXPECT_EQ("world", ColumnText(result->front(), "name"));
 }
 
 /**
@@ -3480,8 +3480,8 @@ TEST_F(RowsParserV2Test, V2WriteRowsBothFlagsSet) {
 
   ASSERT_TRUE(result.has_value()) << "V2 WRITE_ROWS with both flags should parse correctly";
   ASSERT_EQ(1, result->size());
-  EXPECT_EQ("99", result->front().GetColumnValue("id"));
-  EXPECT_EQ("both", result->front().GetColumnValue("name"));
+  EXPECT_EQ("99", ColumnText(result->front(), "id"));
+  EXPECT_EQ("both", ColumnText(result->front(), "name"));
 }
 
 /**
@@ -3503,8 +3503,8 @@ TEST_F(RowsParserV2Test, V1WriteRowsNoVarHeader) {
 
   ASSERT_TRUE(result.has_value()) << "V1 WRITE_ROWS should parse without var_header_len";
   ASSERT_EQ(1, result->size());
-  EXPECT_EQ("7", result->front().GetColumnValue("id"));
-  EXPECT_EQ("v1test", result->front().GetColumnValue("name"));
+  EXPECT_EQ("7", ColumnText(result->front(), "id"));
+  EXPECT_EQ("v1test", ColumnText(result->front(), "name"));
 }
 
 /**
@@ -3532,12 +3532,12 @@ TEST_F(RowsParserV2Test, V2UpdateRowsWithoutStmtEndFlag) {
   ASSERT_EQ(1, result->size());
 
   // Check before image
-  EXPECT_EQ("1", result->front().first.GetColumnValue("id"));
-  EXPECT_EQ("old_name", result->front().first.GetColumnValue("name"));
+  EXPECT_EQ("1", ColumnText(result->front().first, "id"));
+  EXPECT_EQ("old_name", ColumnText(result->front().first, "name"));
 
   // Check after image
-  EXPECT_EQ("1", result->front().second.GetColumnValue("id"));
-  EXPECT_EQ("new_name", result->front().second.GetColumnValue("name"));
+  EXPECT_EQ("1", ColumnText(result->front().second, "id"));
+  EXPECT_EQ("new_name", ColumnText(result->front().second, "name"));
 }
 
 TEST_F(RowsParserV2Test, V2UpdateRowsRejectsPartialAfterImageBitmap) {
@@ -3614,8 +3614,8 @@ TEST_F(RowsParserV2Test, V2DeleteRowsWithoutStmtEndFlag) {
 
   ASSERT_TRUE(result.has_value()) << "V2 DELETE_ROWS with flags=0x0000 should parse correctly";
   ASSERT_EQ(1, result->size());
-  EXPECT_EQ("5", result->front().GetColumnValue("id"));
-  EXPECT_EQ("deleted", result->front().GetColumnValue("name"));
+  EXPECT_EQ("5", ColumnText(result->front(), "id"));
+  EXPECT_EQ("deleted", ColumnText(result->front(), "name"));
 }
 
 /**
@@ -3637,8 +3637,8 @@ TEST_F(RowsParserV2Test, V2BatchInsertMultipleEvents) {
 
   ASSERT_TRUE(result1.has_value()) << "Intermediate batch event (flags=0x0000) should parse correctly";
   ASSERT_EQ(1, result1->size());
-  EXPECT_EQ("10", result1->front().GetColumnValue("id"));
-  EXPECT_EQ("batch1", result1->front().GetColumnValue("name"));
+  EXPECT_EQ("10", ColumnText(result1->front(), "id"));
+  EXPECT_EQ("batch1", ColumnText(result1->front(), "name"));
 
   // Second event: flags=0x0001 (final, STMT_END_F set)
   auto row_data2 = BuildSingleRowData(11, "batch2");
@@ -3649,8 +3649,8 @@ TEST_F(RowsParserV2Test, V2BatchInsertMultipleEvents) {
 
   ASSERT_TRUE(result2.has_value()) << "Final batch event (flags=0x0001) should parse correctly";
   ASSERT_EQ(1, result2->size());
-  EXPECT_EQ("11", result2->front().GetColumnValue("id"));
-  EXPECT_EQ("batch2", result2->front().GetColumnValue("name"));
+  EXPECT_EQ("11", ColumnText(result2->front(), "id"));
+  EXPECT_EQ("batch2", ColumnText(result2->front(), "name"));
 }
 
 // =============================================================================
@@ -3830,8 +3830,8 @@ TEST_F(SingleRowImageTest, BasicIntRow) {
   ASSERT_TRUE(result.has_value()) << result.error().message();
   ASSERT_EQ(1U, result->size());
   EXPECT_EQ("42", result->front().primary_key);
-  EXPECT_EQ("42", result->front().GetColumnValue("id"));
-  EXPECT_EQ("99", result->front().GetColumnValue("value"));
+  EXPECT_EQ("42", ColumnText(result->front(), "id"));
+  EXPECT_EQ("99", ColumnText(result->front(), "value"));
 }
 
 TEST_F(SingleRowImageTest, NullColumn) {
@@ -3861,7 +3861,7 @@ TEST_F(SingleRowImageTest, NullColumn) {
   ASSERT_EQ(1U, result->size());
   EXPECT_EQ("7", result->front().primary_key);
   EXPECT_EQ("", result->front().text);  // NULL is represented as empty string
-  EXPECT_EQ("", result->front().GetColumnValue("value"));
+  EXPECT_EQ("", ColumnText(result->front(), "value"));
   EXPECT_TRUE(result->front().IsColumnNull("value"));
   EXPECT_FALSE(result->front().IsColumnNull("id"));
 }
@@ -3890,7 +3890,7 @@ TEST_F(SingleRowImageTest, VarcharColumn) {
   ASSERT_TRUE(result.has_value()) << result.error().message();
   ASSERT_EQ(1U, result->size());
   EXPECT_EQ("hello", result->front().text);
-  EXPECT_EQ("hello", result->front().GetColumnValue("name"));
+  EXPECT_EQ("hello", ColumnText(result->front(), "name"));
 }
 
 TEST_F(SingleRowImageTest, TruncatedAtNullBitmap) {
@@ -4082,8 +4082,8 @@ TEST_F(RowsParserTest, UnreferencedColumnsAreNotDecoded) {
   // after a skipped one — the field-size advance must stay correct.
   EXPECT_EQ("7", row.primary_key);
   EXPECT_EQ("searchable body", row.text);
-  EXPECT_EQ("searchable body", row.GetColumnValue("body"));
-  EXPECT_EQ("3", row.GetColumnValue("status"));
+  EXPECT_EQ("searchable body", ColumnText(row, "body"));
+  EXPECT_EQ("3", ColumnText(row, "status"));
 
   // Columns nothing reads are reported as absent rather than as empty values.
   EXPECT_EQ(nullptr, row.FindColumnValue("payload"));
@@ -4094,8 +4094,8 @@ TEST_F(RowsParserTest, UnreferencedColumnsAreNotDecoded) {
                                   mybinlog::EventType::kWriteRowsEventV1);
   ASSERT_TRUE(full.has_value());
   ASSERT_EQ(1, full->size());
-  EXPECT_EQ("ignored payload", full->front().GetColumnValue("payload"));
-  EXPECT_EQ("ignored tail", full->front().GetColumnValue("tail"));
+  EXPECT_EQ("ignored payload", ColumnText(full->front(), "payload"));
+  EXPECT_EQ("ignored tail", ColumnText(full->front(), "tail"));
 }
 
 /**

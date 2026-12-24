@@ -19,6 +19,7 @@
 #include "mysql/binlog_event_parser.h"
 #include "mysql/rows_parser.h"
 #include "mysql/table_metadata.h"
+#include "row_data_test_helpers.h"
 #include "utils/error.h"
 
 #ifdef USE_MYSQL
@@ -170,7 +171,7 @@ TEST(RowsParserDecimalMetadataTest, WellFormedDecimalStillParses) {
   ASSERT_TRUE(result.has_value());
   ASSERT_EQ(1U, result->size());
   EXPECT_EQ("7", result->front().primary_key);
-  EXPECT_EQ("1234.56", result->front().GetColumnValue("col_1"));
+  EXPECT_EQ("1234.56", ColumnText(result->front(), "col_1"));
 }
 
 TEST(RowsParserDecimalMetadataTest, MariaDbScaleAboveThirtyKeepsTheRowStreamAligned) {

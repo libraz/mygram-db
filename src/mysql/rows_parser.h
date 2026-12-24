@@ -65,11 +65,6 @@ struct RowData {
     }
     return null_columns.find(column_name) != null_columns.end();
   }
-
-  [[nodiscard]] std::string GetColumnValue(const std::string& column_name) const {
-    const std::string* value = FindColumnValue(column_name);
-    return value == nullptr ? std::string{} : *value;
-  }
 };
 
 /**

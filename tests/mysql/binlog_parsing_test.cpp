@@ -32,6 +32,15 @@
 using namespace mygramdb::mysql;
 using namespace mygramdb;
 
+/// Whether a DDL statement logged without a default database names the table.
+bool DdlAffectsTable(const std::string& query, const std::string& table_name, QueryLexOptions lex_options = {},
+                     bool names_case_insensitive = false) {
+  config::TableConfig table_config;
+  table_config.name = table_name;
+  return FindConfiguredTableDDL(ClassifyQueryEvent(query, lex_options), "", table_config, names_case_insensitive)
+      .has_value();
+}
+
 /**
  * @brief Test helper to create a minimal binlog header
  */
@@ -748,176 +757,173 @@ TEST(BinlogParsingTest, QueryEventDropDatabaseEmitsDdlForConfiguredTables) {
 }
 
 /**
- * @brief Test IsTableAffectingDDL with TRUNCATE TABLE statements
+ * @brief Test DdlAffectsTable with TRUNCATE TABLE statements
  */
-TEST(BinlogParsingTest, IsTableAffectingDDL_TruncateTable) {
+TEST(BinlogParsingTest, DdlAffectsTable_TruncateTable) {
   // Test basic TRUNCATE TABLE
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE TABLE articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TRUNCATE TABLE articles", "articles"));
 
   // Test with backticks
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE TABLE `articles`", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TRUNCATE TABLE `articles`", "articles"));
 
   // Test case insensitive
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("truncate table articles", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TrUnCaTe TaBlE articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("truncate table articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TrUnCaTe TaBlE articles", "articles"));
 
   // Test with multiple spaces
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE  TABLE   articles", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE\t\tTABLE\t\tarticles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TRUNCATE  TABLE   articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TRUNCATE\t\tTABLE\t\tarticles", "articles"));
 
   // Test with newlines and tabs
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE\nTABLE\narticles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TRUNCATE\nTABLE\narticles", "articles"));
 
   // Test different table name should not match
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE TABLE users", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE TABLE articles_backup", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("TRUNCATE TABLE users", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("TRUNCATE TABLE articles_backup", "articles"));
 }
 
 /**
- * @brief Test IsTableAffectingDDL with DROP TABLE statements
+ * @brief Test DdlAffectsTable with DROP TABLE statements
  */
-TEST(BinlogParsingTest, IsTableAffectingDDL_DropTable) {
+TEST(BinlogParsingTest, DdlAffectsTable_DropTable) {
   // Test basic DROP TABLE
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE articles", "articles"));
 
   // Test with backticks
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE `articles`", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE `articles`", "articles"));
 
   // Test with IF EXISTS
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE IF EXISTS articles", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE IF EXISTS `articles`", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE IF EXISTS articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE IF EXISTS `articles`", "articles"));
 
   // Test case insensitive
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("drop table articles", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("drop table if exists articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("drop table articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("drop table if exists articles", "articles"));
 
   // Test with multiple spaces
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP  TABLE   IF  EXISTS  articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP  TABLE   IF  EXISTS  articles", "articles"));
 
   // Test different table name should not match
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE users", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE IF EXISTS users", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE users", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE IF EXISTS users", "articles"));
 }
 
 /**
- * @brief Test IsTableAffectingDDL with ALTER TABLE statements
+ * @brief Test DdlAffectsTable with ALTER TABLE statements
  */
-TEST(BinlogParsingTest, IsTableAffectingDDL_AlterTable) {
+TEST(BinlogParsingTest, DdlAffectsTable_AlterTable) {
   // Test basic ALTER TABLE
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE articles ADD COLUMN status INT", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER TABLE articles ADD COLUMN status INT", "articles"));
 
   // Test with backticks
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE `articles` ADD COLUMN status INT", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER TABLE `articles` ADD COLUMN status INT", "articles"));
 
   // Test case insensitive
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("alter table articles add column status int", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("alter table articles add column status int", "articles"));
 
   // Test with multiple spaces
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("ALTER  TABLE   articles  ADD  COLUMN status INT", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER  TABLE   articles  ADD  COLUMN status INT", "articles"));
 
   // Test various ALTER TABLE operations
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE articles DROP COLUMN status", "articles"));
-  EXPECT_TRUE(
-      BinlogEventParser::IsTableAffectingDDL("ALTER TABLE articles MODIFY COLUMN title VARCHAR(500)", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE articles ADD INDEX idx_status (status)", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER TABLE articles DROP COLUMN status", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER TABLE articles MODIFY COLUMN title VARCHAR(500)", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER TABLE articles ADD INDEX idx_status (status)", "articles"));
 
   // Test different table name should not match
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE users ADD COLUMN email VARCHAR(255)", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("ALTER TABLE users ADD COLUMN email VARCHAR(255)", "articles"));
 }
 
 /**
- * @brief Test IsTableAffectingDDL with non-matching statements
+ * @brief Test DdlAffectsTable with non-matching statements
  */
-TEST(BinlogParsingTest, IsTableAffectingDDL_NonMatching) {
+TEST(BinlogParsingTest, DdlAffectsTable_NonMatching) {
   // Test SELECT statements
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("SELECT * FROM articles", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("SELECT * FROM articles", "articles"));
 
   // Test INSERT statements
-  EXPECT_FALSE(
-      BinlogEventParser::IsTableAffectingDDL("INSERT INTO articles VALUES (1, 'title', 'content')", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("INSERT INTO articles VALUES (1, 'title', 'content')", "articles"));
 
   // Test UPDATE statements
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("UPDATE articles SET title='new title' WHERE id=1", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("UPDATE articles SET title='new title' WHERE id=1", "articles"));
 
   // Test DELETE statements
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DELETE FROM articles WHERE id=1", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DELETE FROM articles WHERE id=1", "articles"));
 
   // Test CREATE TABLE statements (different table)
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("CREATE TABLE users (id INT PRIMARY KEY)", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("CREATE TABLE users (id INT PRIMARY KEY)", "articles"));
 
   // Test empty string
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("", "articles"));
 
   // Test partial keyword matches should not match
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE_TABLE articles", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROPTABLE articles", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("ALTERTABLE articles", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("TRUNCATE_TABLE articles", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROPTABLE articles", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("ALTERTABLE articles", "articles"));
 }
 
 /**
- * @brief Test IsTableAffectingDDL with edge cases
+ * @brief Test DdlAffectsTable with edge cases
  */
-TEST(BinlogParsingTest, IsTableAffectingDDL_EdgeCases) {
+TEST(BinlogParsingTest, DdlAffectsTable_EdgeCases) {
   // Test table name as substring of another table name
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE articles_backup", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE old_articles", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE articles_backup", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE old_articles", "articles"));
 
   // Test with semicolons
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE TABLE articles;", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE articles;", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TRUNCATE TABLE articles;", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE articles;", "articles"));
 
   // Test with multiple statements (should match if any affects the table)
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE users; DROP TABLE articles;", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE users; DROP TABLE articles;", "articles"));
 
   // Test with comments (simplified - real parser may need to handle comments)
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("/* comment */ DROP TABLE articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("/* comment */ DROP TABLE articles", "articles"));
 
   // Table names match byte-exactly unless the source folds case (lower_case_table_names != 0)
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE ARTICLES", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE ARTICLES", "articles", {}, true));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE Articles", "articles", {}, true));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE ARTICLES", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE ARTICLES", "articles", {}, true));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE Articles", "articles", {}, true));
 }
 
 /**
- * @brief Test IsTableAffectingDDL with RENAME TABLE statements
+ * @brief Test DdlAffectsTable with RENAME TABLE statements
  */
-TEST(BinlogParsingTest, IsTableAffectingDDL_RenameTable) {
+TEST(BinlogParsingTest, DdlAffectsTable_RenameTable) {
   // RENAME TABLE old_name TO target_table
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE articles TO articles_new", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE old_articles TO articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE articles TO articles_new", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE old_articles TO articles", "articles"));
 
   // Case insensitive
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("rename table articles to articles_new", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("rename table articles to articles_new", "articles"));
 
   // With backticks
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE `articles` TO `articles_new`", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE `old` TO `articles`", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE `articles` TO `articles_new`", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE `old` TO `articles`", "articles"));
 
   // Multiple spaces/tabs
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("RENAME  TABLE   articles   TO   articles_new", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME  TABLE   articles   TO   articles_new", "articles"));
 
   // Non-matching: neither source nor target is the monitored table
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE users TO users_old", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("RENAME TABLE users TO users_old", "articles"));
 
   // Table name as substring should not match
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE articles_backup TO articles_old", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("RENAME TABLE articles_backup TO articles_old", "articles"));
 
   // Multi-table rename: RENAME TABLE a TO b, c TO d
-  EXPECT_TRUE(
-      BinlogEventParser::IsTableAffectingDDL("RENAME TABLE users TO users_old, articles TO articles_old", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE users TO users_old, articles TO articles_old", "articles"));
 }
 
 /**
- * @brief Test IsTableAffectingDDL security - no regex injection
+ * @brief Test DdlAffectsTable security - no regex injection
  */
-TEST(BinlogParsingTest, IsTableAffectingDDL_Security) {
+TEST(BinlogParsingTest, DdlAffectsTable_Security) {
   // Test that special regex characters in table names don't cause issues
   // (Since we removed regex, these should be treated as literal characters)
 
   // Test with special characters that would be regex metacharacters
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE test.*", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE test+", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE test[abc]", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE test.*", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE test+", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE test[abc]", "articles"));
 
   // Test that very long strings don't cause performance issues
   std::string long_query = "SELECT * FROM ";
@@ -928,7 +934,7 @@ TEST(BinlogParsingTest, IsTableAffectingDDL_Security) {
 
   // This should complete quickly (no ReDoS vulnerability)
   auto start = std::chrono::steady_clock::now();
-  bool result = BinlogEventParser::IsTableAffectingDDL(long_query, "articles");
+  bool result = DdlAffectsTable(long_query, "articles");
   auto end = std::chrono::steady_clock::now();
   auto duration = std::chrono::duration_cast<std::chrono::milliseconds>(end - start).count();
 
@@ -1873,8 +1879,8 @@ TEST(BinlogParsingTest, DdlTableNamesMatchByteExactlyUnlessTheSourceFoldsCase) {
                 .size(),
             1U);
 
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE ARTICLES", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE ARTICLES", "articles", {}, true));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE ARTICLES", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE ARTICLES", "articles", {}, true));
 }
 
 TEST(BinlogParsingTest, AnsiQuotesFromTheEventChangesHowItsDdlIsRead) {
@@ -1925,7 +1931,7 @@ TEST(BinlogParsingTest, RollbackStatementNotTreatedAsDDL) {
   };
 
   for (const auto& stmt : rollback_statements) {
-    bool is_ddl = BinlogEventParser::IsTableAffectingDDL(stmt, "articles");
+    bool is_ddl = DdlAffectsTable(stmt, "articles");
     EXPECT_FALSE(is_ddl) << "ROLLBACK statement should not be treated as DDL: " << stmt;
   }
 }
@@ -1945,7 +1951,7 @@ TEST(BinlogParsingTest, BeginStatementNotTreatedAsDDL) {
   };
 
   for (const auto& stmt : begin_statements) {
-    bool is_ddl = BinlogEventParser::IsTableAffectingDDL(stmt, "articles");
+    bool is_ddl = DdlAffectsTable(stmt, "articles");
     EXPECT_FALSE(is_ddl) << "BEGIN statement should not be treated as DDL: " << stmt;
   }
 }
@@ -1959,7 +1965,7 @@ TEST(BinlogParsingTest, CommitStatementNotTreatedAsDDL) {
   };
 
   for (const auto& stmt : commit_statements) {
-    bool is_ddl = BinlogEventParser::IsTableAffectingDDL(stmt, "articles");
+    bool is_ddl = DdlAffectsTable(stmt, "articles");
     EXPECT_FALSE(is_ddl) << "COMMIT statement should not be treated as DDL: " << stmt;
   }
 }
@@ -1974,7 +1980,7 @@ TEST(BinlogParsingTest, XAStatementsNotTreatedAsDDL) {
   };
 
   for (const auto& stmt : xa_statements) {
-    bool is_ddl = BinlogEventParser::IsTableAffectingDDL(stmt, "articles");
+    bool is_ddl = DdlAffectsTable(stmt, "articles");
     EXPECT_FALSE(is_ddl) << "XA statement should not be treated as DDL: " << stmt;
   }
 }
@@ -1990,7 +1996,7 @@ TEST(BinlogParsingTest, SavepointStatementsNotTreatedAsDDL) {
   };
 
   for (const auto& stmt : savepoint_statements) {
-    bool is_ddl = BinlogEventParser::IsTableAffectingDDL(stmt, "articles");
+    bool is_ddl = DdlAffectsTable(stmt, "articles");
     EXPECT_FALSE(is_ddl) << "SAVEPOINT statement should not be treated as DDL: " << stmt;
   }
 }
@@ -2008,7 +2014,7 @@ TEST(BinlogParsingTest, SetStatementsNotTreatedAsDDL) {
   };
 
   for (const auto& stmt : set_statements) {
-    bool is_ddl = BinlogEventParser::IsTableAffectingDDL(stmt, "articles");
+    bool is_ddl = DdlAffectsTable(stmt, "articles");
     EXPECT_FALSE(is_ddl) << "SET statement should not be treated as DDL: " << stmt;
   }
 }
@@ -2017,26 +2023,26 @@ TEST(BinlogParsingTest, SetStatementsNotTreatedAsDDL) {
  * @brief Actual DDL statements are still correctly detected
  */
 TEST(BinlogParsingTest, DDLStatementsStillDetected) {
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE articles", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE IF EXISTS articles", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE articles ADD COLUMN foo INT", "articles"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("TRUNCATE TABLE articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE IF EXISTS articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER TABLE articles ADD COLUMN foo INT", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("TRUNCATE TABLE articles", "articles"));
 
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE other_table", "articles"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE other_table ADD COLUMN foo INT", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("DROP TABLE other_table", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("ALTER TABLE other_table ADD COLUMN foo INT", "articles"));
 }
 
 /**
  * @brief Table name that looks like transaction keyword is still detected in DDL
  */
 TEST(BinlogParsingTest, TableNameLooksLikeTransactionKeyword) {
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE rollback", "rollback"));
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("ALTER TABLE rollback ADD COLUMN x INT", "rollback"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE rollback", "rollback"));
+  EXPECT_TRUE(DdlAffectsTable("ALTER TABLE rollback ADD COLUMN x INT", "rollback"));
 
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("ROLLBACK", "rollback"));
+  EXPECT_FALSE(DdlAffectsTable("ROLLBACK", "rollback"));
 
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("DROP TABLE begin", "begin"));
-  EXPECT_FALSE(BinlogEventParser::IsTableAffectingDDL("BEGIN", "begin"));
+  EXPECT_TRUE(DdlAffectsTable("DROP TABLE begin", "begin"));
+  EXPECT_FALSE(DdlAffectsTable("BEGIN", "begin"));
 }
 
 TEST(BinlogParsingTest, TransactionPayloadEventReturnsEmpty) {
@@ -2161,37 +2167,31 @@ TEST(BinlogParsingTest, TruncatedRowsEventsBeforeCompleteTableIdAreRejected) {
 /**
  * @brief Regression test: RENAME TABLE with multiple pairs finds target in later pair
  *
- * Verifies that IsTableAffectingDDL correctly finds the target table
+ * Verifies that DdlAffectsTable correctly finds the target table
  * when it appears as the destination in a multi-pair RENAME statement.
  * The skip loop must advance past non-matching table names.
  */
 TEST(BinlogParsingTest, RenameTableMultiplePairsTargetInDestination) {
   // Target table appears only as destination in the second pair
-  EXPECT_TRUE(
-      BinlogEventParser::IsTableAffectingDDL("RENAME TABLE users TO users_old, new_articles TO articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE users TO users_old, new_articles TO articles", "articles"));
 
   // Target table appears only as source in the second pair
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE users TO users_old, articles TO articles_archive",
-                                                     "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE users TO users_old, articles TO articles_archive", "articles"));
 
   // Target table is not in any pair
-  EXPECT_FALSE(
-      BinlogEventParser::IsTableAffectingDDL("RENAME TABLE users TO users_old, posts TO posts_old", "articles"));
+  EXPECT_FALSE(DdlAffectsTable("RENAME TABLE users TO users_old, posts TO posts_old", "articles"));
 
   // Three pairs, target in the last pair
-  EXPECT_TRUE(
-      BinlogEventParser::IsTableAffectingDDL("RENAME TABLE a TO b, c TO d, articles TO articles_v2", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE a TO b, c TO d, articles TO articles_v2", "articles"));
 
   // Three pairs, target in the last pair as destination
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("RENAME TABLE a TO b, c TO d, old_tbl TO articles", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE a TO b, c TO d, old_tbl TO articles", "articles"));
 
   // With backticks in multi-pair
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL(
-      "RENAME TABLE `users` TO `users_old`, `articles` TO `articles_new`", "articles"));
+  EXPECT_TRUE(DdlAffectsTable("RENAME TABLE `users` TO `users_old`, `articles` TO `articles_new`", "articles"));
 
   // Case insensitive multi-pair
-  EXPECT_TRUE(BinlogEventParser::IsTableAffectingDDL("rename table users to users_old, ARTICLES to articles_new",
-                                                     "articles", {}, true));
+  EXPECT_TRUE(DdlAffectsTable("rename table users to users_old, ARTICLES to articles_new", "articles", {}, true));
 }
 
 #if defined(__unix__) || defined(__APPLE__)

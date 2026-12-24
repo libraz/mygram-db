@@ -20,6 +20,7 @@
 #include "binlog_event_builder.h"
 #include "mysql/rows_parser.h"
 #include "mysql/table_metadata.h"
+#include "row_data_test_helpers.h"
 
 #ifdef USE_MYSQL
 
@@ -138,7 +139,7 @@ TEST_F(RowsParserBenchmarkTest, DecodeCostOfColumnsNothingReads) {
   for (size_t row = 0; row < kRowsPerEvent; ++row) {
     ASSERT_EQ((*retained_rows)[row].primary_key, (*full)[row].primary_key) << "row " << row;
     ASSERT_EQ((*retained_rows)[row].text, (*full)[row].text) << "row " << row;
-    ASSERT_EQ((*retained_rows)[row].GetColumnValue("status"), (*full)[row].GetColumnValue("status")) << "row " << row;
+    ASSERT_EQ(ColumnText((*retained_rows)[row], "status"), ColumnText((*full)[row], "status")) << "row " << row;
   }
   EXPECT_EQ((*retained_rows)[0].FindColumnValue("payload0"), nullptr)
       << "an unreferenced column was decoded despite the retained mask";

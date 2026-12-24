@@ -21,6 +21,7 @@
 #include "mysql/binlog_event_parser.h"
 #include "mysql/rows_parser.h"
 #include "mysql/table_metadata.h"
+#include "row_data_test_helpers.h"
 #include "utils/error.h"
 
 #ifdef USE_MYSQL
@@ -218,11 +219,11 @@ TEST(TableMapMetadataTest, RowDecodesWithTheLabelsAndSignednessFromTheTableMap) 
   ASSERT_EQ(1U, result->size());
   const auto& decoded = result->front();
   EXPECT_EQ("4294967295", decoded.primary_key);
-  EXPECT_EQ("hi", decoded.GetColumnValue("title"));
-  EXPECT_EQ("-1", decoded.GetColumnValue("flag"));
-  EXPECT_EQ("published", decoded.GetColumnValue("status"));
-  EXPECT_EQ("a,c", decoded.GetColumnValue("tags"));
-  EXPECT_EQ("1234.56", decoded.GetColumnValue("price"));
+  EXPECT_EQ("hi", ColumnText(decoded, "title"));
+  EXPECT_EQ("-1", ColumnText(decoded, "flag"));
+  EXPECT_EQ("published", ColumnText(decoded, "status"));
+  EXPECT_EQ("a,c", ColumnText(decoded, "tags"));
+  EXPECT_EQ("1234.56", ColumnText(decoded, "price"));
 }
 
 TEST(TableMapMetadataTest, TableMapWithoutOptionalMetadataKeepsPlaceholderNames) {
@@ -461,13 +462,13 @@ TEST(TableMapMetadataTest, RowAfterJsonGeometryDecimalCharEnumSetDecodesAtTheRig
   ASSERT_EQ(1U, result->size());
   const auto& decoded = result->front();
   EXPECT_EQ("7", decoded.primary_key);
-  EXPECT_EQ("hello", decoded.GetColumnValue("col_2"));
-  EXPECT_EQ("1234.56", decoded.GetColumnValue("col_3"));
-  EXPECT_EQ("abc", decoded.GetColumnValue("col_4"));
-  EXPECT_EQ("wide", decoded.GetColumnValue("col_5"));
-  EXPECT_EQ("published", decoded.GetColumnValue("col_6"));
-  EXPECT_EQ("a,c", decoded.GetColumnValue("col_7"));
-  EXPECT_EQ("text", decoded.GetColumnValue("col_9"));
+  EXPECT_EQ("hello", ColumnText(decoded, "col_2"));
+  EXPECT_EQ("1234.56", ColumnText(decoded, "col_3"));
+  EXPECT_EQ("abc", ColumnText(decoded, "col_4"));
+  EXPECT_EQ("wide", ColumnText(decoded, "col_5"));
+  EXPECT_EQ("published", ColumnText(decoded, "col_6"));
+  EXPECT_EQ("a,c", ColumnText(decoded, "col_7"));
+  EXPECT_EQ("text", ColumnText(decoded, "col_9"));
 }
 
 TEST(TableMapMetadataTest, LengthPrefixNearUint32MaxDoesNotWrapPastTheBoundsCheck) {
@@ -565,15 +566,15 @@ TEST(TableMapMetadataTest, MariaDbCompressedColumnsInflateToTheStoredText) {
   const std::string japanese = Repeat("日本語テキスト", 40);
   for (size_t i = 0; i < 2; ++i) {
     SCOPED_TRACE(i);
-    EXPECT_EQ(abc, (*result)[i].GetColumnValue("col_1"));
-    EXPECT_EQ(japanese, (*result)[i].GetColumnValue("col_3"));
+    EXPECT_EQ(abc, ColumnText((*result)[i], "col_1"));
+    EXPECT_EQ(japanese, ColumnText((*result)[i], "col_3"));
   }
-  EXPECT_EQ("hi", (*result)[0].GetColumnValue("col_2"));
-  EXPECT_EQ("x", (*result)[0].GetColumnValue("col_4"));
-  EXPECT_EQ("short", (*result)[1].GetColumnValue("col_4"));
+  EXPECT_EQ("hi", ColumnText((*result)[0], "col_2"));
+  EXPECT_EQ("x", ColumnText((*result)[0], "col_4"));
+  EXPECT_EQ("short", ColumnText((*result)[1], "col_4"));
   EXPECT_EQ("3", (*result)[2].primary_key);
-  EXPECT_EQ("", (*result)[2].GetColumnValue("col_1"));
-  EXPECT_EQ("", (*result)[2].GetColumnValue("col_4"));
+  EXPECT_EQ("", ColumnText((*result)[2], "col_1"));
+  EXPECT_EQ("", ColumnText((*result)[2], "col_4"));
 }
 
 TEST(TableMapMetadataTest, SkippedMariaDbCompressedColumnsKeepLaterColumnsAligned) {
@@ -592,8 +593,8 @@ TEST(TableMapMetadataTest, SkippedMariaDbCompressedColumnsKeepLaterColumnsAligne
 
   ASSERT_TRUE(result.has_value()) << result.error().message();
   ASSERT_EQ(3U, result->size());
-  EXPECT_EQ("x", (*result)[0].GetColumnValue("col_4"));
-  EXPECT_EQ("short", (*result)[1].GetColumnValue("col_4"));
+  EXPECT_EQ("x", ColumnText((*result)[0], "col_4"));
+  EXPECT_EQ("short", ColumnText((*result)[1], "col_4"));
   EXPECT_EQ("3", (*result)[2].primary_key);
 }
 

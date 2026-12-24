@@ -234,17 +234,6 @@ class BinlogEventParser {
    */
   static bool IsSafeIgnoredQuery(std::string_view query, const std::vector<std::string>& ignored_prefixes = {},
                                  QueryLexOptions lex_options = {});
-
-  /**
-   * @brief Check if DDL affects target table
-   * @param query SQL query string
-   * @param table_name Target table name
-   * @param lex_options The event's sql_mode bits that change quoting
-   * @param names_case_insensitive Whether the source runs with lower_case_table_names != 0
-   * @return true if DDL affects the table
-   */
-  static bool IsTableAffectingDDL(const std::string& query, const std::string& table_name,
-                                  QueryLexOptions lex_options = {}, bool names_case_insensitive = false);
 };
 
 }  // namespace mygramdb::mysql
