@@ -22,7 +22,9 @@
 #include "dump_handler_test_fixture.h"
 #include "mock_binlog_reader.h"
 #include "server/operation_coordinator.h"
+#include "server/sync_operation_manager.h"
 #include "support/log_capture.h"
+#include "support/network_test_utils.h"
 
 namespace mygramdb::server {
 
@@ -703,6 +705,51 @@ TEST_F(DumpHandlerAsyncTest, RefusalNamesTheOperationHoldingTheCoordinator) {
     EXPECT_EQ(response.rfind("ERROR 6030 ", 0), 0U) << response;
   }
 }
+
+#ifdef USE_MYSQL
+TEST_F(DumpHandlerAsyncTest, LoadIsRefusedWhileAnAutomaticInitialLoadRuns) {
+  // Nothing listens on the port, so the released load ends at once.
+  config_->mysql.host = "127.0.0.1";
+  config_->mysql.port = mygramdb::testing::FindAvailableLoopbackPort();
+  config_->replication.server_id = 123;
+
+  query::Query query;
+  query.type = query::QueryType::DUMP_SAVE;
+  query.filepath = test_filepath_;
+  handler_ctx_->dump_progress = nullptr;
+  ASSERT_EQ(handler_->Handle(query, conn_ctx_).rfind("OK SAVED ", 0), 0U);
+
+  OperationCoordinator coordinator;
+  SyncOperationManager sync_manager(table_contexts_, config_.get(), nullptr, nullptr, nullptr, &coordinator);
+  std::promise<void> load_started;
+  std::promise<void> release_load;
+  std::atomic<int> config_reads{0};
+  sync_manager.SetCurrentConfigProvider([&] {
+    // The first read is StartSync's own; the second is the worker's.
+    if (config_reads.fetch_add(1) == 1) {
+      load_started.set_value();
+      release_load.get_future().wait();
+    }
+    return *config_;
+  });
+  handler_ctx_->operation_coordinator = &coordinator;
+  handler_ctx_->sync_manager = &sync_manager;
+  ASSERT_TRUE(sync_manager.StartSync("test_table", SyncOrigin::kStartupLoader));
+  const auto held = load_started.get_future().wait_for(std::chrono::seconds(20));
+
+  query.type = query::QueryType::DUMP_LOAD;
+  const std::string refused = handler_->Handle(query, conn_ctx_);
+  release_load.set_value();
+  ASSERT_EQ(held, std::future_status::ready);
+  EXPECT_EQ(refused.rfind("ERROR 4011 ", 0), 0U) << refused;
+
+  ASSERT_TRUE(sync_manager.WaitForCompletion(/*timeout_sec=*/20));
+  const std::string loaded = handler_->Handle(query, conn_ctx_);
+  EXPECT_EQ(loaded.rfind("OK LOADED ", 0), 0U) << loaded;
+  handler_ctx_->sync_manager = nullptr;
+  handler_ctx_->operation_coordinator = nullptr;
+}
+#endif  // USE_MYSQL
 
 TEST_F(DumpHandlerAsyncTest, DumpsAreRefusedOnceShutdownHasBegun) {
   OperationCoordinator coordinator;
