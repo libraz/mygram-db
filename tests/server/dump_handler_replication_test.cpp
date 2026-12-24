@@ -370,7 +370,7 @@ TEST_F(DumpHandlerGtidTest, DumpLoadReportsErrorWhenReplicationRestartFails) {
   load_query.filepath = test_filepath_;
   const std::string response = handler_->Handle(load_query, conn_ctx_);
 
-  EXPECT_EQ(response, "ERROR 2008 Loaded dump from " + test_filepath_ +
+  EXPECT_EQ(response, "ERROR 2008 Loaded dump from " + std::filesystem::canonical(test_filepath_).string() +
                           ", but replication could not be restarted: "
                           "Setting the binlog checksum to CRC32 failed: Access denied");
   EXPECT_TRUE(table_ctx_->doc_store->GetDocId("pk1").has_value());
