@@ -523,3 +523,10 @@ TEST_F(StructuredLogTest, LineThatCannotBeBuiltIsDropped) {
   LogOrDrop([] { StructuredLog().Event("kept").Info(); });
   EXPECT_EQ(GetLogOutput(), "{\"event\":\"kept\"}\n");
 }
+
+TEST(BuildOrTest, FallbackReplacesATextThatCannotBeBuilt) {
+  EXPECT_EQ(BuildOr(kOutOfMemoryCause, [] { return std::string("the real cause"); }), "the real cause");
+  EXPECT_EQ(BuildOr(kOutOfMemoryCause, []() -> std::string { throw std::bad_alloc(); }), "out of memory");
+  // The premise of the length limit: a text this long needs no allocation.
+  EXPECT_GE(std::string().capacity(), kInlineStringLength);
+}
