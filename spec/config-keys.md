@@ -458,7 +458,7 @@ Every override in this table is applied in `src/config/config_mysql.cpp` and `sr
 | `MYGRAM_MYSQL_DATABASE` | `mysql.database` | Hard startup failure if the result is empty or unquotable |
 | `MYGRAM_API_ADMIN_TOKEN` | `api.admin_token` | — |
 
-These six are the only environment variables read anywhere in `src/`. `MYGRAM_API_ADMIN_TOKEN` differs from the others in that it has no default-value fallback: when neither the environment variable nor `api.admin_token` is set, the result is the empty string regardless of any prior struct value (`src/config/config.cpp`).
+These six are the only environment variables read anywhere in `src/`. When neither `MYGRAM_API_ADMIN_TOKEN` nor `api.admin_token` is set, the token is the empty string (`src/config/config.cpp`).
 
 ## Client CLI flags (`mygram-cli`)
 
