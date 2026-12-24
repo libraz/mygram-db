@@ -255,10 +255,10 @@ TEST(ConfigTest, ToFilterConfigConvertsSingleConfig) {
 }
 
 /**
- * @brief Test ToFilterConfigs converts a vector of RequiredFilterConfigs
+ * @brief Required filters come first and in order, followed by the optional ones
  */
-TEST(ConfigTest, ToFilterConfigsConvertsVector) {
-  std::vector<RequiredFilterConfig> required;
+TEST(ConfigTest, UnifiedFilterConfigsKeepEveryColumnInOrder) {
+  TableConfig table;
 
   RequiredFilterConfig req1;
   req1.name = "status";
@@ -266,7 +266,7 @@ TEST(ConfigTest, ToFilterConfigsConvertsVector) {
   req1.op = "=";
   req1.value = "1";
   req1.bitmap_index = true;
-  required.push_back(req1);
+  table.required_filters.push_back(req1);
 
   RequiredFilterConfig req2;
   req2.name = "category";
@@ -274,11 +274,16 @@ TEST(ConfigTest, ToFilterConfigsConvertsVector) {
   req2.op = "!=";
   req2.value = "deleted";
   req2.bitmap_index = false;
-  required.push_back(req2);
+  table.required_filters.push_back(req2);
 
-  std::vector<FilterConfig> result = ToFilterConfigs(required);
+  FilterConfig optional;
+  optional.name = "price";
+  optional.type = "double";
+  table.filters.push_back(optional);
 
-  ASSERT_EQ(result.size(), 2);
+  const std::vector<FilterConfig> result = BuildUnifiedFilterConfigs(table);
+
+  ASSERT_EQ(result.size(), 3);
 
   EXPECT_EQ(result[0].name, "status");
   EXPECT_EQ(result[0].type, "int");
@@ -289,17 +294,16 @@ TEST(ConfigTest, ToFilterConfigsConvertsVector) {
   EXPECT_EQ(result[1].type, "string");
   EXPECT_FALSE(result[1].bitmap_index);
   EXPECT_FALSE(result[1].dict_compress);
+
+  EXPECT_EQ(result[2].name, "price");
+  EXPECT_EQ(result[2].type, "double");
 }
 
 /**
- * @brief Test ToFilterConfigs with empty input returns empty vector
+ * @brief A table without filters has no filter columns
  */
-TEST(ConfigTest, ToFilterConfigsEmptyInput) {
-  std::vector<RequiredFilterConfig> empty_required;
-
-  std::vector<FilterConfig> result = ToFilterConfigs(empty_required);
-
-  EXPECT_TRUE(result.empty());
+TEST(ConfigTest, UnifiedFilterConfigsOfTableWithoutFiltersAreEmpty) {
+  EXPECT_TRUE(BuildUnifiedFilterConfigs(TableConfig{}).empty());
 }
 
 TEST(ConfigTest, RejectsEnumAndSetFilterTypes) {
