@@ -196,7 +196,11 @@ void PostingList::Add(DocId doc_id) {
     return;
   }
 
-  const bool added = roaring_bitmap_add_checked(roaring_bitmap_.get(), doc_id);
+  // roaring_bitmap_add_checked() would count every run of the container twice to answer this
+  const bool added = !roaring_bitmap_contains(roaring_bitmap_.get(), doc_id);
+  if (added) {
+    roaring_bitmap_add(roaring_bitmap_.get(), doc_id);
+  }
   UpdateCountsAndVersion(doc_count_.load(std::memory_order_relaxed) + (added ? 1U : 0U));
 }
 
@@ -282,7 +286,10 @@ void PostingList::Remove(DocId doc_id) {
     return;
   }
 
-  const bool removed = roaring_bitmap_remove_checked(roaring_bitmap_.get(), doc_id);
+  const bool removed = roaring_bitmap_contains(roaring_bitmap_.get(), doc_id);
+  if (removed) {
+    roaring_bitmap_remove(roaring_bitmap_.get(), doc_id);
+  }
   const uint64_t previous_count = doc_count_.load(std::memory_order_relaxed);
   UpdateCountsAndVersion(removed && previous_count > 0 ? previous_count - 1 : previous_count);
 }
