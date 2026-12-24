@@ -47,7 +47,8 @@ bool RefuseAllocation(size_t size) {
 }  // namespace
 
 // NOLINTBEGIN(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
-void* operator new(std::size_t size) {
+// Not inlined: GCC would see malloc() behind operator new, or free() on its pointer, and warn of a mismatch.
+[[gnu::noinline]] void* operator new(std::size_t size) {
   void* memory = RefuseAllocation(size) ? nullptr : std::malloc(size == 0 ? 1 : size);
   if (memory == nullptr) {
     throw std::bad_alloc();
@@ -56,7 +57,7 @@ void* operator new(std::size_t size) {
 }
 
 // Replaced too: AddressSanitizer brings its own, whose memory the delete below must not free.
-void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
+[[gnu::noinline]] void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
   try {
     return ::operator new(size);
   } catch (const std::bad_alloc&) {
@@ -64,7 +65,6 @@ void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
   }
 }
 
-// Not inlined: GCC would see free() on a pointer from operator new and warn of a mismatch.
 [[gnu::noinline]] void operator delete(void* memory) noexcept {
   std::free(memory);
 }
