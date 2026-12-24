@@ -180,6 +180,24 @@ gtest_discover_tests(posting_list_test
     RESOURCE_LOCK posting_list_lock
 )
 
+# Set operations of PostingList
+add_executable(posting_list_set_operations_test
+  posting_list_set_operations_test.cpp
+)
+
+target_link_libraries(posting_list_set_operations_test
+  mygramdb_index
+  GTest::gtest_main
+)
+
+gtest_discover_tests(posting_list_set_operations_test
+  TEST_PREFIX "PostingList."
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    RESOURCE_LOCK posting_list_lock
+)
+
 # PostingList thread safety tests
 add_executable(posting_list_thread_safety_test
   posting_list_thread_safety_test.cpp
