@@ -361,7 +361,7 @@ Factual observations about the current behaviour.
 
 - **Search-expression parsing has two codes for one condition.** Server-side expression parsing failures use 3010 `kQueryExpressionParseError` (`src/server/search_pipeline.cpp`); client-side parsing of the same expression grammar uses 7012 `kClientExpressionParseError` (`src/client/search_expression.cpp`).
 
-- **7012 has no C ABI representation.** `mygramclient_parse_search_expression_ex` and `mygramclient_convert_search_expression_ex` are free functions with no client handle, so they return `-1` plus a `diagnostic` string and never set the last-error code (`src/client/mygramclient_c.cpp`).
+- **7012 has no C ABI representation.** `mygramclient_parse_search_expression_ex` and `mygramclient_convert_search_expression_ex` are free functions with no client handle, so they return `-1` plus a `diagnostic` string and never set the last-error code (`src/client/mygramclient_c_expression.cpp`).
 
 - **`DUMP SAVE` discards the underlying storage code.** `DUMP LOAD`, `DUMP VERIFY`, and `DUMP INFO` forward `result.error().code()` verbatim (`src/server/handlers/dump_handler.cpp`), but the synchronous `DUMP SAVE` path returns a fixed 5012 with the message `"Dump save failed"` regardless of cause.
 

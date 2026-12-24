@@ -8,6 +8,7 @@ add_library(mygramclient_static_testing STATIC
   ${CMAKE_SOURCE_DIR}/src/client/mygramclient_response.cpp
   ${CMAKE_SOURCE_DIR}/src/client/mygramclient_validation.cpp
   ${CMAKE_SOURCE_DIR}/src/client/mygramclient_c.cpp
+  ${CMAKE_SOURCE_DIR}/src/client/mygramclient_c_expression.cpp
   ${CMAKE_SOURCE_DIR}/src/client/mygramclient_c_search.cpp
   ${CMAKE_SOURCE_DIR}/src/client/search_expression.cpp
 )
