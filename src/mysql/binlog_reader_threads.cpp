@@ -23,6 +23,7 @@
 #include "mysql/table_name_match.h"
 #include "server/server_types.h"  // For TableContext definition
 #include "utils/constants.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 // NOLINTBEGIN(cppcoreguidelines-pro-*,cppcoreguidelines-avoid-*,readability-magic-numbers)
@@ -342,7 +343,7 @@ bool BinlogReader::ObserveConfiguredTableDdl(const BinlogEvent& event) {
 }
 
 void BinlogReader::ReaderThreadFunc() {
-  mygram::utils::StructuredLog().Event("binlog_reader_thread_started").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("binlog_reader_thread_started").Info(); });
 
   try {
     // Get starting GTID
@@ -996,7 +997,7 @@ void BinlogReader::ReaderThreadFunc() {
   WakeQueueWaiters();
 
   MarkThreadExited();
-  mygram::utils::StructuredLog().Event("binlog_reader_thread_stopped").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("binlog_reader_thread_stopped").Info(); });
 }
 
 bool BinlogReader::IsMonitoredRowsEventParseFailure(mybinlog::EventType event_type, const unsigned char* buffer,

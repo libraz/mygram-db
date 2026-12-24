@@ -1077,6 +1077,108 @@ TEST_F(SyncWorkerAllocationFailureDeathTest, ASwapThatCannotBeUndoneEndsTheProce
   EXPECT_EXIT(sync_with_a_rollback_that_throws(), ::testing::KilledBySignal(SIGABRT), "");
 }
 
+/**
+ * @brief A reader thread that has no memory left stops replication, not the process
+ */
+class ReaderThreadAllocationFailureTest : public BinlogReaderFixture {
+ protected:
+  void TearDown() override {
+    EndMemoryGone();
+    ReaderAccess::ShouldStop(*reader_) = false;
+    BinlogReaderFixture::TearDown();
+  }
+
+  template <typename ThreadBody>
+  static void RunWithMemoryGone(ThreadBody body) {
+    std::thread thread([&body] {
+      BeginMemoryGone();
+      body();
+    });
+    thread.join();
+    EndMemoryGone();
+  }
+
+  void ExpectStoppedOutOfMemory() {
+    EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load());
+    EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLBinlogError);
+    EXPECT_EQ(reader_->GetLastError(), "out of memory");
+  }
+};
+
+TEST_F(ReaderThreadAllocationFailureTest, TheWorkerStartsAndEndsWithoutItsLogLines) {
+  ReaderAccess::ShouldStop(*reader_) = true;
+  RunWithMemoryGone([this] { ReaderAccess::WorkerThreadFunc(*reader_); });
+  EXPECT_EQ(reader_->GetLastError(), "");
+}
+
+TEST_F(ReaderThreadAllocationFailureTest, TheReaderStartsAndEndsWithoutItsLogLines) {
+  ReaderAccess::CurrentGtid(*reader_).clear();
+  ReaderAccess::ShouldStop(*reader_) = true;
+  RunWithMemoryGone([this] { ReaderAccess::ReaderThreadFunc(*reader_); });
+  EXPECT_EQ(reader_->GetLastError(), "");
+}
+
+TEST_F(ReaderThreadAllocationFailureTest, AReaderThatCannotCopyItsPositionStops) {
+  ReaderAccess::CurrentGtid(*reader_) = kAppliedGtid;
+  RunWithMemoryGone([this] { ReaderAccess::ReaderThreadFunc(*reader_); });
+  ExpectStoppedOutOfMemory();
+}
+
+/// The worker's loop throws @p failure, after its first line was logged, and @p arm runs just before.
+class WorkerFailureAllocationTest : public ReaderThreadAllocationFailureTest {
+ protected:
+  template <typename Failure, typename Arm>
+  void RunWorkerThatThrows(const Failure& failure, Arm arm) {
+    server::TableContext broken;
+    broken.name = "broken";
+    broken.config = table_config_;
+    broken.config.name = "broken";
+    ReaderAccess::TableContexts(*reader_)["broken"] = &broken;
+    reader_->SetAfterProcessingFailurePublishedHookForTest([&failure, arm] {
+      arm();
+      throw failure;
+    });
+    auto event = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1));
+    event->table_name = "broken";
+    {
+      std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+      ReaderAccess::EventQueue(*reader_).push(std::move(event));
+    }
+    std::thread worker([this] { ReaderAccess::WorkerThreadFunc(*reader_); });
+    worker.join();
+    EndMemoryGone();
+    reader_->SetAfterProcessingFailurePublishedHookForTest({});
+    ReaderAccess::TableContexts(*reader_).erase("broken");
+  }
+};
+
+TEST_F(WorkerFailureAllocationTest, AWorkerThatCannotReportItsFailureStops) {
+  RunWorkerThatThrows(std::bad_alloc(), [] { BeginMemoryGone(); });
+  ExpectStoppedOutOfMemory();
+}
+
+/// Every copy of the failure's message fails in turn. The worker stops, and its error is stored.
+TEST_F(WorkerFailureAllocationTest, AMessageThatCannotBeCopiedStillStopsTheWorker) {
+  constexpr size_t kMessageLength = 20000;
+  const std::runtime_error failure(std::string(kMessageLength, 'x'));
+  // The error's text is longer than the message by the words before it.
+  constexpr SizeRange kTexts = {kMessageLength, 3 * kMessageLength};
+  constexpr int64_t kMaxCopies = 100;
+  int64_t copies = 0;
+  for (bool reached = true; reached && copies < kMaxCopies; ++copies) {
+    SCOPED_TRACE("copy " + std::to_string(copies));
+    ReaderAccess::ShouldStop(*reader_) = false;
+    ReaderAccess::SetLastError(*reader_, mygram::utils::Error{});
+    RunWorkerThatThrows(failure, [kTexts, copies] { FailAllocation(kTexts, copies); });
+    reached = g_allowance.exchange(-1) == -1;
+    EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load());
+    EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLBinlogError);
+    EXPECT_FALSE(reader_->GetLastError().empty());
+  }
+  EXPECT_LT(copies, kMaxCopies);
+  EXPECT_GT(copies, 2);
+}
+
 }  // namespace
 
 #endif  // USE_MYSQL

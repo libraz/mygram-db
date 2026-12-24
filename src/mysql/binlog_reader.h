@@ -537,9 +537,9 @@ class BinlogReader final : public IBinlogReader {
    * @brief Set last error (thread-safe)
    * @param error Error object with code, message, and optional context
    */
-  void SetLastError(const mygram::utils::Error& error) {
+  void SetLastError(mygram::utils::Error error) {
     std::lock_guard<std::mutex> lock(last_error_mutex_);
-    last_error_ = error;
+    last_error_ = std::move(error);
   }
 
   /** Record why the current run stops. Call before should_stop_ is set. */

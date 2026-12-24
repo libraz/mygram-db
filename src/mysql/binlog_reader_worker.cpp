@@ -16,6 +16,7 @@
 
 #include "mysql/table_name_match.h"
 #include "server/server_types.h"  // For TableContext definition
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::mysql {
@@ -69,7 +70,7 @@ void BinlogReader::MarkThreadExited() {
 }
 
 void BinlogReader::WorkerThreadFunc() {
-  mygram::utils::StructuredLog().Event("binlog_worker_thread_started").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("binlog_worker_thread_started").Info(); });
 
   try {
     // Process events until PopEvent returns nullptr
@@ -140,7 +141,7 @@ void BinlogReader::WorkerThreadFunc() {
 
   WakeQueueWaiters();
   MarkThreadExited();
-  mygram::utils::StructuredLog().Event("binlog_worker_thread_stopped").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("binlog_worker_thread_stopped").Info(); });
 }
 
 bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailureKind* failure_kind,

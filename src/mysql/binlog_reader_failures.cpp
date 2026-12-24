@@ -17,6 +17,7 @@
 
 #include "mybinlog/event_types.h"
 #include "mysql/binlog_event_parser.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::mysql {
@@ -127,20 +128,22 @@ void BinlogReader::FailClosedOnUnevaluableReplayWatermark(const std::string& tab
 }
 
 void BinlogReader::StopOnThreadException(const std::string& thread_name, const std::exception* error) {
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  mygram::utils::StructuredLog log;
-  log.Event("binlog_fatal_error");
-  if (error != nullptr) {
-    SetLastError(MakeError(ErrorCode::kMySQLBinlogError,
-                           "Unhandled exception in binlog " + thread_name + " thread: " + error->what()));
-    log.Field("type", thread_name + "_thread_exception").Field("error", error->what());
-  } else {
-    SetLastError(MakeError(ErrorCode::kMySQLBinlogError,
-                           "Unhandled non-standard exception in binlog " + thread_name + " thread"));
-    log.Field("type", thread_name + "_thread_unknown_exception");
-  }
-  log.Error();
+  // Runs in the thread's handler: nothing may leave it. The error is moved into place, as MakeError() would copy it.
+  SetLastError(mygram::utils::Error(
+      mygram::utils::ErrorCode::kMySQLBinlogError, mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [&] {
+        return error != nullptr ? "Unhandled exception in binlog " + thread_name + " thread: " + error->what()
+                                : "Unhandled non-standard exception in binlog " + thread_name + " thread";
+      })));
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog log;
+    log.Event("binlog_fatal_error");
+    if (error != nullptr) {
+      log.Field("type", thread_name + "_thread_exception").Field("error", error->what());
+    } else {
+      log.Field("type", thread_name + "_thread_unknown_exception");
+    }
+    log.Error();
+  });
   should_stop_.store(true, std::memory_order_release);
 }
 
