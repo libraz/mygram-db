@@ -256,7 +256,7 @@ TEST(CacheManagerTest, PendingInsertClearDisableCancelAndOwnerDestructionAreSafe
   outliving_token.reset();
 }
 
-TEST(CacheManagerTest, PendingPromotionExceptionRollsBackPayloadAndMetadata) {
+TEST(CacheManagerTest, PromotionThatRunsOutOfMemoryRollsBackPayloadAndMetadata) {
   config::CacheConfig config;
   config.enabled = true;
   config.max_memory_bytes = 10 * 1024 * 1024;
@@ -267,7 +267,7 @@ TEST(CacheManagerTest, PendingPromotionExceptionRollsBackPayloadAndMetadata) {
   ASSERT_TRUE(pending.has_value());
 
   mgr.SetBeforeResidentIdentityInsertHookForTest([] { throw std::bad_alloc(); });
-  EXPECT_THROW(mgr.InsertIfPending(std::move(*pending), query, {1, 2}, 15.0), std::bad_alloc);
+  EXPECT_FALSE(mgr.InsertIfPending(std::move(*pending), query, {1, 2}, 15.0));
   EXPECT_EQ(mgr.GetStatistics().current_entries, 0U);
   EXPECT_EQ(mgr.GetStatistics().invalidations_deferred, 0U);
   EXPECT_EQ(mgr.GetStatistics().stale_entry_removals, 0U);

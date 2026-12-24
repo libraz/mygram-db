@@ -6,11 +6,24 @@
 #include "cache/cache_manager.h"
 
 #include <algorithm>
+#include <new>
 
 #include "cache/cache_key.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::cache {
+
+namespace {
+
+/// Names a store given up for lack of memory. The log needs memory itself; without it the line is dropped.
+void LogStoreOutOfMemory() {
+  try {
+    mygram::utils::StructuredLog().Event("cache_insert_rejected").Field("reason", "out_of_memory").Warn();
+  } catch (const std::bad_alloc&) {
+  }
+}
+
+}  // namespace
 
 CacheManager::CacheManager(const config::CacheConfig& cache_config, NgramConfigMap ngram_configs,
                            InvalidationQueue::WorkerThreadFactory worker_thread_factory)
@@ -212,7 +225,7 @@ std::optional<CacheManager::PendingInsert> CacheManager::BeginInsert(const query
                                                                      const std::vector<std::string>& ngrams,
                                                                      int ngram_size, int kanji_ngram_size,
                                                                      bool cross_boundary_ngrams,
-                                                                     bool invalidate_on_any_text_change) {
+                                                                     bool invalidate_on_any_text_change) try {
   const auto resolved_key = ResolveCacheKey(query);
   if (!resolved_key.has_value() || !invalidation_mgr_ || !query_cache_ || !invalidation_queue_) {
     return std::nullopt;
@@ -241,6 +254,7 @@ std::optional<CacheManager::PendingInsert> CacheManager::BeginInsert(const query
   if (!invalidation_mgr_->RegisterPendingCacheEntry(identity, std::move(metadata))) {
     return std::nullopt;
   }
+  PendingInsert pending(identity, invalidation_mgr_);
   const size_t index_bytes_after = invalidation_mgr_->MemoryUsage();
   const size_t pending_bytes = index_bytes_after > index_bytes_before ? index_bytes_after - index_bytes_before : 0;
 
@@ -249,17 +263,20 @@ std::optional<CacheManager::PendingInsert> CacheManager::BeginInsert(const query
   while (query_cache_->MemoryUsage() + invalidation_mgr_->MemoryUsage() + invalidation_queue_->MemoryUsage() >
          max_memory_bytes_) {
     if (!can_fit || query_cache_->EvictBatch(std::nullopt) == 0) {
-      invalidation_mgr_->CancelPendingCacheEntry(identity);
+      pending.Cancel();
       query_cache_->IncrementMemoryBudgetRejection();
       return std::nullopt;
     }
   }
 
-  return PendingInsert(identity, invalidation_mgr_);
+  return pending;
+} catch (const std::bad_alloc&) {
+  LogStoreOutOfMemory();
+  return std::nullopt;
 }
 
 bool CacheManager::InsertIfPending(PendingInsert&& pending, const query::Query& query, const std::vector<DocId>& result,
-                                   double query_cost_ms) {
+                                   double query_cost_ms) try {
   if (!pending.active_) {
     return false;
   }
@@ -323,7 +340,7 @@ bool CacheManager::InsertIfPending(PendingInsert&& pending, const query::Query& 
     // Promotion allocates the resident-index node before it
     // changes the pending metadata. On allocation failure, erase the exact
     // payload without a callback, cancel the still-pending registration, and
-    // preserve the exception for the caller.
+    // pass the exception on.
     query_cache_->EraseForAdmissionRollback(pending.identity_);
     pending.Cancel();
     throw;
@@ -338,8 +355,19 @@ bool CacheManager::InsertIfPending(PendingInsert&& pending, const query::Query& 
     return false;
   }
 
+  const bool admitted = AdmitInsertedEntryLocked(CacheEntryIdentity{metadata.key, metadata.entry_generation});
   pending.Consume();
-  return AdmitInsertedEntryLocked(CacheEntryIdentity{metadata.key, metadata.entry_generation});
+  return admitted;
+} catch (const std::bad_alloc&) {
+  // The entry may already be resident: the admission that follows the promotion allocates as well.
+  if (pending.invalidation_manager_.get() == invalidation_mgr_.get()) {
+    std::lock_guard<std::mutex> serialize_lock(serialize_mutex_);
+    query_cache_->EraseForAdmissionRollback(pending.identity_);
+    invalidation_mgr_->UnregisterCacheEntry(pending.identity_);
+  }
+  pending.Cancel();
+  LogStoreOutOfMemory();
+  return false;
 }
 
 bool CacheManager::AdmitInsertedEntryLocked(const CacheEntryIdentity& identity) {

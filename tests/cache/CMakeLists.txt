@@ -299,7 +299,7 @@ add_executable(cache_allocation_failure_test
 )
 
 target_link_libraries(cache_allocation_failure_test PRIVATE
-  mygramdb_cache
+  mygramdb_server  # Includes mygramdb_cache transitively
   GTest::gtest_main
 )
 

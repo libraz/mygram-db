@@ -129,7 +129,8 @@ class CacheManager {
   /**
    * Register invalidation metadata before running a query. An empty result
    * means this query should execute without cache admission (including when
-   * the pending metadata itself cannot fit the shared budget).
+   * the pending metadata itself cannot fit the shared budget, or when memory
+   * runs out).
    */
   [[nodiscard]] std::optional<PendingInsert> BeginInsert(const query::Query& query,
                                                          const std::vector<std::string>& ngrams, int ngram_size = 0,
@@ -138,7 +139,8 @@ class CacheManager {
 
   /**
    * Insert a completed result only while its exact pending registration
-   * remains valid. Consumes the token on every path.
+   * remains valid. Consumes the token on every path. When memory runs out,
+   * everything is taken back and the result counts as not stored.
    */
   bool InsertIfPending(PendingInsert&& pending, const query::Query& query, const std::vector<DocId>& result,
                        double query_cost_ms);

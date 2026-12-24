@@ -22,6 +22,9 @@
 #include "cache/query_cache.h"
 #include "cache_test_fixtures.h"
 #include "config/config.h"
+#include "index/index.h"
+#include "server/search_pipeline.h"
+#include "storage/document_store.h"
 
 namespace {
 
@@ -100,6 +103,113 @@ TEST(CacheAllocationFailureTest, AStoredResultIsAlwaysInvalidatedByARowChange) {
     EXPECT_FALSE(manager.Lookup(query).has_value()) << "the result outlived its registration";
   }
   EXPECT_GT(failing, 10);
+}
+
+TEST(CacheAllocationFailureTest, AStoreThatRunsOutOfMemoryIsGivenUpWithoutAnException) {
+  config::CacheConfig config;
+  config.enabled = true;
+  config.max_memory_bytes = 1024 * 1024;
+  config.min_query_cost_ms = 0.0;
+  config.ttl_seconds = 0;
+  const auto query = CreateQuery("posts", "foobar");
+  const std::vector<std::string> ngrams = {"foo", "oob", "oba", "bar"};
+  const std::vector<DocId> result = {1, 2, 3};
+
+  for (const bool at_begin : {true, false}) {
+    SCOPED_TRACE(at_begin ? "begin" : "insert");
+    int64_t failing = 0;
+    size_t given_up = 0;
+    for (bool reached = true; reached; ++failing) {
+      SCOPED_TRACE(failing);
+      CacheManager manager(config, CreateTestNgramConfigs());
+      std::optional<CacheManager::PendingInsert> pending;
+      bool stored = false;
+      if (!at_begin) {
+        pending = manager.BeginInsert(query, ngrams, 3, 2, true);
+        ASSERT_TRUE(pending.has_value());
+      }
+
+      t_allowance = failing;
+      try {
+        if (at_begin) {
+          pending = manager.BeginInsert(query, ngrams, 3, 2, true);
+        } else {
+          stored = manager.InsertIfPending(std::move(*pending), query, result, 10.0);
+        }
+      } catch (const std::bad_alloc&) {
+        ADD_FAILURE() << "the search that has its result would fail with the store";
+      }
+      reached = t_allowance < 0;
+      t_allowance = -1;
+
+      if (at_begin ? !pending.has_value() : !stored) {
+        ++given_up;
+        const auto stats = manager.GetStatistics();
+        EXPECT_FALSE(manager.Lookup(query).has_value());
+        EXPECT_EQ(stats.current_entries, 0U);
+        EXPECT_EQ(stats.current_memory_bytes, 0U);
+        EXPECT_EQ(stats.invalidation_index_memory_bytes, 0U);
+        EXPECT_EQ(manager.GetTrackedInvalidationEntries(), 0U);
+      }
+    }
+    EXPECT_GT(given_up, 5U);
+  }
+}
+
+TEST(CacheAllocationFailureTest, ASearchIsAnsweredWhenItsStoreRunsOutOfMemory) {
+  config::CacheConfig cache_config;
+  cache_config.enabled = true;
+  cache_config.max_memory_bytes = 1024 * 1024;
+  cache_config.min_query_cost_ms = 0.0;
+  cache_config.ttl_seconds = 0;
+  const config::Config config;
+  index::Index index(3, 2);
+  storage::DocumentStore store;
+  const std::string text = "foobar";
+  const auto doc_id = store.AddDocument("1", {}, text);
+  ASSERT_TRUE(doc_id.has_value());
+  index.AddDocument(*doc_id, text);
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = "posts";
+  query.search_text = text;
+  query.limit = 100;
+
+  // One letter per refused allocation: the search failed (F), or was answered and its result stored (S) or not (N).
+  std::string outcomes;
+  int64_t failing = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    CacheManager manager(cache_config, CreateTestNgramConfigs());
+    server::search_pipeline::FullPipelineParams params;
+    params.current_index = &index;
+    params.current_doc_store = &store;
+    params.full_config = &config;
+    params.cache_manager = &manager;
+    params.ngram_size = 3;
+    params.kanji_ngram_size = 2;
+    std::vector<DocId> results;
+    reached = RunWithFailingAllocation(failing, [&] {
+      auto output = server::search_pipeline::ExecuteFullPipeline(query, params);
+      if (output.has_value()) {
+        results = std::move(output->results);
+      }
+    });
+    if (results.empty()) {
+      outcomes += 'F';
+      continue;
+    }
+    EXPECT_EQ(results, std::vector<DocId>{*doc_id});
+    const bool stored = manager.GetStatistics().current_entries == 1;
+    outcomes += stored ? 'S' : 'N';
+    EXPECT_EQ(manager.GetTrackedInvalidationEntries(), stored ? 1U : 0U);
+  }
+
+  // The search itself allocates between the registration and the insert, so its failures separate the two.
+  const size_t last_failed = outcomes.rfind('F');
+  ASSERT_NE(last_failed, std::string::npos) << outcomes;
+  EXPECT_LT(outcomes.find('N'), last_failed) << "refused while the registration is made: " << outcomes;
+  EXPECT_NE(outcomes.find('N', last_failed), std::string::npos) << "refused while the result is stored: " << outcomes;
 }
 
 TEST(CacheAllocationFailureTest, AFailedInsertLeavesNoTraceAndCanBeRepeated) {
