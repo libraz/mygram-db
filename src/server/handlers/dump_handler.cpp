@@ -13,7 +13,6 @@
 #include <fstream>
 #include <iomanip>
 #include <optional>
-#include <shared_mutex>
 #include <sstream>
 
 #include "cache/cache_manager.h"
@@ -28,6 +27,7 @@
 #include "server/replication_pause_guard.h"
 #include "server/sync_operation_manager.h"
 #include "server/table_catalog.h"
+#include "server/table_generation_lock.h"
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v2.h"
 #include "storage/dump_source_identity.h"
@@ -541,8 +541,7 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
   // Taken right before the live tables are replaced, so that statistics answer
   // while the dump is read, and held until the cache is cleared and the BM25 statistics match: a request that
   // passed the loading flag before it was set would otherwise mix the old and the new contents.
-  std::vector<std::unique_lock<std::shared_mutex>> generation_locks;
-  generation_locks.reserve(ctx_.table_catalog->GetTables().size());
+  TableGenerationLocks generation_locks;
 
   storage::DumpSourceIdentity loaded_source_identity;
   std::string expected_source_server_uuid;
@@ -625,12 +624,7 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
                                                 1024ULL * 1024ULL},
       &loaded_source_identity,
       [this] { return ctx_.shutdown_flag != nullptr && ctx_.shutdown_flag->load(std::memory_order_acquire); },
-      [this, &generation_locks] {
-        for (const auto& [table_name, table_ctx] : ctx_.table_catalog->GetTables()) {
-          (void)table_name;
-          generation_locks.emplace_back(*table_ctx->generation_mutex);
-        }
-      }));
+      [this, &generation_locks] { generation_locks = LockTableGenerations(ctx_.table_catalog->GetTables()); }));
 
 #ifdef USE_MYSQL
   if (result) {

@@ -7,8 +7,8 @@
 #include <httplib.h>
 
 #include <limits>
+#include <mutex>
 #include <nlohmann/json.hpp>
-#include <shared_mutex>
 #include <string>
 
 #include "config/config.h"
@@ -256,7 +256,7 @@ TEST_F(HttpServerTest, MalformedBodyIsRejectedWithoutWaitingForTheGenerationLock
   client.set_read_timeout(2);
 
   // An exclusive holder (index swap, dump load) must not stall a request whose body never parses.
-  std::unique_lock<std::shared_mutex> exclusive(*table_context_.generation_mutex);
+  std::unique_lock<mygram::utils::WriterTurnMutex> exclusive(*table_context_.generation_mutex);
   auto res = client.Post("/tables/test/search", "{not json", "application/json");
   exclusive.unlock();
 

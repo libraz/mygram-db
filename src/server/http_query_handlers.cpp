@@ -168,7 +168,7 @@ std::optional<HttpServer::LockedHttpTable> HttpServer::AcquireHttpTable(const st
   }
 
   LockedHttpTable table;
-  table.generation_lock = std::shared_lock<std::shared_mutex>(*lookup.table_ctx->generation_mutex);
+  table.generation_lock = std::shared_lock<mygram::utils::WriterTurnMutex>(*lookup.table_ctx->generation_mutex);
   table.table_ctx = lookup.table_ctx;
   table.table_key = std::move(lookup.table_key);
   return table;

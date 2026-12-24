@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "mysql/binlog_reader_interface.h"
+#include "utils/writer_turn_mutex.h"
 
 namespace mygramdb::server {
 
@@ -26,6 +27,7 @@ namespace mygramdb::server {
 class MockBinlogReader : public mysql::IBinlogReader {
  public:
   mygram::utils::Expected<void, mygram::utils::Error> Start() override {
+    mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
     Record("Start");
     if (on_start_) {
       on_start_();
@@ -38,6 +40,7 @@ class MockBinlogReader : public mysql::IBinlogReader {
   }
 
   void Stop() override {
+    mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
     running_ = false;
     Record("Stop");
     if (on_stop_) {

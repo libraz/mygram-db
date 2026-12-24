@@ -739,7 +739,7 @@ TEST_F(DumpHandlerGtidTest, TableLockIsFreeDuringReplicationRestart) {
   mock_binlog_reader_->SetOnStart([&] {
     // Statistics take the lock from another thread
     std::thread([&] {
-      const std::shared_lock<std::shared_mutex> lock(*table_ctx_->generation_mutex, std::try_to_lock);
+      const std::shared_lock<mygram::utils::WriterTurnMutex> lock(*table_ctx_->generation_mutex, std::try_to_lock);
       lock_free_at_start = lock.owns_lock();
     }).join();
     query::Query search_query;

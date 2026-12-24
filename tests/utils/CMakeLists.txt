@@ -422,3 +422,17 @@ gtest_discover_tests(optimize_memory_estimate_test
     RUN_SERIAL TRUE
     TIMEOUT 300
 )
+
+add_executable(writer_turn_mutex_test
+  writer_turn_mutex_test.cpp
+)
+
+target_link_libraries(writer_turn_mutex_test PRIVATE
+  mygramdb_utils
+  GTest::gtest_main
+)
+
+gtest_discover_tests(writer_turn_mutex_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)

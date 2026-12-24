@@ -2,6 +2,8 @@
 
 #include <utility>
 
+#include "utils/writer_turn_mutex.h"
+
 namespace mygramdb::server {
 
 void OperationCoordinator::Token::Release() {
@@ -103,11 +105,13 @@ void OperationCoordinator::Release(uint64_t generation) {
 }
 
 bool OperationCoordinator::WaitForIdle(std::chrono::milliseconds timeout) {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   std::unique_lock<std::mutex> lock(mutex_);
   return idle_cv_.wait_for(lock, timeout, [this] { return !active_.has_value(); });
 }
 
 void OperationCoordinator::WaitForIdle() {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   std::unique_lock<std::mutex> lock(mutex_);
   idle_cv_.wait(lock, [this] { return !active_.has_value(); });
 }

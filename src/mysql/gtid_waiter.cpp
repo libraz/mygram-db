@@ -12,6 +12,7 @@
 #include <utility>
 
 #include "mysql/connection.h"
+#include "utils/writer_turn_mutex.h"
 
 namespace mygramdb::mysql {
 
@@ -32,6 +33,7 @@ mygram::utils::Expected<void, mygram::utils::Error> WaitForAppliedPosition(const
                                                                            std::chrono::milliseconds poll_interval,
                                                                            GtidWaitCancellation cancellation_requested,
                                                                            const GtidWaitRuntime& runtime) {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;

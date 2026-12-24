@@ -66,7 +66,7 @@ CommandHandler::GetResolvedTableContext(const std::string& table_key) {
     return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kTableNotFound, "Table not found: " + table_key));
   }
 
-  std::shared_lock<std::shared_mutex> generation_lock(*table_ctx->generation_mutex);
+  std::shared_lock<mygram::utils::WriterTurnMutex> generation_lock(*table_ctx->generation_mutex);
 
   TableContextResult result{};
   result.table_context = table_ctx;

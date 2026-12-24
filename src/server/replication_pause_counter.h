@@ -20,6 +20,8 @@
 #include <mutex>
 #include <string>
 
+#include "utils/writer_turn_mutex.h"
+
 namespace mygramdb::server::replication_pause {
 
 class Counter {
@@ -69,6 +71,7 @@ class Counter {
   }
 
   std::string WaitForDrainedGTID() {
+    mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
     std::unique_lock<std::mutex> lock(drain_mutex_);
     drain_cv_.wait(lock, [this]() { return drain_published_ || count_.load(std::memory_order_acquire) <= 0; });
     return drained_gtid_;

@@ -7,6 +7,7 @@
 #include "mysql/connection.h"
 #endif
 #include "utils/structured_log.h"
+#include "utils/writer_turn_mutex.h"
 
 namespace mygramdb::app {
 
@@ -69,6 +70,7 @@ void StartupLoader::RequestStop() {
 }
 
 void StartupLoader::Join() {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   if (thread_.joinable()) {
     thread_.join();
   }

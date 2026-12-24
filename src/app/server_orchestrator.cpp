@@ -11,7 +11,6 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
-#include <shared_mutex>
 #include <thread>
 #include <unordered_map>
 
@@ -31,6 +30,7 @@
 #include "server/http_server.h"
 #include "server/operation_coordinator.h"
 #include "server/request_dispatcher.h"
+#include "server/table_generation_lock.h"
 #include "server/tcp_server.h"
 #include "storage/dump_format_v2.h"
 #include "storage/dump_source_identity.h"
@@ -771,17 +771,10 @@ Expected<std::string, mygram::utils::Error> ServerOrchestrator::InstallStartupDu
       dump_contexts.emplace(table_name, std::make_pair(table_ctx->index.get(), table_ctx->doc_store.get()));
     }
     // Held only while the tables are replaced: INFO and /metrics wait on these locks.
-    std::vector<std::unique_lock<std::shared_mutex>> generation_locks;
-    generation_locks.reserve(table_contexts_.size());
+    server::TableGenerationLocks generation_locks;
     auto dump = ReadStartupDump(
         deps_.config, deps_.dump_dir, *source_uuid, dump_contexts,
-        [&]() {
-          for (const auto& [table_name, table_ctx] : table_contexts_) {
-            (void)table_name;
-            generation_locks.emplace_back(*table_ctx->generation_mutex);
-          }
-        },
-        cancelled);
+        [&]() { generation_locks = server::LockTableGenerations(table_contexts_); }, cancelled);
     generation_locks.clear();
     if (!dump) {
       return dump;

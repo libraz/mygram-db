@@ -1689,3 +1689,31 @@ gtest_discover_tests(list_query_benchmark_test
     RUN_SERIAL TRUE
     TIMEOUT 600
 )
+
+add_executable(table_generation_lock_test
+  table_generation_lock_test.cpp
+)
+
+target_link_libraries(table_generation_lock_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(table_generation_lock_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
+add_executable(apply_under_search_load_test
+  apply_under_search_load_test.cpp
+)
+
+target_link_libraries(apply_under_search_load_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(apply_under_search_load_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)

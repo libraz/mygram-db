@@ -134,7 +134,7 @@ TEST_F(DumpHandlerTest, DumpLoadWaitsForExistingGenerationReadersBeforeReplacing
   ASSERT_TRUE(table_ctx_->index->AddDocument(static_cast<index::DocId>(*live_id), "must remain visible"));
   ASSERT_EQ(table_ctx_->doc_store->Size(), 4U);
 
-  std::shared_lock<std::shared_mutex> in_flight_request(*table_ctx_->generation_mutex);
+  std::shared_lock<mygram::utils::WriterTurnMutex> in_flight_request(*table_ctx_->generation_mutex);
   query::Query load_query;
   load_query.type = query::QueryType::DUMP_LOAD;
   load_query.filepath = test_filepath_;
@@ -195,7 +195,7 @@ TEST_F(DumpLoadStoppedMidReadTest, ShutdownLeavesTheLiveTablesInPlace) {
   handler_ctx_->shutdown_flag = nullptr;
   EXPECT_EQ(response.rfind("ERROR 6027 ", 0), 0U) << response;
   EXPECT_EQ(table_ctx_->doc_store->Size(), 4U);
-  std::unique_lock<std::shared_mutex> released(*table_ctx_->generation_mutex, std::try_to_lock);
+  std::unique_lock<mygram::utils::WriterTurnMutex> released(*table_ctx_->generation_mutex, std::try_to_lock);
   EXPECT_TRUE(released.owns_lock());
 }
 
@@ -209,7 +209,7 @@ TEST_F(DumpHandlerTest, DumpLoadStatusReplacesPreviousCompletedSaveWhileWaitingF
   handler_ctx_->dump_progress = &progress;
   progress.Complete("previous-successful-save.dmp");
 
-  std::shared_lock<std::shared_mutex> in_flight_request(*table_ctx_->generation_mutex);
+  std::shared_lock<mygram::utils::WriterTurnMutex> in_flight_request(*table_ctx_->generation_mutex);
   query::Query load_query;
   load_query.type = query::QueryType::DUMP_LOAD;
   load_query.filepath = test_filepath_;

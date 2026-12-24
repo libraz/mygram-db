@@ -533,14 +533,14 @@ class HttpServer {
 
   /** @brief A parsed query bound to its table, ready for the search pipeline. */
   struct PreparedHttpQuery {
-    std::shared_lock<std::shared_mutex> generation_lock;
+    std::shared_lock<mygram::utils::WriterTurnMutex> generation_lock;
     TableContext* table_ctx = nullptr;
     query::Query query;
   };
 
   /** @brief An available table, read-locked for the rest of the request. */
   struct LockedHttpTable {
-    std::shared_lock<std::shared_mutex> generation_lock;
+    std::shared_lock<mygram::utils::WriterTurnMutex> generation_lock;
     TableContext* table_ctx = nullptr;
     std::string table_key;
   };

@@ -16,9 +16,9 @@
 #include <chrono>
 #include <cstring>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
-#include <shared_mutex>
 #include <sstream>
 #include <utility>
 
@@ -88,7 +88,7 @@ bool BinlogReader::ProcessEvent(const BinlogEvent& event, mygram::utils::Error* 
   }
 
   auto* table_context = table_iter->second;
-  std::unique_lock<std::shared_mutex> generation_lock(*table_context->generation_mutex);
+  std::unique_lock<mygram::utils::WriterTurnMutex> generation_lock(*table_context->generation_mutex);
   const bool is_legacy_context = table_context == &legacy_table_context_;
   index::Index* current_index =
       table_context->index ? table_context->index.get() : (is_legacy_context ? legacy_index_ : nullptr);

@@ -352,7 +352,7 @@ void HttpServer::HandleHealthDetail(const httplib::Request& req, httplib::Respon
   size_t total_documents = 0;
   for (const auto& [table_name, ctx] : table_contexts_) {
     if (ctx != nullptr && ctx->index) {
-      std::shared_lock<std::shared_mutex> generation_lock(*ctx->generation_mutex);
+      std::shared_lock<mygram::utils::WriterTurnMutex> generation_lock(*ctx->generation_mutex);
       total_terms += ctx->index->TermCount();
       // Note: Index doesn't have document count method, use doc_store instead
       if (ctx->doc_store != nullptr) {

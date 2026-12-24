@@ -14,7 +14,6 @@
 #include <future>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -245,7 +244,7 @@ class StartupDumpLoaderTest : public StartupDumpTest {
 
   mygram::utils::Expected<std::string, mygram::utils::Error> Restore(int stop_at,
                                                                      const std::function<bool()>& loader_stopped) {
-    std::vector<std::unique_lock<std::shared_mutex>> locks;
+    std::vector<std::unique_lock<mygram::utils::WriterTurnMutex>> locks;
     std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>> contexts{
         {live_.name, {live_.index.get(), live_.doc_store.get()}}};
     int seen = 0;
@@ -266,7 +265,7 @@ class StartupDumpLoaderTest : public StartupDumpTest {
   }
 
   bool GenerationLockIsFree() const {
-    std::unique_lock<std::shared_mutex> lock(*live_.generation_mutex, std::try_to_lock);
+    std::unique_lock<mygram::utils::WriterTurnMutex> lock(*live_.generation_mutex, std::try_to_lock);
     return lock.owns_lock();
   }
 

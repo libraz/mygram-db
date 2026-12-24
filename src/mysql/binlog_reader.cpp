@@ -26,6 +26,7 @@
 #include "server/server_types.h"  // For TableContext definition
 #include "utils/fd_guard.h"
 #include "utils/structured_log.h"
+#include "utils/writer_turn_mutex.h"
 
 // NOLINTBEGIN(cppcoreguidelines-pro-*,cppcoreguidelines-avoid-*,readability-magic-numbers)
 
@@ -67,6 +68,7 @@ BinlogReader::~BinlogReader() {
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
@@ -312,6 +314,7 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
 }
 
 void BinlogReader::Stop() {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   // Serialize Stop() calls to prevent concurrent join races (#5)
   // This mutex ensures only one Stop() runs at a time, and subsequent
   // callers wait for the first to complete rather than racing on should_stop_.

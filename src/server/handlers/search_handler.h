@@ -64,7 +64,7 @@ class SearchHandler : public CommandHandler {
    * @brief Result from ExecuteSearchPipeline
    */
   struct PipelineOutput {
-    std::shared_lock<std::shared_mutex> generation_lock;
+    std::shared_lock<mygram::utils::WriterTurnMutex> generation_lock;
     search_pipeline::FullPipelineOutput pipeline;  ///< What ExecuteFullPipeline returned
     query::DebugInfo debug_info;                   ///< Debug info (populated when debug_mode)
     index::Index* current_index = nullptr;

@@ -9,8 +9,8 @@
 
 #include <sys/socket.h>
 
+#include <mutex>
 #include <optional>
-#include <shared_mutex>
 
 #include "cache/cache_manager.h"
 #include "loader/initial_loader.h"
@@ -264,7 +264,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
       reader->Stop();
     }
     {
-      std::unique_lock<std::shared_mutex> generation_lock(*live_ctx->generation_mutex);
+      std::unique_lock<mygram::utils::WriterTurnMutex> generation_lock(*live_ctx->generation_mutex);
       // Searches during the hand-off may have cached results computed from the discarded snapshot. Cleared
       // before the swap: a clear that throws leaves the whole rollback to be run again.
       auto* rollback_cache = cache_manager_.load(std::memory_order_acquire);
@@ -527,7 +527,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
       // the candidates retain the complete old live table for rollback until
       // replication has restarted successfully.
       {
-        std::unique_lock<std::shared_mutex> generation_lock(*ctx->generation_mutex);
+        std::unique_lock<mygram::utils::WriterTurnMutex> generation_lock(*ctx->generation_mutex);
         previous_bm25_total_length = ctx->bm25_stats.total_doc_length.load(std::memory_order_relaxed);
         previous_bm25_doc_count = ctx->bm25_stats.doc_count.load(std::memory_order_relaxed);
         // The shared reader must restart from the older drained position so

@@ -12,7 +12,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <shared_mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
@@ -29,6 +28,7 @@
 #include "storage/document_store.h"
 #include "utils/constants.h"
 #include "utils/network_utils.h"
+#include "utils/writer_turn_mutex.h"
 
 namespace mygramdb::mysql {
 class IBinlogReader;
@@ -235,6 +235,24 @@ struct TableReplayWatermark {
 };
 
 /**
+ * @brief How long searches may hold off a change of a table, and a change the searches
+ */
+inline constexpr mygram::utils::WriterTurnMutex::Limits kTableGenerationLimits{
+    // 1,000 rows/s under 16 searching connections: 1 ms costs a third of the searches of 5 ms,
+    // 20 ms gains none that can be told from noise and doubles the longest wait of a row to 23 ms.
+    std::chrono::milliseconds(5),
+    // Shares of 1/4, 1/2 and 1 all keep up with 4,000 rows/s; at 20,000 rows/s the larger ones
+    // cost 30% and 45% more of the searches.
+    0.25,
+    // The longest pause a search may see for a turn. With slow searches at 1,000 rows/s, 5 and
+    // 20 ms could be told from it neither by the searches answered nor by the wait of a row.
+    std::chrono::milliseconds(10),
+    // Ends a turn when no further row is queued. At 1,000 rows/s, 1 ms costs a tenth of the
+    // searches and 50 us gains none.
+    std::chrono::microseconds(200),
+};
+
+/**
  * @brief Table context managing resources for a single table
  */
 struct TableContext {
@@ -244,7 +262,10 @@ struct TableContext {
   // replay fence, and cache generation) against request-side reads.  Normal
   // requests take a shared lock; binlog mutations and SYNC/DUMP publication
   // take the unique lock so a request can never observe a mixed generation.
-  std::shared_ptr<std::shared_mutex> generation_mutex = std::make_shared<std::shared_mutex>();
+  // A waiting writer gets its turn, so searches cannot hold replication off. A
+  // thread locks one table once; several only through LockTableGenerations().
+  std::shared_ptr<mygram::utils::WriterTurnMutex> generation_mutex =
+      std::make_shared<mygram::utils::WriterTurnMutex>(kTableGenerationLimits);
   std::unique_ptr<index::Index> index;
   std::unique_ptr<storage::DocumentStore> doc_store;
   BM25Stats bm25_stats;

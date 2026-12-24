@@ -128,6 +128,7 @@ class StatisticsSnapshotCache {
   template <typename MapT>
   AggregatedMetrics Get(const MapT& tables,
                         std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now()) {
+    mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
     std::lock_guard lock(mutex_);
     if (!snapshot_.has_value() || now - captured_at_ >= max_age_) {
       snapshot_ = StatisticsService::AggregateMetrics(tables);
@@ -148,7 +149,7 @@ AggregatedMetrics StatisticsService::AggregateMetrics(const MapT& tables) {
   AggregatedMetrics metrics;
 
   for (const auto& [table_name, ctx] : tables) {
-    std::shared_lock<std::shared_mutex> generation_lock(*ctx->generation_mutex);
+    std::shared_lock<mygram::utils::WriterTurnMutex> generation_lock(*ctx->generation_mutex);
     TableAggregatedMetrics table_metrics;
     table_metrics.index_memory = ctx->index->MemoryUsage();
     table_metrics.document_memory = ctx->doc_store->MemoryUsage();

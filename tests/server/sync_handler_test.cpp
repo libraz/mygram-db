@@ -16,7 +16,6 @@
 #include <cstdlib>
 #include <future>
 #include <mutex>
-#include <shared_mutex>
 #include <stdexcept>
 #include <thread>
 
@@ -251,7 +250,8 @@ TEST_F(SyncHandlerTest, StartingASyncLeavesTheTableLockFree) {
     }
     lock_was_free =
         std::async(std::launch::async, [&] {
-          return std::unique_lock<std::shared_mutex>(*table_ctx_->generation_mutex, std::try_to_lock).owns_lock();
+          return std::unique_lock<mygram::utils::WriterTurnMutex>(*table_ctx_->generation_mutex, std::try_to_lock)
+              .owns_lock();
         }).get();
     return *config_;
   });

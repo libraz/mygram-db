@@ -11,7 +11,6 @@
 #include <functional>
 #include <future>
 #include <mutex>
-#include <shared_mutex>
 
 #include "index/index.h"
 #include "query/query_parser.h"
@@ -298,15 +297,16 @@ TEST_F(DebugHandlerTest, BinlogApplyProceedsWhileOptimizeRuns) {
     if (applied) {
       return;
     }
-    applied = std::async(std::launch::async, [&] {
-                const std::unique_lock<std::shared_mutex> lock(*table_ctx_->generation_mutex, std::try_to_lock);
-                if (!lock.owns_lock()) {
-                  return false;
-                }
-                table_ctx_->index->AddDocument(100, "hello again");
-                table_ctx_->index->RemoveDocument(2, "test document");
-                return true;
-              }).get();
+    applied =
+        std::async(std::launch::async, [&] {
+          const std::unique_lock<mygram::utils::WriterTurnMutex> lock(*table_ctx_->generation_mutex, std::try_to_lock);
+          if (!lock.owns_lock()) {
+            return false;
+          }
+          table_ctx_->index->AddDocument(100, "hello again");
+          table_ctx_->index->RemoveDocument(2, "test document");
+          return true;
+        }).get();
   });
   query::Query query;
   query.type = query::QueryType::OPTIMIZE;

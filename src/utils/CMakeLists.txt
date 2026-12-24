@@ -12,6 +12,7 @@ add_library(mygramdb_utils STATIC
   periodic_worker.cpp
   roaring_staged_edit.cpp
   log_manager.cpp
+  writer_turn_mutex.cpp
 )
 
 # PIC is required because this static library is linked into the shared

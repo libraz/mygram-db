@@ -20,6 +20,7 @@
 #include "utils/fd_guard.h"
 #include "utils/memory_utils.h"
 #include "utils/structured_log.h"
+#include "utils/writer_turn_mutex.h"
 
 namespace mygramdb::server {
 
@@ -117,6 +118,7 @@ SyncOperationManager::~SyncOperationManager() {
 // for SYNC STATUS. Exclusion against a duplicate launch comes from the slot.
 mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager::StartSync(
     const std::string& table_name, SyncOrigin origin) {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -464,6 +466,7 @@ void SyncOperationManager::RequestShutdown() {
 }
 
 bool SyncOperationManager::WaitForCompletion(int timeout_sec) {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(timeout_sec);
 
   {
@@ -506,6 +509,7 @@ bool SyncOperationManager::WaitForCompletion(int timeout_sec) {
 }
 
 void SyncOperationManager::WaitForCompletion() {
+  mygram::utils::WriterTurnMutex::AssertNoneHeldByThisThread();
   {
     std::unique_lock<std::mutex> lock(syncing_tables_mutex_);
     syncing_tables_cv_.wait(lock, [this] { return syncing_tables_.empty(); });
