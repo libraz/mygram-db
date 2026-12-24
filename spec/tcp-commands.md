@@ -903,6 +903,13 @@ checked and converted; they can wait from the replacement of the tables until th
 are rebuilt and replication is restarted. `GET /health`, `GET /health/live` and `GET /health/ready`
 do not wait for a load.
 
+**While a save runs.** A server shutdown cancels a `DUMP SAVE` or an automatic snapshot that has
+not yet put its file in place: the temporary file is removed, a dump already at that path stays as
+it was, and `DUMP STATUS` reports `FAILED` with an `error` ending in `server is shutting down`
+(`src/server/handlers/dump_handler.cpp`, `src/server/snapshot_scheduler.cpp`). A save that shutdown
+finds already flushing its finished file to disk completes instead, and the shutdown waits for it,
+which can take tens of seconds for a large dump on slow storage.
+
 **Mutual-exclusion errors.** The code depends on which operation blocks the request. A
 conflict with `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or the long-operation coordinator answers
 `ERROR 6030` from the per-command sites cited in the table below. A conflict with an in-flight
