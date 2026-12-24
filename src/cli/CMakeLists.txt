@@ -16,6 +16,7 @@ target_link_libraries(mygram-cli PRIVATE
 find_library(READLINE_LIBRARY readline)
 if(READLINE_LIBRARY)
   message(STATUS "Found readline library: ${READLINE_LIBRARY}")
+  target_sources(mygram-cli PRIVATE mygram_cli_completion.cpp)
   target_link_libraries(mygram-cli PRIVATE ${READLINE_LIBRARY})
   target_compile_definitions(mygram-cli PRIVATE HAVE_READLINE)
 else()

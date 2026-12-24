@@ -30,6 +30,8 @@
 #include "cli/mygram-cli.cpp"  // NOLINT(bugprone-suspicious-include)
 #undef main
 
+using mygram::utils::ToUpper;
+
 #include "support/network_test_utils.h"
 
 namespace {

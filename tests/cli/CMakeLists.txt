@@ -32,6 +32,7 @@ find_library(READLINE_LIBRARY readline)
 if(READLINE_LIBRARY)
   add_executable(mygram_cli_completion_test
     mygram_cli_completion_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/cli/mygram_cli_completion.cpp
     ${CMAKE_SOURCE_DIR}/src/cli/mygram_cli_response.cpp
   )
 
