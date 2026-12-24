@@ -536,7 +536,7 @@ struct BM25Config {
  * @brief Root configuration
  */
 struct Config {
-  // Absolute path of the file this runtime configuration was loaded from.
+  // Absolute path of the file this runtime configuration was loaded from, empty when it was read through a pipe.
   // Loader metadata only: it is not a schema/configuration key and is omitted
   // from CONFIG SHOW and dump serialization.
   std::string source_path;

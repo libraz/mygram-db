@@ -12,6 +12,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <system_error>
 
 #include "config/config.h"
 #include "config/config_internal.h"
@@ -128,7 +129,9 @@ mygram::utils::Expected<Config, mygram::utils::Error> BuildConfig(const std::str
     return MakeUnexpected(config_result.error());
   }
   auto& config = *config_result;
-  config.source_path = std::filesystem::canonical(path).string();
+  // A pipe has no canonical path; source_path then stays empty.
+  std::error_code path_error;
+  config.source_path = std::filesystem::canonical(path, path_error).string();
   config.custom_schema = custom_schema;
   if (!custom_schema.empty()) {
     config.source_document = std::make_shared<const std::string>(document_text);
@@ -148,6 +151,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> BuildConfig(const std::str
 }
 
 mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::string& path,
+                                                                     const std::string& config_str,
                                                                      const std::string& custom_schema,
                                                                      bool validation_only) {
   using mygram::utils::ErrorCode;
@@ -155,13 +159,6 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::
   using mygram::utils::MakeUnexpected;
 
   try {
-    // Read config file
-    auto config_str_result = ReadFileToString(path);
-    if (!config_str_result) {
-      return MakeUnexpected(config_str_result.error());
-    }
-    std::string config_str = *config_str_result;
-
     // Parse JSON
     json config_json;
     try {
@@ -191,6 +188,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::
 }
 
 mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::string& path,
+                                                                     const std::string& config_str,
                                                                      const std::string& custom_schema,
                                                                      bool validation_only) {
   using mygram::utils::ErrorCode;
@@ -198,12 +196,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::
   using mygram::utils::MakeUnexpected;
 
   try {
-    // Shared with JSON so a missing, unreadable or empty file reports the same error.
-    auto config_str_result = ReadFileToString(path);
-    if (!config_str_result) {
-      return MakeUnexpected(config_str_result.error());
-    }
-    YAML::Node yaml_root = YAML::Load(*config_str_result);
+    YAML::Node yaml_root = YAML::Load(config_str);
     json json_root = internal::YamlToJson(yaml_root);
 
     std::string config_json_str = json_root.dump();
@@ -236,6 +229,12 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigImpl(const std::
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
+  // Read once for every format tried: a pipe has nothing left for a second read.
+  auto config_str = ReadFileToString(path);
+  if (!config_str) {
+    return MakeUnexpected(config_str.error());
+  }
+
   FileFormat format = DetectFileFormat(path);
 
   switch (format) {
@@ -245,7 +244,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigImpl(const std::
           .Field("format", "json")
           .Field(server::log_fields::kFieldFilepath, path)
           .Debug();
-      return LoadJsonConfig(path, custom_schema, validation_only);
+      return LoadJsonConfig(path, *config_str, custom_schema, validation_only);
 
     case FileFormat::kYaml:
       mygram::utils::StructuredLog()
@@ -253,7 +252,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigImpl(const std::
           .Field("format", "yaml")
           .Field(server::log_fields::kFieldFilepath, path)
           .Debug();
-      return LoadYamlConfig(path, custom_schema, validation_only);
+      return LoadYamlConfig(path, *config_str, custom_schema, validation_only);
 
     case FileFormat::kUnknown:
     default:
@@ -263,7 +262,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigImpl(const std::
           .Field(server::log_fields::kFieldFilepath, path)
           .Field("trying", "yaml_first")
           .Debug();
-      auto yaml_result = LoadYamlConfig(path, custom_schema, validation_only);
+      auto yaml_result = LoadYamlConfig(path, *config_str, custom_schema, validation_only);
       if (yaml_result) {
         return yaml_result;
       }
@@ -274,7 +273,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigImpl(const std::
           .Field("from", "yaml")
           .Field("to", "json")
           .Debug();
-      auto json_result = LoadJsonConfig(path, custom_schema, validation_only);
+      auto json_result = LoadJsonConfig(path, *config_str, custom_schema, validation_only);
       if (json_result) {
         return json_result;
       }

@@ -10,6 +10,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <cstdlib>
 #include <filesystem>
@@ -202,6 +203,40 @@ TEST(ConfigErrorHandlingTest, MissingAndEmptyYamlMatchJsonErrors) {
       << empty_yaml.error().message();
 
   std::filesystem::remove_all(dir);
+}
+
+/**
+ * @brief A path without a known extension reports a missing file like any other path
+ */
+TEST(ConfigErrorHandlingTest, MissingFileOfUnknownExtensionIsNotFound) {
+  const auto result = LoadConfig("/nonexistent/mygramdb.conf");
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kConfigFileNotFound) << result.error().to_string();
+}
+
+/**
+ * @brief A configuration read through a pipe loads; a pipe can be read once and has no directory
+ */
+TEST(ConfigErrorHandlingTest, ConfigurationReadThroughAPipeLoads) {
+  const std::string yaml =
+      "mysql:\n  user: \"test\"\n  database: \"test\"\n"
+      "tables:\n  - name: \"docs\"\n    text_source:\n      column: \"body\"\n"
+      "replication:\n  enable: false\n";
+  const std::string json_text = R"({"mysql":{"user":"test","database":"test"},"replication":{"enable":false},)"
+                                "\n\t"
+                                R"("tables":[{"name":"docs","text_source":{"column":"body"}}]})";
+  for (const std::string& text : {yaml, json_text}) {
+    SCOPED_TRACE(text);
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(pipe(fds), 0);
+    ASSERT_EQ(write(fds[1], text.data(), text.size()), static_cast<ssize_t>(text.size()));
+    close(fds[1]);
+
+    const auto result = LoadConfig("/dev/fd/" + std::to_string(fds[0]));
+    close(fds[0]);
+    ASSERT_TRUE(result) << result.error().to_string();
+    EXPECT_EQ(result->tables.at(0).name, "docs");
+  }
 }
 
 /**
