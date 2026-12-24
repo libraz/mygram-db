@@ -2120,24 +2120,21 @@ void HttpServer::HandleOptimize(const httplib::Request& req, httplib::Response& 
       return;
     }
     table = body["table"].get<std::string>();
+    // To the handler an empty name means every table; only omitting the field asks for that.
+    if (table.empty()) {
+      SendError(res, MakeError(ErrorCode::kTableNotFound, "Table not found: "));
+      return;
+    }
   }
 
   RecordCommand(query::QueryType::OPTIMIZE);
-  if (body.contains("table")) {
-    auto lookup = ResolveHttpTableContext(table);
-    if (lookup.table_ctx == nullptr) {
-      SendError(res, lookup.error.value());
-      return;
-    }
-    table = std::move(lookup.table_key);
-  }
-
   if (!optimize_callback_) {
     SendError(res, kHttpServiceUnavailable,
               MakeError(ErrorCode::kServerInitMissingDependency, "OPTIMIZE handler is not available"));
     return;
   }
 
+  // The handler resolves the table after its busy checks, so a named table is not looked up here.
   const std::string result = optimize_callback_(table);
   constexpr std::string_view kOkPrefix = "OK ";
   if (result.rfind(kOkPrefix, 0) == 0) {
@@ -2151,10 +2148,16 @@ void HttpServer::HandleOptimize(const httplib::Request& req, httplib::Response& 
   if (const auto error_frame = protocol::ParseErrorFrame(result); error_frame.has_value()) {
     const auto code = error_frame->code.has_value() ? static_cast<mygram::utils::ErrorCode>(*error_frame->code)
                                                     : mygram::utils::ErrorCode::kUnknown;
-    SendError(res, kHttpServiceUnavailable, MakeError(code, std::string(error_frame->message)));
+    int status = kHttpServiceUnavailable;
+    if (code == ErrorCode::kTableNotFound && !table.empty()) {
+      status = kHttpNotFound;
+    } else if (code == ErrorCode::kInternalError) {
+      status = kHttpInternalServerError;
+    }
+    SendError(res, status, MakeError(code, std::string(error_frame->message)));
     return;
   }
-  SendError(res, kHttpServiceUnavailable, MakeError(ErrorCode::kInternalError, result));
+  SendError(res, MakeError(ErrorCode::kInternalError, result));
 }
 
 void HttpServer::HandleMetrics(const httplib::Request& req, httplib::Response& res) {

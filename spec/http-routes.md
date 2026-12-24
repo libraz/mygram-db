@@ -563,7 +563,7 @@ Every error row in this table is implemented in `src/server/http_server.cpp`.
 
 Runs the shared maintenance handler for one table or for every configured table. Requires a bearer token when `api.admin_token` is configured (`src/server/http_server.cpp`), as do `GET /config` and `GET /replication/status`.
 
-Order of checks: network ACL → rate limit → `Content-Encoding` → bearer token → `Content-Type` → JSON parse → object shape → field allowlist → table resolution → callback availability. The ACL, the rate limiter and the `Content-Encoding` check run in the pre-routing handler (`src/server/http_server.cpp`), the token in `HttpServer::SetupRoutes`' shared route wrapper, and everything from `Content-Type` onward inside `HttpServer::HandleOptimize`. The bearer token is therefore validated **before** `Content-Type`: a request with no credentials and a wrong `Content-Type` gets `401`, not `415`. An unsupported `Content-Encoding` is refused earlier still, so it gets `415` with or without credentials.
+Order of checks: network ACL → rate limit → `Content-Encoding` → bearer token → `Content-Type` → JSON parse → object shape → field allowlist → empty table name → callback availability → the maintenance handler. The handler checks for a running `SYNC`, `DUMP LOAD` or other long operation and for critical memory before it resolves the table, as on TCP, so an unknown table on a busy server gets the busy code (`src/server/handlers/debug_handler.cpp`). A request is counted as an `OPTIMIZE` command once its table name has been accepted. The ACL, the rate limiter and the `Content-Encoding` check run in the pre-routing handler (`src/server/http_server.cpp`), the token in `HttpServer::SetupRoutes`' shared route wrapper, and everything from `Content-Type` onward inside `HttpServer::HandleOptimize`. The bearer token is therefore validated **before** `Content-Type`: a request with no credentials and a wrong `Content-Type` gets `401`, not `415`. An unsupported `Content-Encoding` is refused earlier still, so it gets `415` with or without credentials.
 
 ### Request body
 
@@ -571,14 +571,14 @@ Order of checks: network ACL → rate limit → `Content-Encoding` → bearer to
 |---|---|---|---|
 | `table` | string | no | Optimize this table; absent or `{}` optimizes every configured table (`src/server/http_server.cpp`) |
 
-The body must be a JSON object (`src/server/http_server.cpp`) and **any field other than `table` is rejected**.
+The body must be a JSON object (`src/server/http_server.cpp`) and **any field other than `table` is rejected**. An empty `table` (`""`) is `404` with `kTableNotFound`, as on TCP, and never means every table.
 
 ### Success
 
 `200`, `application/json`, when the callback's return value starts with `"OK "` (`src/server/http_server.cpp`):
 
 ```json
-{ "status": "ok", "result": "OPTIMIZED tables=1 elapsed_ms=12" }
+{ "status": "ok", "result": "OPTIMIZED tables=1 terms=5000 delta=4000 roaring=1000 memory=60.00 MB" }
 ```
 
 `result` is the callback string with the `"OK "` prefix stripped.
@@ -592,17 +592,14 @@ The body must be a JSON object (`src/server/http_server.cpp`) and **any field ot
 | 400 | Unsupported field | `kQuerySyntaxError` (3000) |
 | 400 | `table` not a string | `kQuerySyntaxError` (3000) |
 | 401 | Missing or wrong bearer token (adds `WWW-Authenticate: Bearer`) | `kPermissionDenied` (7) |
-| 404 | Table not resolvable | `kTableNotFound` (4007) |
+| 404 | `table` empty or not resolvable | `kTableNotFound` (4007) |
 | 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) |
 | 415 | `Content-Encoding` other than `identity` | `kNetworkInvalidRequest` (6007) |
-| 500 | Resolved table has a null index or document store (`ResolveHttpTableContext`); unhandled exception | `kInternalError` (5) |
+| 500 | Named table has a null index or document store, optimizing a table failed, the callback returned neither `OK` nor an `ERROR` frame, or an unhandled exception | `kInternalError` (5) |
 | 503 | No optimize callback wired | `kServerInitMissingDependency` (6026) |
-| 503 | Callback returned a coded `ERROR` frame | the frame's own code |
-| 503 | Callback returned anything else non-`OK` | `kInternalError` (5) |
+| 503 | Any other `ERROR` frame from the callback: `SYNC` in flight (4011), another long operation, critical or insufficient memory (6030), shutdown (6027), no configured table (4007), catalog missing (4008) | the frame's own code |
 
-Every row in this table is implemented in `src/server/http_server.cpp`.
-
-Every callback failure becomes `503`, regardless of the error code carried in the frame.
+Every row in this table is implemented in `src/server/http_server.cpp`. The body carries the handler's own code and message in every case.
 
 ---
 
@@ -789,7 +786,6 @@ Both surfaces raise the same codes for the same faults. When a request carries m
 
 | # | Aspect | TCP behaviour | HTTP behaviour |
 |---|---|---|---|
-| 25 | OPTIMIZE failure | The handler returns the condition's own code, e.g. `kServerBusy` (6030) when a DUMP LOAD or another long operation is in flight (`src/server/handlers/debug_handler.cpp`), reached over HTTP through the shared entry point `TcpServer::HandleOptimizeRequest` (`src/server/tcp_server.cpp`) | The frame's code is preserved in the body but the status is always 503, whatever the code |
 | 26 | Error envelope | Single line `ERROR <code> <message>`, parsed by `ParseErrorFrame` (`src/server/protocol_constants.h`) | JSON object `{"error": …, "error_code": …}` |
 | 27 | Transport-layer rejections | All failures are `ERROR` frames | `413`, `414`, malformed-`Range` `416` and malformed-request-line `400` come from cpp-httplib with a non-JSON body; unmatched routes get an empty-bodied `404` |
 

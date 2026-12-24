@@ -507,6 +507,123 @@ TEST_F(HttpTcpConsistencyTest, HttpOptimizeUsesSharedMaintenanceHandler) {
   EXPECT_EQ(http_server_->GetStats().GetCommandCount(query::QueryType::OPTIMIZE), 2U);
 }
 
+// A refusal that holds for every table is reported before the table is looked up.
+TEST_F(HttpTcpConsistencyTest, OptimizeReportsABusyServerBeforeAnUnknownTable) {
+  client::ClientConfig client_config;
+  client_config.host = "127.0.0.1";
+  client_config.port = tcp_port_;
+  client::MygramClient tcp_client(client_config);
+  ASSERT_TRUE(tcp_client.Connect());
+  ASSERT_TRUE(tcp_client.SendCommand("AUTH maintenance-secret"));
+
+  httplib::Client http_client("127.0.0.1", http_port_);
+  const httplib::Headers headers{{"Authorization", "Bearer maintenance-secret"}};
+
+  const auto expect_same_fault = [&](mygram::utils::ErrorCode code, int http_status) {
+    const auto tcp_response = tcp_client.SendCommand("OPTIMIZE app.missing");
+    ASSERT_TRUE(tcp_response);
+    EXPECT_EQ(ParseTcpErrorCode(*tcp_response), static_cast<int>(code)) << *tcp_response;
+    auto response = http_client.Post("/optimize", headers, R"({"table":"app.missing"})", "application/json");
+    ASSERT_TRUE(response);
+    EXPECT_EQ(response->status, http_status) << response->body;
+    EXPECT_EQ(json::parse(response->body)["error_code"], static_cast<int>(code)) << response->body;
+  };
+
+  {
+    SCOPED_TRACE("dump load in progress");
+    tcp_server_->GetDumpLoadInProgressFlag()->store(true);
+    expect_same_fault(mygram::utils::ErrorCode::kServerBusy, 503);
+    tcp_server_->GetDumpLoadInProgressFlag()->store(false);
+  }
+  {
+    SCOPED_TRACE("another long operation in progress");
+    const auto dump = tcp_server_->GetOperationCoordinator()->Acquire(LongOperation::kDumpSave, "save dump", "a.dmp");
+    ASSERT_TRUE(dump);
+    expect_same_fault(mygram::utils::ErrorCode::kServerBusy, 503);
+  }
+  {
+    SCOPED_TRACE("SYNC in progress");
+    const auto sync = tcp_server_->GetOperationCoordinator()->Acquire(LongOperation::kSync, "start SYNC", "articles");
+    ASSERT_TRUE(sync);
+    expect_same_fault(mygram::utils::ErrorCode::kSyncAlreadyInProgress, 503);
+  }
+  SCOPED_TRACE("idle");
+  expect_same_fault(mygram::utils::ErrorCode::kTableNotFound, 404);
+}
+
+// HTTP asks the handler before judging the table, and passes a 6030 refusal through as 503.
+TEST_F(HttpTcpConsistencyTest, HttpOptimizePassesARefusalThroughForAnUnknownTable) {
+  std::string requested_table;
+  http_server_->SetOptimizeCallback([&requested_table](const std::string& table) {
+    requested_table = table;
+    return ResponseFormatter::FormatError("Memory critically low. Cannot start optimization: ",
+                                          mygram::utils::ErrorCode::kServerBusy);
+  });
+
+  httplib::Client client("127.0.0.1", http_port_);
+  const httplib::Headers headers{{"Authorization", "Bearer maintenance-secret"}};
+  auto response = client.Post("/optimize", headers, R"({"table":"app.missing"})", "application/json");
+  ASSERT_TRUE(response);
+  EXPECT_EQ(response->status, 503) << response->body;
+  EXPECT_EQ(json::parse(response->body)["error_code"], static_cast<int>(mygram::utils::ErrorCode::kServerBusy))
+      << response->body;
+  EXPECT_EQ(requested_table, "app.missing");
+}
+
+// A table without its index does not heal by waiting, so it is not a 503.
+TEST_F(HttpTcpConsistencyTest, OptimizeReportsATableWithoutAnIndexAlikeOnBothSurfaces) {
+  client::ClientConfig client_config;
+  client_config.host = "127.0.0.1";
+  client_config.port = tcp_port_;
+  client::MygramClient tcp_client(client_config);
+  ASSERT_TRUE(tcp_client.Connect());
+  ASSERT_TRUE(tcp_client.SendCommand("AUTH maintenance-secret"));
+  table_ctx_.index.reset();
+
+  const auto tcp_response = tcp_client.SendCommand("OPTIMIZE app.articles");
+  ASSERT_TRUE(tcp_response);
+  EXPECT_EQ(*tcp_response, "ERROR 5 Index or document store not available for table: app.articles");
+
+  httplib::Client http_client("127.0.0.1", http_port_);
+  const httplib::Headers headers{{"Authorization", "Bearer maintenance-secret"}};
+  auto response = http_client.Post("/optimize", headers, R"({"table":"app.articles"})", "application/json");
+  ASSERT_TRUE(response);
+  EXPECT_EQ(response->status, 500) << response->body;
+  const auto body = json::parse(response->body);
+  EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kInternalError));
+  EXPECT_EQ(body["error"], "Index or document store not available for table: app.articles");
+}
+
+// An empty name is a fault in the request, not a command and not "all tables".
+TEST_F(HttpTcpConsistencyTest, OptimizeRejectsAnEmptyTableNameWithoutCountingACommand) {
+  client::ClientConfig client_config;
+  client_config.host = "127.0.0.1";
+  client_config.port = tcp_port_;
+  client::MygramClient tcp_client(client_config);
+  ASSERT_TRUE(tcp_client.Connect());
+  ASSERT_TRUE(tcp_client.SendCommand("AUTH maintenance-secret"));
+  tcp_server_->GetDumpLoadInProgressFlag()->store(true);
+  // AUTH shares the counter OPTIMIZE is reported under.
+  const uint64_t tcp_before = tcp_server_->GetStats().GetCommandCount(query::QueryType::OPTIMIZE);
+
+  const auto tcp_response = tcp_client.SendCommand("OPTIMIZE \"\"");
+  ASSERT_TRUE(tcp_response);
+  EXPECT_EQ(ParseTcpErrorCode(*tcp_response), static_cast<int>(mygram::utils::ErrorCode::kTableNotFound))
+      << *tcp_response;
+
+  httplib::Client http_client("127.0.0.1", http_port_);
+  const httplib::Headers headers{{"Authorization", "Bearer maintenance-secret"}};
+  auto response = http_client.Post("/optimize", headers, R"({"table":""})", "application/json");
+  ASSERT_TRUE(response);
+  EXPECT_EQ(response->status, 404) << response->body;
+  EXPECT_EQ(json::parse(response->body)["error_code"], static_cast<int>(mygram::utils::ErrorCode::kTableNotFound))
+      << response->body;
+
+  EXPECT_EQ(tcp_server_->GetStats().GetCommandCount(query::QueryType::OPTIMIZE), tcp_before);
+  EXPECT_EQ(http_server_->GetStats().GetCommandCount(query::QueryType::OPTIMIZE), 0U);
+  tcp_server_->GetDumpLoadInProgressFlag()->store(false);
+}
+
 TEST_F(HttpTcpConsistencyTest, HttpOptimizePreservesCodedCallbackError) {
   http_server_->SetOptimizeCallback([](const std::string&) {
     return ResponseFormatter::FormatError(
@@ -518,10 +635,19 @@ TEST_F(HttpTcpConsistencyTest, HttpOptimizePreservesCodedCallbackError) {
   auto response = client.Post("/optimize", headers, "{}", "application/json");
 
   ASSERT_TRUE(response);
-  ASSERT_EQ(response->status, 503);
-  const auto body = json::parse(response->body);
+  ASSERT_EQ(response->status, 500);
+  auto body = json::parse(response->body);
   EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kInternalError));
   EXPECT_EQ(body["error"], "Optimization failed");
+
+  // A result that is no frame at all is the same kind of fault.
+  http_server_->SetOptimizeCallback([](const std::string&) { return std::string("garbage"); });
+  response = client.Post("/optimize", headers, "{}", "application/json");
+  ASSERT_TRUE(response);
+  ASSERT_EQ(response->status, 500);
+  body = json::parse(response->body);
+  EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kInternalError));
+  EXPECT_EQ(body["error"], "garbage");
 }
 
 TEST_F(HttpTcpConsistencyTest, ErrorCodesMatchAcrossProtocols) {
