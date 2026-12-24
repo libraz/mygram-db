@@ -22,7 +22,8 @@ using mygram::utils::Error;
 using mygram::utils::Expected;
 
 /**
- * Refuse a GTID, a table count or a table name that the reader would reject, before any byte reaches the filesystem.
+ * Refuse a null table context, and a GTID, a table count or a table name that the reader would reject, before any byte
+ * reaches the filesystem.
  * @p format_name is the dump format named in the errors.
  */
 Expected<void, Error> ValidateDumpInputs(

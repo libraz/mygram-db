@@ -64,7 +64,7 @@ Expected<void, Error> Index::SaveToFile(const std::string& filepath) const {
           MakeError(ErrorCode::kStorageWriteError, "Failed to open temp file for writing", temp_filepath));
     }
 
-    // Serialize to stream (includes CRC32 trailer in V2 format)
+    // Serialize to stream (includes the CRC32 trailer)
     auto result = SaveToStream(ofs);
     if (!result) {
       return result;

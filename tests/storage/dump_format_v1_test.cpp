@@ -774,6 +774,22 @@ TEST(DumpFormatV1Test, DumpWithoutStatisticsLeavesTheCallersStatisticsAlone) {
   CleanupTestFile(filepath);
 }
 
+TEST(DumpFormatV1Test, WriteRejectsANullTableContextWithoutCreatingAFile) {
+  const std::string filepath = TestTempFilePath("null_source");
+  CleanupTestFile(filepath);
+  mygramdb::config::Config config;
+  mygramdb::storage::DocumentStore store;
+  const std::unordered_map<std::string, std::pair<mygramdb::index::Index*, mygramdb::storage::DocumentStore*>> contexts{
+      {"articles", {nullptr, &store}}};
+
+  const auto result = WriteDumpV1(filepath, "GTID:1", config, contexts);
+
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageDumpWriteError);
+  EXPECT_NE(result.error().message().find("null table context: articles"), std::string::npos);
+  EXPECT_FALSE(std::filesystem::exists(filepath));
+}
+
 TEST(DumpFormatV1Test, ReadRejectsANullRestoreTarget) {
   const std::string filepath = TestTempFilePath("null_target");
   mygramdb::config::Config config;

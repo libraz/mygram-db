@@ -36,7 +36,10 @@ Expected<void, Error> ValidateDumpInputs(
                                                          std::to_string(dump_format_limits::config::kMaxTableCount)));
   }
   for (const auto& [table_name, context] : table_contexts) {
-    (void)context;
+    if (context.first == nullptr || context.second == nullptr) {
+      return MakeUnexpected(
+          MakeError(ErrorCode::kStorageDumpWriteError, "Cannot save null table context: " + table_name));
+    }
     if (table_name.size() > dump_format_limits::container::kMaxTableContextNameLength) {
       return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
                                       "Table context name length " + std::to_string(table_name.size()) +

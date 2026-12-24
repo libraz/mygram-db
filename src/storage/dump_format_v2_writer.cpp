@@ -392,10 +392,6 @@ Expected<void, Error> WriteDumpV2(
 
   uint64_t live_memory_bytes = 0;
   for (const auto& [table_name, context] : table_contexts) {
-    if (context.first == nullptr || context.second == nullptr) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kStorageDumpWriteError, "Cannot save null table context: " + table_name));
-    }
     const uint64_t index_memory = context.first->MemoryUsage();
     const uint64_t document_memory = context.second->MemoryUsage();
     if (index_memory > std::numeric_limits<uint64_t>::max() - document_memory) {
