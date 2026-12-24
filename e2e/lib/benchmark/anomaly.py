@@ -22,6 +22,11 @@ class Anomaly:
     message: str
 
 
+def _report_results(data: dict[str, Any]) -> dict[str, Any]:
+    """The results of a run, from memory or from inside a saved report."""
+    return data.get("results", data)
+
+
 def _concurrency_factor(concurrency: int) -> float:
     """Scaling factor for latency thresholds based on concurrency."""
     if concurrency <= 1:
@@ -197,10 +202,11 @@ class AnomalyDetector:
         return anomalies
 
     def check_from_report(self, report_data: dict[str, Any]) -> list[Anomaly]:
-        """Check anomalies from a benchmark report dict.
+        """Check anomalies from benchmark results or a saved report of them.
 
         Handles both comparison and single-target report formats.
         """
+        report_data = _report_results(report_data)
         anomalies: list[Anomaly] = []
 
         # Check comparisons
@@ -245,19 +251,20 @@ class AnomalyDetector:
 
         anomalies: list[Anomaly] = []
 
-        # Build lookup of baseline benchmarks by scenario
-        baseline_map: dict[str, dict] = {}
-        for bench in baseline_data.get("benchmarks", []):
+        # Latency depends on the load, so a level is only compared with itself.
+        baseline_map: dict[tuple[str, int], dict] = {}
+        for bench in _report_results(baseline_data).get("benchmarks", []):
             scenario = bench.get("scenario", bench.get("name", ""))
             if scenario:
-                baseline_map[scenario] = bench
+                baseline_map[scenario, bench.get("concurrency", 1)] = bench
 
         # Check current benchmarks against baseline
-        for bench in current_data.get("benchmarks", []):
+        for bench in _report_results(current_data).get("benchmarks", []):
             scenario = bench.get("scenario", "unknown")
-            if scenario in baseline_map and bench.get("p99_ms"):
+            baseline_bench = baseline_map.get((scenario, bench.get("concurrency", 1)))
+            if baseline_bench is not None and bench.get("p99_ms"):
                 current = _benchmark_result_from_dict(bench)
-                baseline = _benchmark_result_from_dict(baseline_map[scenario])
+                baseline = _benchmark_result_from_dict(baseline_bench)
                 anomalies.extend(self.check_regression(scenario, current, baseline))
 
         return anomalies
