@@ -457,6 +457,53 @@ TEST_F(CliConstantsTest, InteractiveSessionFailsWhenAnOversizedReplyEndsTheConne
   EXPECT_NE(diagnostics.find("Connection to server lost"), std::string::npos) << diagnostics;
 }
 
+/// A stdout that refuses every byte, as a full disk or a closed pipe does.
+class FailingStdout {
+ public:
+  FailingStdout() : old_buf_(std::cout.rdbuf(&refusing_)) {}
+  ~FailingStdout() { std::cout.rdbuf(old_buf_); }
+  FailingStdout(const FailingStdout&) = delete;
+  FailingStdout& operator=(const FailingStdout&) = delete;
+  FailingStdout(FailingStdout&&) = delete;
+  FailingStdout& operator=(FailingStdout&&) = delete;
+
+ private:
+  // The base class accepts nothing.
+  struct Refusing : std::streambuf {};
+  Refusing refusing_;
+  std::streambuf* old_buf_;
+};
+
+TEST_F(CliConstantsTest, OutputThatCannotBeWrittenFailsTheCommand) {
+  const auto expect_failure = [](std::vector<std::string> args) {
+    std::vector<char*> argv;
+    argv.reserve(args.size());
+    for (auto& arg : args) {
+      argv.push_back(arg.data());
+    }
+    const FailingStdout failing;
+    const StderrCapture capture;
+    EXPECT_EQ(cli_main(static_cast<int>(argv.size()), argv.data()), 1);
+    EXPECT_NE(capture.GetOutput().find("standard output"), std::string::npos) << capture.GetOutput();
+  };
+  const auto count = [](const std::string&) -> std::string { return "OK COUNT 7\r\n"; };
+  {
+    SCOPED_TRACE("single command");
+    const ReplyingServer server(count);
+    expect_failure({"mygram-cli", "-p", std::to_string(server.port()), "COUNT", "t", "x"});
+  }
+  {
+    SCOPED_TRACE("interactive");
+    const ReplyingServer server(count);
+    const StdinRedirect input("COUNT t x\nexit\n");
+    expect_failure({"mygram-cli", "-p", std::to_string(server.port())});
+  }
+  {
+    SCOPED_TRACE("version");
+    expect_failure({"mygram-cli", "--version"});
+  }
+}
+
 TEST_F(CliConstantsTest, InteractiveLinesAreCleanedLikeArguments) {
   DroppingServer server;
   Config config;

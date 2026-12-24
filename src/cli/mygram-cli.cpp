@@ -1443,6 +1443,15 @@ ParseResult ParseArguments(int argc, char* argv[]) {
 
 }  // namespace
 
+/// @return @p status, or failure when what the command printed could not be written.
+static int StatusAfterOutput(int status) {
+  if (std::cout.flush()) {
+    return status;
+  }
+  std::cerr << "Failed to write to standard output\n";
+  return 1;
+}
+
 int main(int argc, char* argv[]) {
   // Ignore SIGPIPE so a broken connection raises an errno (EPIPE) instead of
   // silently killing the process during send().
@@ -1450,7 +1459,7 @@ int main(int argc, char* argv[]) {
 
   ParseResult parsed = ParseArguments(argc, argv);
   if (parsed.exit_now) {
-    return parsed.exit_code;
+    return StatusAfterOutput(parsed.exit_code);
   }
 
   MygramClient client(parsed.config);
@@ -1459,7 +1468,7 @@ int main(int argc, char* argv[]) {
   }
 
   if (parsed.config.interactive) {
-    return client.RunInteractive();
+    return StatusAfterOutput(client.RunInteractive());
   }
-  return client.RunSingleCommand(JoinArgsForCommand(parsed.command_args));
+  return StatusAfterOutput(client.RunSingleCommand(JoinArgsForCommand(parsed.command_args)));
 }
