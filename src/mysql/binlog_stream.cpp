@@ -31,7 +31,7 @@ BinlogFetchResult::Status ClassifyFetchError(unsigned int err_no, std::string_vi
   if (err_no == kMySQLErrServerLost) {
     return BinlogFetchResult::Status::kConnectionLost;
   }
-  if (internal::IsConnectionEndingError(err_no)) {
+  if (IsTransientSourceError(internal::ClassifyQueryErrorCode(err_no))) {
     return BinlogFetchResult::Status::kServerGoneAway;
   }
   return BinlogFetchResult::Status::kError;

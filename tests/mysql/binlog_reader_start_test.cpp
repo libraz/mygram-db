@@ -225,6 +225,20 @@ TEST_F(BinlogReaderStartTest, AReaderSurvivesASourceLostRepeatedlyAfterTheLogin)
   reader_->Stop();
 }
 
+TEST_F(BinlogReaderStartTest, AReaderSurvivesADumpTheSourceInterrupts) {
+  auto interrupted = SessionLostAt(FakeMysqlServer::kBinlogDump);
+  interrupted.error_code = 1317;  // ER_QUERY_INTERRUPTED
+  // The main connection, then the metadata and the binlog connection of the start.
+  FakeMysqlServer source({AnsweringSession(), AnsweringSession(), interrupted, AnsweringSession()});
+  ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
+  const auto started = reader_->Start();
+  ASSERT_TRUE(started) << started.error().to_string();
+
+  EXPECT_TRUE(Received(source, FakeMysqlServer::kBinlogDump, 2)) << "the stream was not requested again";
+  EXPECT_TRUE(reader_->IsRunning()) << reader_->GetLastError();
+  reader_->Stop();
+}
+
 }  // namespace mygramdb::mysql
 
 #endif  // USE_MYSQL

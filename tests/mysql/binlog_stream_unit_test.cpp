@@ -102,14 +102,15 @@ TEST(MariaDBGtidPositionTest, AcceptsExactlyTheDocumentedCharacterSet) {
 }
 
 /**
- * @brief A fetch error that ends the transport reconnects; only position and protocol errors stop.
+ * @brief A fetch error that a query would retry reconnects; only position and protocol errors stop.
  */
-TEST(BinlogFetchErrorTest, TransportEndingErrorsReconnectAndOthersStop) {
+TEST(BinlogFetchErrorTest, TransientErrorsReconnectAndOthersStop) {
   using Status = BinlogFetchResult::Status;
 
   EXPECT_EQ(ClassifyFetchError(2013, ""), Status::kConnectionLost);
-  // Source restart, kill and network errors all leave the position intact.
-  for (const unsigned int err_no : {2006U, 2055U, 1053U, 1152U, 1158U, 1159U, 1160U, 1161U, 1927U, 4031U}) {
+  // Source restart, kill, deadlock and network errors all leave the position intact.
+  for (const unsigned int err_no :
+       {2006U, 2055U, 1053U, 1152U, 1158U, 1159U, 1160U, 1161U, 1213U, 1317U, 1927U, 4031U}) {
     EXPECT_EQ(ClassifyFetchError(err_no, ""), Status::kServerGoneAway) << err_no;
   }
 
