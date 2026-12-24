@@ -11,6 +11,7 @@
 
 #include <initializer_list>
 
+#include "config/config.h"
 #include "mybinlog/mariadb_gtid.h"
 #include "mybinlog/mysql_gtid.h"
 #include "mybinlog/server_settings.h"
@@ -209,7 +210,7 @@ mygram::utils::Expected<bool, Error> MariaDBPositionCovers(const std::string& re
 }  // namespace
 
 std::string ConnectionValidator::RequiredTable::DisplayName() const {
-  return database.empty() ? name : database + "." + name;
+  return config::QualifiedTableName(database, name);
 }
 
 bool ConnectionValidator::IsValidIdentifier(std::string_view identifier) {
@@ -277,152 +278,60 @@ ValidationResult ConnectionValidator::ValidateServer(Connection& conn,
     return result;
   }
 
-  // 1. Check the binary log and GTID mode
-  auto gtid_check = CheckGTIDEnabled(conn);
-  if (!gtid_check) {
-    result.error_message = gtid_check.error().message();
-    result.error_code = gtid_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "gtid_disabled")
-        .Field("error", result.error_message)
-        .Error();
+  // The error text is left out of the log where the reason, or an earlier line, already names the cause.
+  const auto reject = [&result](const Error& error, const char* reason, bool log_error) {
+    result.error_message = error.message();
+    result.error_code = error.code();
+    mygram::utils::StructuredLog log;
+    log.Event("connection_validation_failed").Field("reason", reason);
+    if (log_error) {
+      log.Field("error", result.error_message);
+    }
+    log.Error();
     return result;
+  };
+
+  if (auto gtid_check = CheckGTIDEnabled(conn); !gtid_check) {
+    return reject(gtid_check.error(), "gtid_disabled", true);
   }
 
-  // 2. Check server UUID. A changed upstream is never accepted implicitly:
-  // credentials and replication state belong to the originally validated
-  // server, and explicit operator reconfiguration is required for failover.
+  // A changed upstream is never accepted implicitly: credentials and
+  // replication state belong to the originally validated server, and explicit
+  // operator reconfiguration is required for failover.
   auto uuid_check = CheckServerUUID(conn, expected_uuid);
   if (!uuid_check) {
-    result.error_message = uuid_check.error().message();
-    result.error_code = uuid_check.error().code();
-    mygram::utils::StructuredLog().Event("connection_validation_failed").Field("reason", "uuid_check_failed").Error();
-    return result;
+    return reject(uuid_check.error(), "uuid_check_failed", false);
   }
-  std::string actual_uuid = *uuid_check;
-  result.server_uuid = actual_uuid;
+  result.server_uuid = *uuid_check;
 
-  // 3. Check required tables exist
-  auto tables_check = CheckTablesExist(conn, required_tables);
-  if (!tables_check) {
-    result.error_message = tables_check.error().message();
-    result.error_code = tables_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "missing_tables")
-        .Field("error", result.error_message)
-        .Error();
-    return result;
+  if (auto tables_check = CheckTablesExist(conn, required_tables); !tables_check) {
+    return reject(tables_check.error(), "missing_tables", true);
   }
 
-  // 4. Check GTID consistency (if we have an expected state)
-  auto gtid_consistency_check = CheckGTIDConsistency(conn, last_gtid, result.position_state);
-  if (!gtid_consistency_check) {
-    result.error_message = "GTID consistency check failed: " + gtid_consistency_check.error().message();
-    result.error_code = gtid_consistency_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "gtid_consistency")
-        .Field("error", result.error_message)
-        .Error();
-    return result;
+  if (auto gtid_check = CheckGTIDConsistency(conn, last_gtid, result.position_state); !gtid_check) {
+    const Error& cause = gtid_check.error();
+    return reject(MakeError(cause.code(), "GTID consistency check failed: " + cause.message()), "gtid_consistency",
+                  true);
   }
 
-  // 5. Check binlog compression (TRANSACTION_PAYLOAD_EVENT not supported)
-  auto compression_check = CheckBinlogCompression(conn);
-  if (!compression_check) {
-    result.error_message = compression_check.error().message();
-    result.error_code = compression_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "binlog_compression_enabled")
-        .Error();
-    return result;
-  }
-
-  // 6. Check binlog_row_image=FULL (required for correct NULL bitmap parsing)
-  auto row_image_check = CheckBinlogRowImage(conn);
-  if (!row_image_check) {
-    result.error_message = row_image_check.error().message();
-    result.error_code = row_image_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "binlog_row_image_not_full")
-        .Error();
-    return result;
-  }
-
-  // 7. Check binlog_format=ROW (required for row-level replication)
-  auto format_check = CheckBinlogFormat(conn);
-  if (!format_check) {
-    result.error_message = format_check.error().message();
-    result.error_code = format_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "binlog_format_not_row")
-        .Error();
-    return result;
-  }
-
-  // 8. Check binlog_checksum=CRC32 (every new event must be integrity-checked)
-  auto checksum_check = CheckBinlogChecksum(conn);
-  if (!checksum_check) {
-    result.error_message = checksum_check.error().message();
-    result.error_code = checksum_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "binlog_checksum_not_crc32")
-        .Error();
-    return result;
-  }
-
-  // 9. Check partial JSON mode (unsupported)
-  auto partial_json_check = CheckPartialJsonMode(conn);
-  if (!partial_json_check) {
-    result.error_message = partial_json_check.error().message();
-    result.error_code = partial_json_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "partial_json_enabled")
-        .Error();
-    return result;
-  }
-
-  // 10. Check binlog_row_metadata=FULL (column names must come from TABLE_MAP)
-  auto row_metadata_check = CheckBinlogRowMetadata(conn);
-  if (!row_metadata_check) {
-    result.error_message = row_metadata_check.error().message();
-    result.error_code = row_metadata_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "binlog_row_metadata_not_full")
-        .Error();
-    return result;
-  }
-
-  // 11. Check MariaDB engine-integrated binlog (unsupported)
-  auto storage_engine_check = CheckBinlogStorageEngine(conn);
-  if (!storage_engine_check) {
-    result.error_message = storage_engine_check.error().message();
-    result.error_code = storage_engine_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "binlog_storage_engine_enabled")
-        .Error();
-    return result;
-  }
-
-  // 12. Check that a replica source logs replicated writes
-  auto log_updates_check = CheckLogReplicaUpdates(conn);
-  if (!log_updates_check) {
-    result.error_message = log_updates_check.error().message();
-    result.error_code = log_updates_check.error().code();
-    mygram::utils::StructuredLog()
-        .Event("connection_validation_failed")
-        .Field("reason", "log_replica_updates_off")
-        .Error();
-    return result;
+  struct SettingCheck {
+    mygram::utils::Expected<void, Error> (*check)(Connection& conn);
+    const char* reason;
+  };
+  static constexpr SettingCheck kSettingChecks[] = {
+      {&CheckBinlogCompression, "binlog_compression_enabled"},
+      {&CheckBinlogRowImage, "binlog_row_image_not_full"},
+      {&CheckBinlogFormat, "binlog_format_not_row"},
+      {&CheckBinlogChecksum, "binlog_checksum_not_crc32"},
+      {&CheckPartialJsonMode, "partial_json_enabled"},
+      {&CheckBinlogRowMetadata, "binlog_row_metadata_not_full"},
+      {&CheckBinlogStorageEngine, "binlog_storage_engine_enabled"},
+      {&CheckLogReplicaUpdates, "log_replica_updates_off"},
+  };
+  for (const auto& setting : kSettingChecks) {
+    if (auto check = setting.check(conn); !check) {
+      return reject(check.error(), setting.reason, false);
+    }
   }
 
   // All checks passed

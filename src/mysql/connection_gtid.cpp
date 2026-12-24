@@ -25,6 +25,15 @@
 
 namespace mygramdb::mysql {
 
+namespace {
+
+std::string WithoutWhitespace(std::string text) {
+  text.erase(std::remove_if(text.begin(), text.end(), [](unsigned char chr) { return std::isspace(chr); }), text.end());
+  return text;
+}
+
+}  // namespace
+
 mygram::utils::Expected<internal::BinlogSnapshotPosition, mygram::utils::Error> internal::ParseBinlogSnapshotStatus(
     const std::vector<std::pair<std::string, std::string>>& status_rows) {
   using mygram::utils::ErrorCode;
@@ -137,9 +146,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> Connection::CaptureSn
   if (!result) {
     return mygram::utils::MakeUnexpected(result.error());
   }
-  result->erase(std::remove_if(result->begin(), result->end(), [](unsigned char chr) { return std::isspace(chr); }),
-                result->end());
-  return result;
+  return WithoutWhitespace(std::move(*result));
 }
 
 mygram::utils::Expected<std::string, mygram::utils::Error> Connection::CaptureMariaDBSnapshotGTID() {
@@ -172,9 +179,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> Connection::CaptureMa
                                  "BINLOG_GTID_POS returned no position for the snapshot binlog position " +
                                      position->file + ":" + std::to_string(position->offset)));
   }
-  std::string gtid(gtid_row[0]);
-  gtid.erase(std::remove_if(gtid.begin(), gtid.end(), [](unsigned char chr) { return std::isspace(chr); }), gtid.end());
-  return gtid;
+  return WithoutWhitespace(gtid_row[0]);
 }
 
 mygram::utils::Expected<std::string, mygram::utils::Error> Connection::GetLatestGTID() {
@@ -183,7 +188,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> Connection::GetLatest
   using mygram::utils::MakeUnexpected;
 
   if (flavor_ == ServerFlavor::kMariaDB) {
-    auto result = Execute("SELECT @@GLOBAL.gtid_binlog_pos");
+    auto result = Execute(GetBinlogExecutedPositionQuery(flavor_));
     if (!result) {
       mygram::utils::StructuredLog()
           .Event("mysql_error")

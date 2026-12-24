@@ -262,6 +262,12 @@ class Connection {
    */
   mygram::utils::Expected<void, mygram::utils::Error> ExecuteUpdate(const std::string& query);
 
+  /// Native error number the last call left on the handle, 0 when there is no handle.
+  [[nodiscard]] unsigned int LastErrno() const;
+
+  /// Native error text the last call left on the handle.
+  [[nodiscard]] std::string LastErrorMessage() const;
+
   /// Error the last failed call left on the handle, classified and described; @p context goes to Error::context().
   [[nodiscard]] mygram::utils::Error LastQueryError(const std::string& context = "") const;
 
@@ -370,9 +376,13 @@ class Connection {
   mygram::utils::Expected<std::string, mygram::utils::Error> CaptureMariaDBSnapshotGTID();
 
   /**
-   * @brief Get current MySQL client error message
+   * Send @p query, logged under @p action, and take its result with
+   * mysql_store_result() or mysql_use_result(). @p take_failure introduces the
+   * logged error when no result comes back.
    */
-  [[nodiscard]] std::string GetMySQLErrorMessage() const;
+  mygram::utils::Expected<MySQLResult, mygram::utils::Error> RunQuery(const std::string& query, const char* action,
+                                                                      MYSQL_RES* (*take_result)(MYSQL*),
+                                                                      const char* take_failure);
 };
 
 /// Applies one client option, reporting whether the client library accepted it.

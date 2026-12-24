@@ -28,18 +28,14 @@ using mygram::utils::Expected;
 using mygram::utils::MakeError;
 using mygram::utils::MakeUnexpected;
 
-std::string Lower(const std::string& value) {
-  return mygram::utils::ToLower(value);
-}
-
 std::string BaseType(const std::string& column_type) {
-  const std::string lower = Lower(column_type);
+  const std::string lower = mygram::utils::ToLower(column_type);
   const size_t end = lower.find_first_of("( ");
   return lower.substr(0, end);
 }
 
 bool IsUnsigned(const std::string& column_type) {
-  return Lower(column_type).find("unsigned") != std::string::npos;
+  return mygram::utils::ToLower(column_type).find("unsigned") != std::string::npos;
 }
 
 bool IsBinaryStringType(const std::string& column_type) {
@@ -57,11 +53,11 @@ bool IsCharacterStringType(const std::string& column_type) {
 }
 
 bool IsZerofill(const std::string& column_type) {
-  return Lower(column_type).find("zerofill") != std::string::npos;
+  return mygram::utils::ToLower(column_type).find("zerofill") != std::string::npos;
 }
 
 bool IsSupportedTextCollation(const std::string& collation) {
-  const std::string lower = Lower(collation);
+  const std::string lower = mygram::utils::ToLower(collation);
   return lower.rfind("utf8mb4_", 0) == 0 || lower.rfind("utf8mb3_", 0) == 0 || lower.rfind("utf8_", 0) == 0 ||
          lower.rfind("ascii_", 0) == 0;
 }
@@ -136,7 +132,7 @@ bool IsFilterTypeCompatible(std::string_view configured_type, const std::string&
   if (configured_type == "double")
     return actual == "double" || actual == "real";
   if (configured_type == "boolean") {
-    const std::string lower = Lower(column_type);
+    const std::string lower = mygram::utils::ToLower(column_type);
     return actual == "tinyint" && !actual_unsigned && lower.find("tinyint(1)") == 0;
   }
   if (configured_type == "string" || configured_type == "varchar" || configured_type == "text") {
@@ -181,6 +177,12 @@ std::string Field(MYSQL_ROW row, unsigned long* lengths, size_t index) {
   return std::string(row[index], lengths[index]);
 }
 
+/// The error for a row whose field lengths the client library did not return.
+Error FieldLengthsError(const char* what, const config::TableConfig& table_config) {
+  return MakeError(ErrorCode::kMySQLQueryFailed, std::string("Failed to read ") + what + " field lengths for '" +
+                                                     config::QualifiedTableName(table_config) + "'");
+}
+
 bool SameColumn(const DDLColumnMetadata& lhs, const DDLColumnMetadata& rhs) {
   return lhs.name == rhs.name && lhs.column_type == rhs.column_type && lhs.collation == rhs.collation &&
          lhs.nullable == rhs.nullable && lhs.generation_kind == rhs.generation_kind &&
@@ -205,9 +207,7 @@ Expected<void, Error> CaptureGeneratedColumns(Connection& connection, const conf
   while ((row = mysql_fetch_row(result->get())) != nullptr) {
     unsigned long* lengths = mysql_fetch_lengths(result->get());
     if (lengths == nullptr) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kMySQLQueryFailed,
-                    "Failed to read schema field lengths for '" + config::QualifiedTableName(table_config) + "'"));
+      return MakeUnexpected(FieldLengthsError("schema", table_config));
     }
     generated.emplace(
         Field(row, lengths, 0),
@@ -246,8 +246,7 @@ Expected<void, Error> ValidateNoCascadingForeignKeys(Connection& connection, con
   while ((row = mysql_fetch_row(result->get())) != nullptr) {
     unsigned long* lengths = mysql_fetch_lengths(result->get());
     if (lengths == nullptr) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kMySQLQueryFailed, "Failed to read foreign key field lengths for '" + table_name + "'"));
+      return MakeUnexpected(FieldLengthsError("foreign key", table_config));
     }
     const std::string update_rule = Field(row, lengths, 1);
     const std::string delete_rule = Field(row, lengths, 2);
@@ -304,9 +303,7 @@ Expected<ConfiguredTableSchema, Error> DDLSchemaValidator::Capture(Connection& c
   while ((row = mysql_fetch_row(result->get())) != nullptr) {
     unsigned long* lengths = mysql_fetch_lengths(result->get());
     if (lengths == nullptr) {
-      return MakeUnexpected(
-          MakeError(ErrorCode::kMySQLQueryFailed,
-                    "Failed to read schema field lengths for '" + config::QualifiedTableName(table_config) + "'"));
+      return MakeUnexpected(FieldLengthsError("schema", table_config));
     }
     columns.push_back({Field(row, lengths, 0), Field(row, lengths, 1), Field(row, lengths, 2),
                        Field(row, lengths, 3) == "YES", Field(row, lengths, 4), "", ""});
@@ -428,7 +425,7 @@ bool DDLSchemaValidator::IsRowRewritingReferentialRule(const std::string& rule) 
 }
 
 std::string DDLSchemaValidator::GenerationKindFromExtra(const std::string& extra) {
-  const std::string lower = Lower(extra);
+  const std::string lower = mygram::utils::ToLower(extra);
   if (lower.find("stored generated") != std::string::npos) {
     return "STORED";
   }

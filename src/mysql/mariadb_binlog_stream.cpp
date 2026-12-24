@@ -14,20 +14,11 @@
 #include <string>
 #include <string_view>
 
-#include "mysql/binlog_reader_internal.h"
 #include "utils/structured_log.h"
 
 // NOLINTBEGIN(cppcoreguidelines-pro-*,cppcoreguidelines-avoid-*,readability-magic-numbers)
 
 namespace mygramdb::mysql {
-
-namespace {
-
-std::string CurrentConnectionError(Connection& conn) {
-  return std::string(mysql_error(conn.GetHandle()));
-}
-
-}  // namespace
 
 bool IsSafeMariaDBGtidPosition(std::string_view gtid) {
   // The classification is done byte by byte rather than through <cctype>, whose
@@ -61,7 +52,7 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
   if (mysql_query(conn.GetHandle(), "SET @master_binlog_checksum = 'CRC32'") != 0) {
     return MakeUnexpected(
         MakeError(ErrorCode::kMariaDBProtocolError,
-                  std::string("Failed to require CRC32 binlog checksums: ") + CurrentConnectionError(conn)));
+                  std::string("Failed to require CRC32 binlog checksums: ") + conn.LastErrorMessage()));
   }
   mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "mariadb_checksum_configured").Debug();
 
@@ -71,9 +62,9 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
   // advance its durable processed position. Do not guess sequence numbers
   // from XID ordering; require the protocol event that carries domain/server.
   if (mysql_query(conn.GetHandle(), "SET @mariadb_slave_capability = 4") != 0) {
-    return MakeUnexpected(MakeError(
-        ErrorCode::kMariaDBProtocolError,
-        std::string("Failed to advertise MariaDB replication capabilities: ") + CurrentConnectionError(conn)));
+    return MakeUnexpected(
+        MakeError(ErrorCode::kMariaDBProtocolError,
+                  std::string("Failed to advertise MariaDB replication capabilities: ") + conn.LastErrorMessage()));
   }
   mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "mariadb_capability_configured").Debug();
 
@@ -83,7 +74,7 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
     mygram::utils::StructuredLog()
         .Event("binlog_debug")
         .Field("action", "mariadb_strict_mode_failed")
-        .Field("error", CurrentConnectionError(conn))
+        .Field("error", conn.LastErrorMessage())
         .Debug();
   }
 
@@ -92,19 +83,11 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
     mygram::utils::StructuredLog()
         .Event("binlog_debug")
         .Field("action", "mariadb_ignore_duplicates_failed")
-        .Field("error", CurrentConnectionError(conn))
+        .Field("error", conn.LastErrorMessage())
         .Debug();
   }
 
-  // Configure heartbeat to keep connection alive during idle periods
-  std::string heartbeat_query = "SET @master_heartbeat_period = " + std::to_string(kBinlogHeartbeatPeriodNs);
-  if (mysql_query(conn.GetHandle(), heartbeat_query.c_str()) != 0) {
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "mariadb_heartbeat_config_failed")
-        .Field("error", CurrentConnectionError(conn))
-        .Debug();
-  }
+  RequestHeartbeat(conn, "mariadb_heartbeat_config_failed");
 
   return {};
 }
@@ -131,7 +114,7 @@ mygram::utils::Expected<void, StreamOpenError> MariaDBBinlogStream::Open(Connect
   if (mysql_query(conn.GetHandle(), gtid_query.c_str()) != 0) {
     return MakeUnexpected(
         StreamOpenError{MakeError(ErrorCode::kMariaDBProtocolError,
-                                  std::string("Failed to set slave_connect_state: ") + CurrentConnectionError(conn))});
+                                  std::string("Failed to set slave_connect_state: ") + conn.LastErrorMessage())});
   }
 
   mygram::utils::StructuredLog()
@@ -157,19 +140,7 @@ mygram::utils::Expected<void, StreamOpenError> MariaDBBinlogStream::Open(Connect
 
   // Open binlog stream via COM_BINLOG_DUMP
   if (mysql_binlog_open(conn.GetHandle(), &rpl_) != 0) {
-    unsigned int err_no = mysql_errno(conn.GetHandle());
-    std::string error_msg = "Failed to open MariaDB binlog stream: " + std::string(mysql_error(conn.GetHandle()));
-
-    if (IsPurgedPositionError(err_no, mysql_error(conn.GetHandle()))) {
-      return MakeUnexpected(
-          StreamOpenError{MakeError(ErrorCode::kMariaDBProtocolError,
-                                    "Binlog position no longer available on MariaDB server. "
-                                    "GTID position has been purged. "
-                                    "Manual intervention required: run SYNC command to establish new position."),
-                          true});
-    }
-
-    return MakeUnexpected(StreamOpenError{MakeError(ErrorCode::kMariaDBProtocolError, error_msg)});
+    return MakeUnexpected(DescribeOpenFailure(conn, ErrorCode::kMariaDBProtocolError, "MariaDB "));
   }
 
   is_open_ = true;

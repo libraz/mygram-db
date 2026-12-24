@@ -37,6 +37,30 @@ BinlogFetchResult::Status ClassifyFetchError(unsigned int err_no, std::string_vi
   return BinlogFetchResult::Status::kError;
 }
 
+StreamOpenError DescribeOpenFailure(const Connection& conn, mygram::utils::ErrorCode code,
+                                    std::string_view server_label) {
+  const std::string label(server_label);
+  const std::string server_message = conn.LastErrorMessage();
+  if (IsPurgedPositionError(conn.LastErrno(), server_message)) {
+    return {mygram::utils::MakeError(code, "Binlog position no longer available on " + label +
+                                               "server. GTID position has been purged. Manual intervention required: "
+                                               "run SYNC command to establish new position."),
+            true};
+  }
+  return {mygram::utils::MakeError(code, "Failed to open " + label + "binlog stream: " + server_message)};
+}
+
+void RequestHeartbeat(Connection& conn, std::string_view failure_action) {
+  const std::string query = "SET @master_heartbeat_period = " + std::to_string(kBinlogHeartbeatPeriodNs);
+  if (mysql_query(conn.GetHandle(), query.c_str()) != 0) {
+    mygram::utils::StructuredLog()
+        .Event("binlog_debug")
+        .Field("action", failure_action)
+        .Field("error", conn.LastErrorMessage())
+        .Debug();
+  }
+}
+
 BinlogFetchResult FetchBinlogEvent(Connection& conn, MYSQL_RPL& rpl, std::string_view log_action,
                                    std::string_view error_prefix) {
   BinlogFetchResult result;
@@ -45,11 +69,10 @@ BinlogFetchResult FetchBinlogEvent(Connection& conn, MYSQL_RPL& rpl, std::string
   int rc = mysql_binlog_fetch(conn.GetHandle(), &rpl);
 
   if (rc != 0) {
-    unsigned int err_no = mysql_errno(conn.GetHandle());
-    const char* err_str = mysql_error(conn.GetHandle());
+    const unsigned int err_no = conn.LastErrno();
+    const std::string err_str = conn.LastErrorMessage();
     result.error_code = err_no;
-    result.error_message =
-        std::string(error_prefix) + ": " + std::string(err_str) + " (errno: " + std::to_string(err_no) + ")";
+    result.error_message = std::string(error_prefix) + ": " + err_str + " (errno: " + std::to_string(err_no) + ")";
 
     result.status = ClassifyFetchError(err_no, err_str);
     return result;

@@ -117,6 +117,32 @@ storage::FilterMap CopyFilters(const storage::FilterMap& filters) {
   return copy;
 }
 
+/// Log an afterimage the store's field limits refuse and hand its error to the caller.
+void RejectDocumentFields(const mygram::utils::Error& error, const char* event_type, mygram::utils::Error* error_out) {
+  if (error_out != nullptr) {
+    *error_out = error;
+  }
+  mygram::utils::StructuredLog()
+      .Event("mysql_binlog_error")
+      .Field("type", "incoming_document_field_invalid")
+      .Field("event_type", event_type)
+      .Field("error", error.message())
+      .Error();
+}
+
+/// Drop every row of a table from the index, the store, the statistics and the cache.
+void ClearTableData(const std::string& table_name, index::Index& index, storage::DocumentStore& doc_store,
+                    server::BM25Stats* bm25_stats, cache::CacheManager* cache_manager) {
+  index.Clear();
+  doc_store.Clear();
+  if (bm25_stats != nullptr) {
+    bm25_stats->Reset();
+  }
+  if (cache_manager != nullptr) {
+    cache_manager->ClearTable(table_name);
+  }
+}
+
 /// Validate and add a document the store does not hold to the store, the index and the statistics; nullopt with
 /// @p error_out set on failure.
 std::optional<storage::DocId> AddToIndex(const BinlogEvent& event, const std::string& normalized, index::Index& index,
@@ -125,15 +151,7 @@ std::optional<storage::DocId> AddToIndex(const BinlogEvent& event, const std::st
                                          mygram::utils::Error* error_out) {
   auto valid = storage::ValidateIncomingDocumentFields(event.primary_key, event.filters, normalized, event.text);
   if (!valid) {
-    if (error_out != nullptr) {
-      *error_out = valid.error();
-    }
-    mygram::utils::StructuredLog()
-        .Event("mysql_binlog_error")
-        .Field("type", "incoming_document_field_invalid")
-        .Field("event_type", validation_event_type)
-        .Field("error", valid.error().message())
-        .Error();
+    RejectDocumentFields(valid.error(), validation_event_type, error_out);
     return std::nullopt;
   }
 
@@ -259,15 +277,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
       auto valid = storage::ValidateIncomingDocumentFields(event.primary_key, event.filters, *normalized_afterimage,
                                                            afterimage_text);
       if (!valid) {
-        if (error_out != nullptr) {
-          *error_out = valid.error();
-        }
-        mygram::utils::StructuredLog()
-            .Event("mysql_binlog_error")
-            .Field("type", "incoming_document_field_invalid")
-            .Field("event_type", "update_primary_key_change")
-            .Field("error", valid.error().message())
-            .Error();
+        RejectDocumentFields(valid.error(), "update_primary_key_change", error_out);
         return false;
       }
     }
@@ -327,9 +337,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         if (stats != nullptr) {
           stats->IncrementReplInsertApplied();
         }
-        if (cache_manager != nullptr) {
-          cache_manager->Invalidate(event.table_name, "", normalized);
-        }
+        InvalidateCache(cache_manager, event.table_name, std::string{}, normalized);
       } else {
         // Condition not satisfied -> do not index
         mygram::utils::StructuredLog()
@@ -382,9 +390,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
         if (stats != nullptr) {
           stats->IncrementReplUpdateAdded();
         }
-        if (cache_manager != nullptr) {
-          cache_manager->Invalidate(event.table_name, "", normalized);
-        }
+        InvalidateCache(cache_manager, event.table_name, std::string{}, normalized);
 
       } else if (exists && matches_required) {
         // Still matches conditions -> UPDATE
@@ -409,15 +415,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
               stored_original.has_value() ? std::string_view(*stored_original) : std::string_view{});
         }
         if (!valid) {
-          if (error_out != nullptr) {
-            *error_out = valid.error();
-          }
-          mygram::utils::StructuredLog()
-              .Event("mysql_binlog_error")
-              .Field("type", "incoming_document_field_invalid")
-              .Field("event_type", "update")
-              .Field("error", valid.error().message())
-              .Error();
+          RejectDocumentFields(valid.error(), "update", error_out);
           return false;
         }
 
@@ -561,14 +559,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
               .Field("table_name", event.table_name)
               .Field("query", query)
               .Warn();
-          index.Clear();
-          doc_store.Clear();
-          if (bm25_stats != nullptr) {
-            bm25_stats->Reset();
-          }
-          if (cache_manager != nullptr) {
-            cache_manager->ClearTable(event.table_name);
-          }
+          ClearTableData(event.table_name, index, doc_store, bm25_stats, cache_manager);
           mygram::utils::StructuredLog().Event("binlog_truncate_applied").Field("table", event.table_name).Info();
           break;
         }
@@ -602,14 +593,7 @@ static bool ProcessEventInternal(const BinlogEvent& event, index::Index& index, 
               .Field("table_name", event.table_name)
               .Field("query", query)
               .Error();
-          index.Clear();
-          doc_store.Clear();
-          if (bm25_stats != nullptr) {
-            bm25_stats->Reset();
-          }
-          if (cache_manager != nullptr) {
-            cache_manager->ClearTable(event.table_name);
-          }
+          ClearTableData(event.table_name, index, doc_store, bm25_stats, cache_manager);
           mygram::utils::StructuredLog()
               .Event("mysql_binlog_error")
               .Field("type", "table_dropped")

@@ -56,6 +56,21 @@ std::string CanonicalizeSnapshotField(MYSQL_ROW row, const unsigned long* length
   return mysql::CanonicalizeColumnValue(std::string_view(row[index], lengths[index]),
                                         ColumnSupport(fields, index).snapshot_normalization);
 }
+
+/// Log a failed initial load under its type and hand the error back for the caller to return.
+mygram::utils::Error LogLoadFailure(const char* type, mygram::utils::Error error) {
+  mygram::utils::StructuredLog()
+      .Event("loader_error")
+      .Field("operation", "initial_load")
+      .Field("type", type)
+      .Field("error", error.message())
+      .Error();
+  return error;
+}
+
+mygram::utils::Error LoadCancelledError() {
+  return mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled");
+}
 }  // namespace
 
 InitialLoader::InitialLoader(mysql::Connection& connection, index::Index& index, storage::DocumentStore& doc_store,
@@ -98,7 +113,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::Load(const Pr
       return loaded;
     }
   }
-  return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
+  return MakeUnexpected(LoadCancelledError());
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
@@ -142,25 +157,13 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
   // Check if GTID mode is enabled
   auto gtid_mode_enabled = connection_.IsGTIDModeEnabled();
   if (!gtid_mode_enabled) {
-    mygram::utils::StructuredLog()
-        .Event("loader_error")
-        .Field("operation", "initial_load")
-        .Field("type", "gtid_mode_query_failed")
-        .Field("error", gtid_mode_enabled.error().message())
-        .Error();
-    return MakeUnexpected(gtid_mode_enabled.error());
+    return MakeUnexpected(LogLoadFailure("gtid_mode_query_failed", gtid_mode_enabled.error()));
   }
   if (!*gtid_mode_enabled) {
-    std::string error_msg =
-        "GTID mode is not enabled on MySQL server. "
-        "Please enable GTID mode (gtid_mode=ON) for replication support.";
-    mygram::utils::StructuredLog()
-        .Event("loader_error")
-        .Field("operation", "initial_load")
-        .Field("type", "gtid_mode_disabled")
-        .Field("error", error_msg)
-        .Error();
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
+    return MakeUnexpected(LogLoadFailure("gtid_mode_disabled",
+                                         MakeError(ErrorCode::kStorageSnapshotBuildFailed,
+                                                   "GTID mode is not enabled on MySQL server. "
+                                                   "Please enable GTID mode (gtid_mode=ON) for replication support.")));
   }
 
   // Validate that the primary_key column is unique (PRIMARY KEY or single-column UNIQUE KEY)
@@ -185,14 +188,9 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
   mygram::utils::StructuredLog().Event("consistent_snapshot_starting").Info();
   auto snapshot_gtid = connection_.StartConsistentSnapshot(before_snapshot_hook_for_test_);
   if (!snapshot_gtid) {
-    std::string error_msg = "Failed to start consistent snapshot: " + snapshot_gtid.error().message();
-    mygram::utils::StructuredLog()
-        .Event("loader_error")
-        .Field("operation", "initial_load")
-        .Field("type", "transaction_start_failed")
-        .Field("error", error_msg)
-        .Error();
-    return MakeUnexpected(MakeError(snapshot_gtid.error().code(), error_msg));
+    return MakeUnexpected(LogLoadFailure(
+        "transaction_start_failed", MakeError(snapshot_gtid.error().code(), "Failed to start consistent snapshot: " +
+                                                                                snapshot_gtid.error().message())));
   }
   start_gtid_ = *snapshot_gtid;
 
@@ -206,21 +204,16 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
         "  2. Verify GTID is set: SELECT @@global.gtid_executed;\n"
         "  3. Restart MygramDB\n"
         "Alternatively, disable replication by setting replication.enable=false in config.";
-    mygram::utils::StructuredLog()
-        .Event("loader_error")
-        .Field("operation", "initial_load")
-        .Field("type", "gtid_empty")
-        .Field("error", error_msg)
-        .Error();
+    auto failure = LogLoadFailure("gtid_empty", MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
     rollback();
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
+    return MakeUnexpected(std::move(failure));
   }
 
   mygram::utils::StructuredLog().Event("initial_load_starting").Field("gtid", start_gtid_).Info();
 
   if (cancelled_.load(std::memory_order_acquire)) {
     rollback();
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
+    return MakeUnexpected(LoadCancelledError());
   }
 
   // Build SELECT query
@@ -362,13 +355,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
     // source value beyond the persisted normalized-text limit.
     auto valid = storage::ValidateIncomingDocumentFields(*primary_key, filters, normalized_text, text);
     if (!valid) {
-      mygram::utils::StructuredLog()
-          .Event("loader_error")
-          .Field("operation", "initial_load")
-          .Field("type", "incoming_document_field_invalid")
-          .Field("error", valid.error().message())
-          .Error();
-      return MakeUnexpected(valid.error());
+      return MakeUnexpected(LogLoadFailure("incoming_document_field_invalid", valid.error()));
     }
 
     // Index batch must receive its copy before normalized_text is moved into
@@ -386,7 +373,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
     }
   }
 
-  if (stream_exhausted && mysql_errno(connection_.GetHandle()) != 0) {
+  if (stream_exhausted && connection_.LastErrno() != 0) {
     const auto failure = connection_.LastQueryError();
     return MakeUnexpected(
         MakeError(failure.code(), "Failed while streaming initial snapshot rows: " + failure.message()));
@@ -394,7 +381,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
 
   // The loop ends before EOF only when cancelled, with rows still on the wire.
   if (!stream_exhausted) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, "Load cancelled"));
+    return MakeUnexpected(LoadCancelledError());
   }
 
   abort_stream.Release();
@@ -416,21 +403,15 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
   // Check cancellation before committing to avoid unnecessary COMMIT
   if (cancelled_.load(std::memory_order_relaxed)) {
     connection_.Close();
-    std::string error_msg = "Load cancelled";
-    return MakeUnexpected(MakeError(ErrorCode::kStorageSnapshotBuildFailed, error_msg));
+    return MakeUnexpected(LoadCancelledError());
   }
 
   // Commit the transaction (releases the snapshot)
   auto commit_result = connection_.ExecuteUpdate("COMMIT");
   if (!commit_result) {
-    std::string error_msg = "Failed to commit transaction: " + commit_result.error().message();
-    mygram::utils::StructuredLog()
-        .Event("loader_error")
-        .Field("operation", "initial_load")
-        .Field("type", "commit_failed")
-        .Field("error", error_msg)
-        .Error();
-    return MakeUnexpected(MakeError(commit_result.error().code(), error_msg));
+    return MakeUnexpected(LogLoadFailure(
+        "commit_failed",
+        MakeError(commit_result.error().code(), "Failed to commit transaction: " + commit_result.error().message())));
   }
 
   auto end_time = std::chrono::steady_clock::now();

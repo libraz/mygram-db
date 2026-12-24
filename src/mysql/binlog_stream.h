@@ -84,6 +84,21 @@ struct StreamOpenError {
 };
 
 /**
+ * @brief Describe the failure a refused mysql_binlog_open() left on the connection.
+ * @param code Error code the flavor reports
+ * @param server_label Flavor name inserted before "server" and "binlog stream", with its trailing space, or empty
+ */
+StreamOpenError DescribeOpenFailure(const Connection& conn, mygram::utils::ErrorCode code,
+                                    std::string_view server_label);
+
+/**
+ * @brief Ask the source for heartbeats, which keep an idle stream alive.
+ *
+ * A refusal is logged under @p failure_action and tolerated.
+ */
+void RequestHeartbeat(Connection& conn, std::string_view failure_action);
+
+/**
  * @brief Abstract interface for binlog streaming protocol
  *
  * Encapsulates the MySQL/MariaDB-specific binlog protocol:

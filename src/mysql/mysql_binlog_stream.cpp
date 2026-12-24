@@ -12,20 +12,11 @@
 #include <string>
 
 #include "mybinlog/mysql_gtid.h"
-#include "mysql/binlog_reader_internal.h"
 #include "utils/structured_log.h"
 
 // NOLINTBEGIN(cppcoreguidelines-pro-*,cppcoreguidelines-avoid-*,readability-magic-numbers)
 
 namespace mygramdb::mysql {
-
-namespace {
-
-std::string CurrentConnectionError(Connection& conn) {
-  return std::string(mysql_error(conn.GetHandle()));
-}
-
-}  // namespace
 
 mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::SetupSession(Connection& conn) {
   using mygram::utils::ErrorCode;
@@ -39,22 +30,12 @@ mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::SetupSess
 
   // Request CRC32 checksums so we can verify data integrity on each event
   if (mysql_query(conn.GetHandle(), "SET @source_binlog_checksum='CRC32'") != 0) {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kMySQLBinlogError,
-                  std::string("Failed to set binlog checksum to CRC32: ") + CurrentConnectionError(conn)));
+    return MakeUnexpected(MakeError(ErrorCode::kMySQLBinlogError,
+                                    std::string("Failed to set binlog checksum to CRC32: ") + conn.LastErrorMessage()));
   }
   mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "checksum_crc32_enabled").Debug();
 
-  // Configure heartbeat to keep connection alive during idle periods.
-  // Non-fatal: heartbeat is optional, log and continue
-  std::string heartbeat_query = "SET @master_heartbeat_period = " + std::to_string(kBinlogHeartbeatPeriodNs);
-  if (mysql_query(conn.GetHandle(), heartbeat_query.c_str()) != 0) {
-    mygram::utils::StructuredLog()
-        .Event("binlog_debug")
-        .Field("action", "heartbeat_config_failed")
-        .Field("error", CurrentConnectionError(conn))
-        .Debug();
-  }
+  RequestHeartbeat(conn, "heartbeat_config_failed");
 
   return {};
 }
@@ -104,19 +85,7 @@ mygram::utils::Expected<void, StreamOpenError> MySQLBinlogStream::Open(Connectio
 
   // Open binlog stream
   if (mysql_binlog_open(conn.GetHandle(), &rpl_) != 0) {
-    unsigned int err_no = mysql_errno(conn.GetHandle());
-    std::string error_msg = "Failed to open binlog stream: " + std::string(mysql_error(conn.GetHandle()));
-
-    if (IsPurgedPositionError(err_no, mysql_error(conn.GetHandle()))) {
-      return MakeUnexpected(
-          StreamOpenError{MakeError(ErrorCode::kMySQLBinlogError,
-                                    "Binlog position no longer available on server. "
-                                    "GTID position has been purged. "
-                                    "Manual intervention required: run SYNC command to establish new position."),
-                          true});
-    }
-
-    return MakeUnexpected(StreamOpenError{MakeError(ErrorCode::kMySQLBinlogError, error_msg)});
+    return MakeUnexpected(DescribeOpenFailure(conn, ErrorCode::kMySQLBinlogError, ""));
   }
 
   is_open_ = true;
