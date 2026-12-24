@@ -265,6 +265,12 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     }
     {
       std::unique_lock<std::shared_mutex> generation_lock(*live_ctx->generation_mutex);
+      // Searches during the hand-off may have cached results computed from the discarded snapshot. Cleared
+      // before the swap: a clear that throws leaves the whole rollback to be run again.
+      auto* rollback_cache = cache_manager_.load(std::memory_order_acquire);
+      if (rollback_cache != nullptr) {
+        rollback_cache->ClearTable(table_name);
+      }
       live_ctx->index->ReplaceWithLoaded(*candidate_index);
       live_ctx->doc_store->ReplaceWithLoaded(*candidate_doc_store);
       live_ctx->bm25_stats.SetCorpusStats(previous_bm25_total_length, previous_bm25_doc_count);
@@ -273,11 +279,6 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     }
     live_state_swapped = false;
     update_state([](SyncState& state) { state.replication_status.clear(); });
-    // Searches during the hand-off may have cached results computed from the discarded snapshot.
-    auto* rollback_cache = cache_manager_.load(std::memory_order_acquire);
-    if (rollback_cache != nullptr) {
-      rollback_cache->ClearTable(table_name);
-    }
     return restore_reader(restart_reason);
   };
 

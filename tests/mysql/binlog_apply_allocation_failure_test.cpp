@@ -120,6 +120,7 @@ void* operator new(size_t size) {
 #include "index/index.h"
 #include "mysql/binlog_event_processor.h"
 #include "query/query_normalizer.h"
+#include "server/mock_binlog_reader.h"
 #include "server/sync_operation_manager.h"
 #include "support/cache_insert.h"
 
@@ -137,6 +138,41 @@ int64_t CountAllocations(SizeRange sizes, Run run) {
 }
 
 constexpr const char* kAppliedGtid = "ffffffff-0000-0000-0000-000000000001:1";
+
+/// Enough cached results of one table that the lists a table clear builds are told from other allocations by size.
+constexpr size_t kCachedResults = 1021;
+/// The list of the table's cached keys, allocated before the clear removes anything.
+constexpr SizeRange kKeysToClear = {kCachedResults * sizeof(cache::CacheKey), kCachedResults * sizeof(cache::CacheKey)};
+/// The last growth of the list of removed entries, half way through the clear.
+constexpr SizeRange kRemovedEntries = {1024 * sizeof(cache::CacheEntryIdentity),
+                                       1024 * sizeof(cache::CacheEntryIdentity)};
+
+query::Query CachedQuery(const std::string& table, size_t number) {
+  const std::string text = "cached" + std::to_string(number);
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = table;
+  query.search_text = text;
+  const cache::CacheKey key = cache::CacheKeyGenerator::Generate(text);
+  query.cache_key = std::make_pair(key.hash_high, key.hash_low);
+  query.cache_key_discriminator = text;
+  query.cache_key_is_canonical = true;
+  return query;
+}
+
+size_t CountCachedResults(cache::CacheManager& cache, const std::string& table) {
+  size_t found = 0;
+  for (size_t i = 0; i < kCachedResults; ++i) {
+    found += cache.Lookup(CachedQuery(table, i)).has_value() ? 1 : 0;
+  }
+  return found;
+}
+
+void FillCache(cache::CacheManager& cache, const std::string& table) {
+  for (size_t i = 0; i < kCachedResults; ++i) {
+    mygramdb::testing::InsertCacheEntry(cache, CachedQuery(table, i), {1, 2}, {"ca"}, 15.0, 2, 1, true);
+  }
+}
 
 class BinlogApplyAllocationFailureTest : public BinlogReaderFixture {
  protected:
@@ -529,6 +565,22 @@ TEST_F(BinlogApplyCacheTest, ADeleteThatThrowsLeavesNoCachedResult) {
                      [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, LongText()))); });
 }
 
+TEST_F(BinlogApplyCacheTest, ATableClearCutShortAtAnyStepIsFinished) {
+  const BinlogEvent truncate = BinlogEvent::CreateDDL(table_config_, "TRUNCATE TABLE " + table_config_.name);
+  for (const SizeRange step : {kKeysToClear, kRemovedEntries}) {
+    SCOPED_TRACE("allocation of " + std::to_string(step.smallest));
+    StartOver();
+    FillCache(*cache_, table_config_.name);
+    ASSERT_EQ(CountCachedResults(*cache_, table_config_.name), kCachedResults);
+
+    FailAllocation(step, 0);
+    EXPECT_FALSE(Apply(truncate, cache_.get()));
+    ASSERT_EQ(g_allowance.exchange(-1), -1) << "the injected failure was not reached";
+    EXPECT_EQ(CountCachedResults(*cache_, table_config_.name), 0U);
+    EXPECT_EQ(cache_->GetTrackedInvalidationEntries(), 0U);
+  }
+}
+
 using BinlogApplyCacheDeathTest = BinlogApplyCacheTest;
 
 TEST_F(BinlogApplyCacheDeathTest, AClearThatFailsEndsTheProcess) {
@@ -655,6 +707,83 @@ TEST(SnapshotBuildAllocationFailureTest, ASyncCutShortInTheIndexLeavesTheLiveTab
     EXPECT_EQ(table.doc_store->GetNormalizedText(live_result.front()), live_text);
     EXPECT_EQ(table.bm25_stats.doc_count.load(), 1U);
     EXPECT_EQ(table.bm25_stats.total_doc_length.load(), live_text.size());
+  }
+}
+
+/**
+ * @brief A discarded snapshot leaves no cached result behind when the clear of its results runs out of memory
+ */
+TEST(SnapshotRollbackAllocationFailureTest, ResultsCachedFromADiscardedSnapshotAreNotServed) {
+  using Row = std::vector<std::optional<std::string>>;
+  const std::string snapshot_gtid = "ffffffff-0000-0000-0000-000000000001:1-9";
+  mygramdb::mysql::testing::FakeMysqlServer::Session session;
+  session.answers = {{"gtid_mode", {Row{"ON"}}},
+                     {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                     {"IS_NULLABLE", {Row{"NO"}}},
+                     {"gtid_executed", {Row{snapshot_gtid}}},
+                     {"SHOW BINARY LOG STATUS", {Row{snapshot_gtid}}, {"Executed_Gtid_Set"}},
+                     {"FROM `app`.`articles`", {Row{"1", "new text"}, Row{"2", "more text"}}, {"id", "content"}}};
+
+  for (const bool cancelled : {false, true}) {
+    for (const SizeRange step : {kKeysToClear, kRemovedEntries}) {
+      SCOPED_TRACE((cancelled ? "SYNC STOP, allocation of " : "failed hand-off, allocation of ") +
+                   std::to_string(step.smallest));
+      mygramdb::mysql::testing::FakeMysqlServer source({session});
+      config::Config config;
+      config.mysql.host = "127.0.0.1";
+      config.mysql.port = source.port();
+      config.mysql.user = "test";
+      config.mysql.database = "app";
+      config.replication.enable = true;
+
+      server::TableContext table;
+      table.name = "articles";
+      table.config.name = "articles";
+      table.config.database = "app";
+      table.config.primary_key = "id";
+      table.config.text_source.column = "content";
+      table.index = std::make_unique<index::Index>(2);
+      table.doc_store = std::make_unique<storage::DocumentStore>();
+      ASSERT_TRUE(table.doc_store->AddDocument("old"));
+      const std::unordered_map<std::string, server::TableContext*> tables = {{"articles", &table}};
+
+      config::CacheConfig cache_config;
+      cache_config.enabled = true;
+      cache::CacheManager cache(cache_config, {{"articles", cache::NgramConfig{2, 1, true}}});
+      server::MockBinlogReader reader;
+      reader.SetGtidForTest(kAppliedGtid);
+      if (!cancelled) {
+        reader.SetStartErrorForTest(
+            mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError, "reader could not start"));
+      }
+      server::SyncOperationManager manager(tables, &config, &reader, nullptr, &cache);
+      size_t rows_after_swap = 0;
+      size_t cached = 0;
+      reader.SetOnStart([&] {
+        rows_after_swap = table.doc_store->Size();
+        FillCache(cache, "articles");
+        cached = CountCachedResults(cache, "articles");
+        if (cancelled) {
+          static_cast<void>(manager.StopSync("articles"));
+        }
+        g_failing_thread = &t_thread_mark;
+        FailAllocation(step, 0);
+      });
+      ASSERT_TRUE(manager.StartSync("articles"));
+      ASSERT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+      g_failing_thread = nullptr;
+
+      const std::string status = manager.GetSyncStatus();
+      ASSERT_EQ(g_allowance.exchange(-1), -1) << "the injected failure was not reached: " << status;
+      ASSERT_EQ(rows_after_swap, 2U) << status;
+      ASSERT_EQ(cached, kCachedResults);
+      EXPECT_EQ(CountCachedResults(cache, "articles"), 0U) << status;
+      EXPECT_EQ(table.doc_store->Size(), 1U);
+      EXPECT_TRUE(table.doc_store->GetDocId("old").has_value());
+      EXPECT_EQ(reader.GetCurrentGTID(), kAppliedGtid);
+      EXPECT_FALSE(reader.IsRunning());
+      EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
+    }
   }
 }
 
