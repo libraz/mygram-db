@@ -146,7 +146,7 @@ ReactorConnection::ReactorConnection(int fd, IoReactor* reactor, RequestDispatch
 
 ReactorConnection::~ReactorConnection() {
   if (memory_budget_ != nullptr) {
-    std::scoped_lock lock(frame_mutex_, write_mutex_);
+    // No lock: the last reference is gone, and the reactor or the pool may drop it under their own mutexes.
     memory_budget_->Release(read_buffer_budget_bytes_ + pending_frame_bytes_ + pending_frame_overhead_bytes_ +
                             write_queue_bytes_ + write_queue_overhead_bytes_);
     read_buffer_budget_bytes_ = 0;
