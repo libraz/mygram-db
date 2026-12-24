@@ -2,6 +2,8 @@
 
 import pytest
 
+from lib.wait import wait_until_value
+
 pytestmark = pytest.mark.smoke
 
 
@@ -15,13 +17,13 @@ class TestSyncAndInfo:
         assert len(info) > 0
 
     def test_doc_count_matches_mysql(self, mysql, mygramdb, seed_data):
-        """MygramDB doc count should match MySQL row count."""
-        mysql_count = mysql.count("articles", "enabled = 1 AND deleted_at IS NULL")
-        info = mygramdb.info()
-        # doc_count key may vary, check common patterns
-        doc_count = info.get("total_documents", info.get("doc_count", info.get("documents", 0)))
-        assert doc_count >= mysql_count, (
-            f"MygramDB doc_count ({doc_count}) < MySQL count ({mysql_count})"
+        """MygramDB holds exactly the articles its required filter admits."""
+        wait_until_value(
+            lambda: mygramdb.count("testdb.articles", ""),
+            expected=mysql.count("articles", "enabled = 1"),
+            timeout=30,
+            interval=0.5,
+            description="the indexed articles to match the enabled MySQL rows",
         )
 
     def test_tcp_ping(self, mygramdb):

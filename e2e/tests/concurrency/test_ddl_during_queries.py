@@ -152,6 +152,14 @@ class TestDDLDuringQueries:
 
         assert mygramdb.ping(), "Server unresponsive after ALTER TABLE"
         assert not errors, f"Search errors during ALTER: {errors[:5]}"
+        # The explicit SYNC refuses searches while it runs; no other refusal is expected.
+        refused = [
+            reply
+            for reply in observations
+            if not (reply or "").startswith("OK RESULTS") and "synchronizing" not in (reply or "")
+        ]
+        assert not refused, f"Searches refused during ALTER: {refused[:5]}"
+        assert (observations[-1] or "").startswith("OK RESULTS"), observations[-1]
 
         # Cleanup: drop the added column
         with contextlib.suppress(Exception):
