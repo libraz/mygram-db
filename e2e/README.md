@@ -5,7 +5,7 @@ A system that automatically runs end-to-end integration tests, load tests, and e
 ## Quick Start
 
 ```bash
-# Run all tests (native build → compose up → pytest → compose down)
+# Run all tests on the existing build (compose up → pytest → compose down)
 make e2e-test
 
 # Smoke tests only
@@ -39,7 +39,11 @@ make e2e-test-cleanup
 e2e/
 ├── docker/                     # Test-dedicated Docker environment
 │   ├── docker-compose.yml      #   inttest_mysql; MygramDB runs natively
-│   └── mysql-init/             #   Table definitions + FULLTEXT indexes
+│   ├── docker-compose.mariadb.yml  # MariaDB counterpart
+│   ├── mygramdb-test.yaml      #   MygramDB config for the MySQL runs
+│   ├── mygramdb-test-mariadb.yaml  # MygramDB config for the MariaDB runs
+│   ├── mysql-init/             #   Table definitions + FULLTEXT indexes
+│   └── mariadb-init/           #   Table definitions
 ├── lib/                        # Common helpers
 │   ├── mysql_client.py         #   Direct MySQL connection client
 │   ├── mygramdb_client.py      #   TCP + HTTP client
@@ -65,7 +69,7 @@ e2e/
 │   ├── resilience/             #   MySQL restart recovery
 │   ├── multi_table/            #   Multi-table independence
 │   └── security/               #   Administrative commands behind AUTH
-├── benchmark.py                # CLI benchmark tool
+├── benchmark_suite.py          # CLI benchmark tool
 ├── conftest.py                 # pytest fixtures
 ├── pyproject.toml              # Python dependencies, pytest/ruff/mypy config
 ├── run-all.sh                  # Default MySQL entry point (skips mariadb_only)
@@ -147,19 +151,20 @@ No external downloads required. Synthetically generated from checked-in word lis
 
 ## Benchmark CLI
 
-Integrated benchmark tool migrated from `support/benchmark/benchmark.py`.
+Runs the scenarios in `tests/benchmark/scenarios.json` against servers that are already running; it starts none.
+It writes its data set to the `articles` table of the MySQL server it is given.
 
 ```bash
-# MygramDB benchmark
+# MygramDB and MySQL side by side, quick mode
 make e2e-benchmark
 
 # Custom execution
-cd e2e && python3 benchmark.py \
+cd e2e && python3 benchmark_suite.py \
   --target mygramdb \
-  --table articles \
-  --words "hello,world,test" \
-  --concurrency 50 \
-  --iterations 10 \
+  --mode standard \
+  --scenarios single_term_small,with_filter \
+  --mygramdb-port 11016 \
+  --mysql-port 23306 \
   --json-output results/benchmark.json
 ```
 
