@@ -273,7 +273,7 @@ Every key in this table is constrained by `src/config/config-schema.json`; a cel
 | `api.http.max_connections` | integer | 1–1000000 | `10000` | startup-only | `src/config/config-schema.json`, consumed at `src/server/http_server.cpp` |
 | `api.http.trusted_proxies` | string[] | every entry must be a numeric IPv4 or IPv6 address | `[]` | startup-only | `src/config/config.cpp` |
 | `api.http.enable_cors` | boolean | — | `false` | startup-only | `src/config/config-schema.json` |
-| `api.http.cors_allow_origin` | string | must be non-empty when `api.http.enable` and `api.http.enable_cors` are both true | `""` | startup-only | `src/config/config.cpp` |
+| `api.http.cors_allow_origin` | string | must be non-empty when `api.http.enable` and `api.http.enable_cors` are both true | `""` | startup-only | `src/config/config_network.cpp` |
 | `api.http.read_timeout_sec` | integer | 1–3600 | `5` | startup-only | `src/config/config-schema.json` |
 | `api.http.write_timeout_sec` | integer | 1–3600 | `5` | startup-only | `src/config/config-schema.json` |
 | `api.http.max_body_bytes` | integer | 0–1073741824; `0` disables the limit (`set_payload_max_length(SIZE_MAX)`, which is what lifting it takes — omitting the call falls back to cpp-httplib's compiled-in 100 MB ceiling) | `16777216` (16 MiB) | startup-only | `src/config/config-schema.json`, applied at `src/server/http_server.cpp` |
@@ -284,7 +284,7 @@ Every key in this table is constrained by `src/config/config-schema.json`; a cel
 |---|---|---|---|---|---|
 | `api.default_limit` | integer | 5–1000 at load; 5–1000 at runtime | `100` | runtime-mutable | `src/config/config-schema.json`, runtime `src/config/runtime_variable_manager.cpp` |
 | `api.max_query_length` | integer | 0–4096 at load; 0–4096 at runtime; `0` = unlimited | `128` | runtime-mutable | `src/config/config-schema.json`, runtime `src/config/runtime_variable_manager.cpp` |
-| `api.admin_token` | string | any; must be non-empty when either listener is publicly bound — `api.tcp.bind` is not loopback and no Unix socket is configured, or `api.http.enable` is true and `api.http.bind` is not loopback | `""` | startup-only | `src/config/config.cpp` |
+| `api.admin_token` | string | any; must be non-empty when either listener is publicly bound — `api.tcp.bind` is not loopback and no Unix socket is configured, or `api.http.enable` is true and `api.http.bind` is not loopback | `""` | startup-only | `src/config/config_network.cpp` |
 
 ## `api.rate_limiting`
 
@@ -303,7 +303,7 @@ The TCP server always constructs a rate limiter, carrying `enable` as its initia
 |---|---|---|---|---|---|
 | `api.unix_socket.path` | string | no `..` component, no NUL; empty disables the Unix socket | `""` | startup-only | `src/config/config.cpp` |
 
-A configured Unix socket replaces the TCP listener, which is why `api.tcp.bind` is exempted from the public-bind checks when this key is set (`src/config/config.cpp`).
+A configured Unix socket replaces the TCP listener, which is why `api.tcp.bind` is exempted from the public-bind checks when this key is set (`src/config/config_network.cpp`).
 
 ## `server` (legacy)
 
@@ -320,7 +320,7 @@ These write into `api.tcp.bind` / `api.tcp.port`. The `server` block is parsed b
 |---|---|---|---|---|---|
 | `network.allow_cidrs` | string[] | every entry must parse as an IPv4 or IPv6 CIDR | `[]` | startup-only | `src/config/config.cpp` |
 
-An empty or omitted list denies every request, health probes included (fail-closed, `src/utils/network_utils.h`) and produces a startup warning rather than a failure (`src/app/server_orchestrator.cpp`). A universal entry (`0.0.0.0/0`, `::/0`) combined with a non-loopback `api.tcp.bind` or `api.http.bind` is a hard failure (`src/config/config.cpp`).
+An empty or omitted list denies every request, health probes included (fail-closed, `src/utils/network_utils.h`) and produces a startup warning rather than a failure (`src/app/server_orchestrator.cpp`). A universal entry (`0.0.0.0/0`, `::/0`) combined with a non-loopback `api.tcp.bind` or `api.http.bind` is a hard failure (`src/config/config_network.cpp`).
 
 ## `logging`
 
@@ -558,10 +558,10 @@ The types that pass are the ones both paths render identically: the integer widt
 
 **Network and API**
 
-- `api.http.enable_cors: true` with an empty `api.http.cors_allow_origin` (when HTTP is enabled) — `src/config/config.cpp`
-- Non-loopback `api.tcp.bind` with an empty `api.admin_token` and no Unix socket — `src/config/config.cpp`
-- `api.http.enable: true` with a non-loopback `api.http.bind` and an empty `api.admin_token`, independently of how the TCP listener is configured: a Unix socket or a loopback `api.tcp.bind` does not exempt the HTTP listener, and the message names `api.http.bind` — `src/config/config.cpp`
-- `network.allow_cidrs` containing a universal CIDR while `api.tcp.bind` or an enabled `api.http.bind` is non-loopback — `src/config/config.cpp`
+- `api.http.enable_cors: true` with an empty `api.http.cors_allow_origin` (when HTTP is enabled) — `src/config/config_network.cpp`
+- Non-loopback `api.tcp.bind` with an empty `api.admin_token` and no Unix socket — `src/config/config_network.cpp`
+- `api.http.enable: true` with a non-loopback `api.http.bind` and an empty `api.admin_token`, independently of how the TCP listener is configured: a Unix socket or a loopback `api.tcp.bind` does not exempt the HTTP listener, and the message names `api.http.bind` — `src/config/config_network.cpp`
+- `network.allow_cidrs` containing a universal CIDR while `api.tcp.bind` or an enabled `api.http.bind` is non-loopback — `src/config/config_network.cpp`
 - `network.allow_cidrs` entry that is not a valid CIDR — `src/config/config.cpp`
 - `api.http.trusted_proxies` entry that is not a numeric IP address — `src/config/config.cpp`
 - Bind address containing `/`, `..`, whitespace, or NUL, or that is neither a valid IP literal nor a valid hostname — `src/config/config_validator.cpp`

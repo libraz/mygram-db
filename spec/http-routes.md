@@ -670,7 +670,7 @@ Errors: `500` `kInternalError` (`application/json`) on an unhandled exception (`
 
 Every citation in this table is `src/server/http_server.cpp` unless the cell names another file.
 
-An empty `api.admin_token` leaves the three routes above open. Configuration validation refuses to start in that state whenever `api.tcp.bind` or `api.http.bind` is not a loopback address, so an open administrative surface is reachable only from loopback or through a Unix socket (`src/config/config.cpp`).
+An empty `api.admin_token` leaves the three routes above open. Configuration validation refuses to start in that state whenever `api.tcp.bind` or `api.http.bind` is not a loopback address, so an open administrative surface is reachable only from loopback or through a Unix socket (`src/config/config_network.cpp`).
 
 There is no session, cookie, API-key-parameter or query-string authentication path; credentials are presented per request.
 

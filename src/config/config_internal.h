@@ -91,4 +91,10 @@ bool IsNumericIpAddress(const std::string& address);
 mygram::utils::Expected<void, mygram::utils::Error> ValidateBindAddress(const std::string& address,
                                                                         const std::string& field_name);
 
+/**
+ * @brief Refuse listeners that would expose the API without a token or a client allow list
+ * @param config Configuration with its api and network sections parsed
+ */
+mygram::utils::Expected<void, mygram::utils::Error> ValidateNetworkExposure(const Config& config);
+
 }  // namespace mygramdb::config::internal
