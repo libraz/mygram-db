@@ -278,6 +278,25 @@ gtest_discover_tests(http_server_search_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Checks of request bodies and query text
+add_executable(http_server_query_input_test
+  http_server_query_input_test.cpp
+)
+
+target_link_libraries(http_server_query_input_test
+  mygramdb_server
+  httplib::httplib
+  nlohmann_json::nlohmann_json
+  GTest::gtest_main
+)
+
+target_include_directories(http_server_query_input_test PRIVATE ${CMAKE_BINARY_DIR}/src)
+
+gtest_discover_tests(http_server_query_input_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Cross-protocol consistency: same pipeline used by HTTP and TCP
 add_executable(http_tcp_consistency_test
   http_tcp_consistency_test.cpp
