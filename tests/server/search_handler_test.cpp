@@ -197,6 +197,32 @@ TEST_F(SearchHandlerCacheDebugTest, SearchAndCountExposeCanonicalKeyOnMissAndHit
   EXPECT_EQ(non_debug.find("cache_key:"), std::string::npos);
 }
 
+TEST_F(SearchHandlerCacheDebugTest, HighlightedSearchExposesTheCanonicalKeyAfterTheCacheLine) {
+  ConnectionContext connection;
+  connection.debug_mode = true;
+
+  query::Query search;
+  search.type = query::QueryType::SEARCH;
+  search.table = "test";
+  search.search_text = "learning";
+  search.limit = 10;
+  search.highlight = query::HighlightOptions{};
+  const std::string key = ExpectedCacheKey(search);
+  ASSERT_FALSE(key.empty());
+
+  // The key ends the block: the extended cache fields belong to the form without HIGHLIGHT.
+  for (const std::string status : {"miss", "hit"}) {
+    const auto response = handler_->Handle(search, connection);
+    EXPECT_NE(response.find("highlight: on\r\ncache: " + status + "\r\ncache_key: " + key + "\r\n\r\n"),
+              std::string::npos)
+        << response;
+    EXPECT_EQ(response.find("candidates:"), std::string::npos) << response;
+  }
+
+  connection.debug_mode = false;
+  EXPECT_EQ(handler_->Handle(search, connection).find("cache_key:"), std::string::npos);
+}
+
 TEST_F(SearchHandlerCacheDebugTest, TextlessQueriesReportTheDisabledCacheShapeAndNeverHit) {
   ConnectionContext connection;
   connection.debug_mode = true;

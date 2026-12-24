@@ -149,10 +149,10 @@ std::string SanitizeDelimitedFieldForResponse(std::string_view value) {
  * @param oss Stream to append to (caller owns surrounding "# DEBUG" framing).
  * @param info Cache debug section.
  * @param include_extended When true, emit the optional cache_age_ms /
- *                         cache_saved_ms / cache_reason / cache_cost_ms /
- *                         cache_key fields. When false, only the headline
- *                         "cache: <status>" line is emitted (matches the
- *                         abbreviated highlight-mode block).
+ *                         cache_saved_ms / cache_reason / cache_cost_ms
+ *                         fields. When false, only the headline
+ *                         "cache: <status>" line and cache_key are emitted
+ *                         (matches the abbreviated highlight-mode block).
  */
 void WriteCacheDebugLines(std::ostream& oss, const query::CacheDebugInfo& info, bool include_extended) {
   switch (info.status) {
@@ -181,7 +181,7 @@ void WriteCacheDebugLines(std::ostream& oss, const query::CacheDebugInfo& info, 
       oss << "cache: disabled\r\n";
       break;
   }
-  if (include_extended && !info.cache_key.empty()) {
+  if (!info.cache_key.empty()) {
     oss << "cache_key: " << info.cache_key << "\r\n";
   }
 }
@@ -194,7 +194,7 @@ void WriteCacheDebugLines(std::ostream& oss, const query::CacheDebugInfo& info, 
  * @param response Output string to append to
  * @param debug_info Debug information to format
  * @param include_detailed_counts If true, include candidates/after_intersection/after_not/after_filters
- *        and detailed cache info (age, saved, cost, reason, key). If false, include only simple cache status.
+ *        and detailed cache info (age, saved, cost, reason). If false, include only the cache status and key.
  */
 void AppendDebugBlock(std::string& response, const query::DebugInfo& debug_info, bool include_detailed_counts) {
   std::ostringstream oss;
