@@ -30,4 +30,5 @@ if(USE_MYSQL)
     mygramdb_mysql
     mygramdb_loader
   )
+  target_sources(mygramdb_app PRIVATE source_interrupter.cpp)
 endif()

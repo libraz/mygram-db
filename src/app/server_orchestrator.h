@@ -102,6 +102,10 @@ Expected<void, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& 
                                                           std::string_view target_gtid,
                                                           const Expected<void, mygram::utils::Error>& catchup_result);
 
+#ifdef USE_MYSQL
+class SourceInterrupter;
+#endif
+
 /// A dump restored at startup.
 struct StartupDump {
   std::string filepath;
@@ -128,10 +132,11 @@ struct StartupDump {
  * @brief Read the source's current position over a connection of its own.
  *
  * The main connection is idle while a dump is restored and may have died by then.
- * The source has @p max_wait to answer each statement.
+ * The source has @p max_wait to answer each statement; once @p stopping holds the wait ends with kCancelled.
  */
 [[nodiscard]] Expected<std::string, mygram::utils::Error> ReadCatchupTarget(const config::MysqlConfig& mysql_config,
-                                                                            std::chrono::seconds max_wait);
+                                                                            std::chrono::seconds max_wait,
+                                                                            const std::function<bool()>& stopping);
 #endif
 
 using LatestGtidProvider = std::function<Expected<std::string, mygram::utils::Error>()>;
@@ -334,8 +339,8 @@ class ServerOrchestrator {
 
   // Initialization steps
   Expected<void, mygram::utils::Error> InitializeTables();
-  Expected<void, StartupFailure> InitializeMySQL();
 #ifdef USE_MYSQL
+  Expected<void, StartupFailure> InitializeMySQL(SourceInterrupter& interrupter);
   /// Runs on the loader thread; returns false when shutdown cancelled it.
   bool RestoreStartupDump(const std::function<bool()>& cancelled);
   /// Fill every table from the startup dump; returns its GTID, or kCancelled once @p cancelled holds.

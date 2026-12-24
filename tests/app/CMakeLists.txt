@@ -130,6 +130,21 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_MODE POST_BUILD
     DISCOVERY_TIMEOUT 30
   )
+
+  # A shutdown request while startup waits for the source
+  add_executable(startup_shutdown_test startup_shutdown_test.cpp)
+  target_link_libraries(startup_shutdown_test
+      PRIVATE
+      mygramdb_app
+      GTest::gtest_main
+  )
+
+  # RESOURCE_LOCK: one case listens on a loopback port
+  gtest_discover_tests(startup_shutdown_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES RESOURCE_LOCK server_port
+  )
 endif()
 
 # SignalManager tests (SIGUSR1 log rotation)

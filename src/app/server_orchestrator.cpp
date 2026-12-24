@@ -19,6 +19,9 @@
 #include <unordered_map>
 
 #include "app/signal_manager.h"
+#ifdef USE_MYSQL
+#include "app/source_interrupter.h"
+#endif
 #include "app/startup_restore.h"
 #include "cache/cache_manager.h"
 #include "config/runtime_variable_manager.h"
@@ -170,14 +173,22 @@ Expected<void, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& 
 
 #ifdef USE_MYSQL
 Expected<std::string, mygram::utils::Error> ReadCatchupTarget(const config::MysqlConfig& mysql_config,
-                                                              std::chrono::seconds max_wait) {
+                                                              std::chrono::seconds max_wait,
+                                                              const std::function<bool()>& stopping) {
   auto connection_config = mysql::BuildConnectionConfig(mysql_config);
   connection_config.read_timeout = std::min(connection_config.read_timeout, static_cast<uint32_t>(max_wait.count()));
   mysql::Connection connection(connection_config);
-  if (auto connected = connection.Connect("startup catch-up"); !connected) {
-    return mygram::utils::MakeUnexpected(connected.error());
+  SourceInterrupter interrupter(stopping);
+  auto connected = connection.Connect(
+      "startup catch-up", [&](mygram::utils::FDGuard transport) { interrupter.Watch(std::move(transport)); });
+  if (!connected) {
+    return mygram::utils::MakeUnexpected(interrupter.Explain(connected.error()));
   }
-  return connection.GetLatestGTID();
+  auto target = connection.GetLatestGTID();
+  if (!target) {
+    return mygram::utils::MakeUnexpected(interrupter.Explain(target.error()));
+  }
+  return target;
 }
 #endif
 
@@ -225,16 +236,21 @@ Expected<void, StartupFailure> ServerOrchestrator::Initialize() {
   }
 
 #ifdef USE_MYSQL
-  // Step 2: Initialize MySQL connection
-  auto mysql_result = InitializeMySQL();
-  if (!mysql_result) {
-    return mysql_result;
-  }
+  {
+    // Covers every statement of both steps: the main loop that would see a shutdown signal is not running yet.
+    SourceInterrupter interrupter([]() { return SignalManager::IsShutdownRequested(); });
 
-  // Step 3: Initialize BinlogReader
-  auto binlog_result = InitializeBinlogReader();
-  if (!binlog_result) {
-    return MakeStartupFailure(binlog_result.error(), StartupFailureKind::kRuntime);
+    // Step 2: Initialize MySQL connection
+    auto mysql_result = InitializeMySQL(interrupter);
+    if (!mysql_result) {
+      return MakeStartupFailure(interrupter.Explain(mysql_result.error().error), mysql_result.error().kind);
+    }
+
+    // Step 3: Initialize BinlogReader
+    auto binlog_result = InitializeBinlogReader();
+    if (!binlog_result) {
+      return MakeStartupFailure(interrupter.Explain(binlog_result.error()), StartupFailureKind::kRuntime);
+    }
   }
 #endif
 
@@ -586,8 +602,8 @@ mygram::utils::Error DescribeStartupConnectFailure(const mygram::utils::Error& e
   return mygram::utils::MakeError(error.code(), "Failed to connect to MySQL: " + error.message());
 }
 
-Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
 #ifdef USE_MYSQL
+Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL(SourceInterrupter& interrupter) {
   if (!RequiresMysqlConnectionForStartup(deps_.config)) {
     mygram::utils::StructuredLog()
         .Event("server_debug")
@@ -612,7 +628,11 @@ Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
   // The backoff sleeps in short slices so a shutdown signal ends the wait promptly.
   static constexpr int kShutdownPollMs = 100;
   auto connect_result = ConnectWithStartupRetry(
-      [this]() { return mysql_connection_->Connect("snapshot builder"); }, kStartupRetryPolicy,
+      [&]() {
+        return mysql_connection_->Connect(
+            "snapshot builder", [&](mygram::utils::FDGuard transport) { interrupter.Watch(std::move(transport)); });
+      },
+      kStartupRetryPolicy,
       [](int delay_ms) {
         for (int slept = 0; slept < delay_ms && !SignalManager::IsShutdownRequested(); slept += kShutdownPollMs) {
           std::this_thread::sleep_for(std::chrono::milliseconds(std::min(kShutdownPollMs, delay_ms - slept)));
@@ -638,9 +658,9 @@ Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL() {
       return MakeStartupFailure(std::move(refusals.front()), kind);
     }
   }
-#endif
   return {};
 }
+#endif
 
 Expected<StartupDump, mygram::utils::Error> ReadStartupDump(
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
@@ -711,7 +731,7 @@ bool ServerOrchestrator::RestoreStartupDump(const std::function<bool()>& cancell
     steps.set_position = [this](const std::string& gtid) { binlog_reader_->SetCurrentGTID(gtid); };
     steps.start_reader = [this, &restored]() { return StartBinlogReaderAfterRestore(*binlog_reader_, restored); };
     steps.catch_up = [this, &stopping]() -> Expected<void, Error> {
-      const auto target = ReadCatchupTarget(deps_.config.mysql, kSnapshotCatchupTimeout);
+      const auto target = ReadCatchupTarget(deps_.config.mysql, kSnapshotCatchupTimeout, stopping);
       if (!target) {
         return FinishStartupCatchup(*binlog_reader_, "", mygram::utils::MakeUnexpected(target.error()));
       }
@@ -737,7 +757,15 @@ Expected<std::string, mygram::utils::Error> ServerOrchestrator::InstallStartupDu
   mygram::utils::StructuredLog().Event("startup_dump_load_starting").Field("filepath", configured_path).Info();
 
   const auto install = [this, &cancelled]() -> Expected<StartupDump, Error> {
-    auto source_uuid = mysql_connection_->GetServerUUID();
+    auto source_uuid = [&]() -> Expected<std::string, Error> {
+      SourceInterrupter interrupter(cancelled);
+      interrupter.Watch(mysql_connection_->DuplicateTransport());
+      auto uuid = mysql_connection_->GetServerUUID();
+      if (!uuid) {
+        return mygram::utils::MakeUnexpected(interrupter.Explain(uuid.error()));
+      }
+      return uuid;
+    }();
     if (!source_uuid) {
       return mygram::utils::MakeUnexpected(source_uuid.error());
     }

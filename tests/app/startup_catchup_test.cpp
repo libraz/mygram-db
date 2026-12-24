@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -65,7 +66,7 @@ TEST(StartupCatchupTest, TheTargetIsReadOverAConnectionOfItsOwn) {
   config.port = source.port();
   config.user = "test";
 
-  const auto target = ReadCatchupTarget(config, std::chrono::seconds(5));
+  const auto target = ReadCatchupTarget(config, std::chrono::seconds(5), []() { return false; });
 
   ASSERT_TRUE(target) << target.error().to_string();
   EXPECT_EQ(*target, kExecuted);
@@ -81,10 +82,33 @@ TEST(StartupCatchupTest, ASourceThatDoesNotAnswerIsNotWaitedForLongerThanTheCatc
   config.user = "test";
 
   const auto started_at = std::chrono::steady_clock::now();
-  const auto target = ReadCatchupTarget(config, std::chrono::seconds(1));
+  const auto target = ReadCatchupTarget(config, std::chrono::seconds(1), []() { return false; });
 
   EXPECT_FALSE(target);
   EXPECT_LT(std::chrono::steady_clock::now() - started_at, std::chrono::seconds(10));
+}
+
+TEST(StartupCatchupTest, AShutdownEndsTheReadOfTheTarget) {
+  mysql::testing::FakeMysqlServer::Session session;
+  session.unanswered = "SHOW BINARY LOG STATUS";
+  mysql::testing::FakeMysqlServer source({session});
+  config::MysqlConfig config;
+  config.host = "127.0.0.1";
+  config.port = source.port();
+  config.user = "test";
+  const auto asked = [&source]() {
+    const auto statements = source.statements();
+    return std::any_of(statements.begin(), statements.end(), [](const std::string& sent) {
+      return sent.find("SHOW BINARY LOG STATUS") != std::string::npos;
+    });
+  };
+
+  const auto started_at = std::chrono::steady_clock::now();
+  const auto target = ReadCatchupTarget(config, std::chrono::seconds(15), asked);
+
+  ASSERT_FALSE(target);
+  EXPECT_EQ(target.error().code(), ErrorCode::kCancelled) << target.error().to_string();
+  EXPECT_LT(std::chrono::steady_clock::now() - started_at, std::chrono::seconds(5));
 }
 
 }  // namespace mygramdb::app
