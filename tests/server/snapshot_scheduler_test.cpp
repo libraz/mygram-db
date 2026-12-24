@@ -242,8 +242,8 @@ TEST_F(SnapshotSchedulerTest, ReadinessSkipLeavesStateCountersAndRetentionUntouc
   dump_config.interval_sec = 60;
   dump_config.retain = 1;
   const auto old_time = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
-  const auto old_dump_a = test_dir_ / "auto_old_a.dmp";
-  const auto old_dump_b = test_dir_ / "auto_old_b.dmp";
+  const auto old_dump_a = test_dir_ / "auto_20240101_120000.dmp";
+  const auto old_dump_b = test_dir_ / "auto_20240102_120000.dmp";
   CreateDummyDmpFile(test_dir_, old_dump_a.filename().string());
   CreateDummyDmpFile(test_dir_, old_dump_b.filename().string());
   std::filesystem::last_write_time(old_dump_a, old_time);
@@ -289,8 +289,8 @@ TEST_F(SnapshotSchedulerTest, FailedSnapshotDoesNotRunRetention) {
   Config failing_config = full_config_;
   failing_config.dump.restore_memory_budget_mb = 0;
   const auto old_time = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
-  const auto old_dump_a = test_dir_ / "auto_old_a.dmp";
-  const auto old_dump_b = test_dir_ / "auto_old_b.dmp";
+  const auto old_dump_a = test_dir_ / "auto_20240101_120000.dmp";
+  const auto old_dump_b = test_dir_ / "auto_20240102_120000.dmp";
   CreateDummyDmpFile(test_dir_, old_dump_a.filename().string());
   CreateDummyDmpFile(test_dir_, old_dump_b.filename().string());
   std::filesystem::last_write_time(old_dump_a, old_time);
@@ -314,8 +314,8 @@ TEST_F(SnapshotSchedulerTest, SuccessfulSnapshotRunsRetention) {
   dump_config.interval_sec = 60;
   dump_config.retain = 1;
   const auto old_time = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
-  const auto old_dump_a = test_dir_ / "auto_old_a.dmp";
-  const auto old_dump_b = test_dir_ / "auto_old_b.dmp";
+  const auto old_dump_a = test_dir_ / "auto_20240101_120000.dmp";
+  const auto old_dump_b = test_dir_ / "auto_20240102_120000.dmp";
   const auto manual_dump = test_dir_ / "operator.dmp";
   CreateDummyDmpFile(test_dir_, old_dump_a.filename().string());
   CreateDummyDmpFile(test_dir_, old_dump_b.filename().string());
@@ -338,6 +338,43 @@ TEST_F(SnapshotSchedulerTest, SuccessfulSnapshotRunsRetention) {
     }
   }
   EXPECT_TRUE(found_new_snapshot);
+}
+
+TEST_F(SnapshotSchedulerTest, RetentionKeepsManualDumpsWhoseNamesStartLikeASnapshot) {
+  DumpConfig dump_config;
+  dump_config.interval_sec = 60;
+  dump_config.retain = 1;
+  const std::vector<std::string> manual_names = {"auto_before_upgrade.dmp", "auto_20240101.dmp",
+                                                 "auto_20240101_120000_copy.dmp", "auto_2024010a_120000.dmp"};
+  for (const auto& name : manual_names) {
+    CreateDummyDmpFile(test_dir_, name);
+    std::filesystem::last_write_time(test_dir_ / name,
+                                     std::filesystem::file_time_type::clock::now() - std::chrono::hours(2));
+  }
+
+  SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, test_dir_.string(), nullptr,
+                              dump_save_in_progress_, replication_paused_for_dump_);
+  mygramdb::server::SnapshotSchedulerTestAccess::RunCycle(scheduler);
+
+  for (const auto& name : manual_names) {
+    EXPECT_TRUE(std::filesystem::exists(test_dir_ / name)) << name;
+  }
+}
+
+TEST_F(SnapshotSchedulerTest, SnapshotCreatesAMissingDumpDirectory) {
+  const auto missing_dir = test_dir_ / "missing";
+  DumpConfig dump_config;
+  dump_config.interval_sec = 60;
+  dump_config.retain = 1;
+  DumpProgress progress;
+  SnapshotScheduler scheduler(dump_config, catalog_.get(), &full_config_, missing_dir.string(), nullptr,
+                              dump_save_in_progress_, replication_paused_for_dump_, nullptr, nullptr, nullptr, {},
+                              &optimization_in_progress_, nullptr, &progress);
+  mygramdb::server::SnapshotSchedulerTestAccess::RunCycle(scheduler);
+
+  const auto outcome = progress.GetSnapshot();
+  EXPECT_EQ(outcome.status, DumpStatus::COMPLETED) << outcome.error_message;
+  EXPECT_FALSE(std::filesystem::is_empty(missing_dir));
 }
 
 TEST_F(SnapshotSchedulerTest, AutoSnapshotSkipsWhileDumpLoadInProgress) {

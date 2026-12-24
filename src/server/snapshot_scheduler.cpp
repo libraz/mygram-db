@@ -15,6 +15,7 @@
 #include <optional>
 #include <sstream>
 #include <string>
+#include <string_view>
 
 #include "mysql/binlog_reader_interface.h"
 #include "server/dump_path.h"
@@ -38,6 +39,25 @@
 namespace mygramdb::server {
 
 constexpr int kShutdownCheckIntervalMs = 1000;  ///< Check for shutdown every second
+
+namespace {
+
+/// Name of the snapshot taken at @p local_time: auto_YYYYMMDD_HHMMSS.dmp
+std::string SnapshotFilename(const std::tm& local_time) {
+  std::ostringstream filename;
+  filename << "auto_" << std::put_time(&local_time, "%Y%m%d_%H%M%S") << ".dmp";
+  return filename.str();
+}
+
+/// True for the names SnapshotFilename() makes; a manual dump may also start with "auto_".
+bool IsSnapshotFilename(std::string_view name) {
+  constexpr std::string_view kShape = "auto_########_######.dmp";
+  return std::equal(name.begin(), name.end(), kShape.begin(), kShape.end(), [](char actual, char expected) {
+    return expected == '#' ? (actual >= '0' && actual <= '9') : actual == expected;
+  });
+}
+
+}  // namespace
 
 SnapshotScheduler::SnapshotScheduler(config::DumpConfig config, TableCatalog* catalog,
                                      const config::Config* full_config, std::string dump_dir,
@@ -261,11 +281,10 @@ bool SnapshotScheduler::TakeSnapshot() {
     auto timestamp = std::time(nullptr);
     std::tm tm_buf{};
     localtime_r(&timestamp, &tm_buf);  // Thread-safe version of localtime
-    std::ostringstream filename;
-    filename << "auto_" << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << ".dmp";
+    const std::string filename = SnapshotFilename(tm_buf);
 
     // A directory that does not exist yet stays as configured; the writer creates it.
-    const std::string dump_path = (std::filesystem::path(ResolveDumpDirectory(dump_dir_)) / filename.str()).string();
+    const std::string dump_path = (std::filesystem::path(ResolveDumpDirectory(dump_dir_)) / filename).string();
 
     if (dump_progress_ != nullptr) {
       // A manual save publishes its outcome after giving up the slot; let it
@@ -385,15 +404,12 @@ void SnapshotScheduler::CleanupOldSnapshots() {
       return;
     }
 
-    // Collect all .dmp files with their modification times
+    // Collect the snapshots with their modification times
     std::vector<std::pair<std::filesystem::path, std::filesystem::file_time_type>> dump_files;
 
     for (const auto& entry : std::filesystem::directory_iterator(dump_path)) {
-      if (entry.is_regular_file() && entry.path().extension() == ".dmp") {
-        // Only manage auto-saved files (starting with "auto_")
-        if (entry.path().filename().string().rfind("auto_", 0) == 0) {
-          dump_files.emplace_back(entry.path(), std::filesystem::last_write_time(entry));
-        }
+      if (entry.is_regular_file() && IsSnapshotFilename(entry.path().filename().string())) {
+        dump_files.emplace_back(entry.path(), std::filesystem::last_write_time(entry));
       }
     }
 

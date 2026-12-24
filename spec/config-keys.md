@@ -242,6 +242,8 @@ Every key in this table is constrained by `src/config/config-schema.json`; a cel
 | `dump.restore_memory_budget_mb` | integer | 1–1048576 | `4096` | startup-only | `src/config/config-schema.json`, consumed at `src/app/server_orchestrator.cpp` |
 | `dump.restore_max_section_mb` | integer | 1–1048576 | `2048` | startup-only | `src/config/config-schema.json`, consumed at `src/app/server_orchestrator.cpp` |
 
+After each successful periodic dump, the server removes the oldest files in `dump.dir` whose names have the form `auto_YYYYMMDD_HHMMSS.dmp`, until `dump.retain` of them are left. It removes no other file, including a `DUMP SAVE` file whose name only starts with `auto_` (`src/server/snapshot_scheduler.cpp`).
+
 ## `api.tcp`
 
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
