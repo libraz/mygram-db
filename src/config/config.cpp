@@ -5,8 +5,6 @@
 
 #include "config/config.h"
 
-#include <spdlog/spdlog.h>
-
 #include <cstdint>
 #include <nlohmann/json.hpp>
 #include <optional>
@@ -93,11 +91,12 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateBasenameOnly(const s
   return internal::ValidatePathNoTraversal(filename, field_name);
 }
 
-/**
- * @brief Parse configuration from JSON object
- */
-mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(const json& root,
-                                                                              bool apply_environment_overrides) {
+}  // namespace
+
+namespace internal {
+
+mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJson(const json& root,
+                                                                          bool apply_environment_overrides) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -119,7 +118,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   }
 
   // Parse global index config (legacy format)
-  int global_ngram_size = 2;  // default
+  int global_ngram_size = TableConfig{}.ngram_size;
   if (root.contains("index") && root["index"].contains("ngram_size")) {
     global_ngram_size = root["index"]["ngram_size"].get<int>();
   }
@@ -452,19 +451,6 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   }
 
   return config;
-}
-
-}  // namespace
-
-// ValidateConfigJson is defined in config_validator.cpp
-// LoadConfigJson, LoadConfigYaml, LoadConfig are defined in config_loader.cpp
-
-namespace internal {
-
-// Forwards to the anonymous-namespace implementation above.
-mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJson(const nlohmann::json& root,
-                                                                          bool apply_environment_overrides) {
-  return ParseConfigFromJsonImpl(root, apply_environment_overrides);
 }
 
 }  // namespace internal

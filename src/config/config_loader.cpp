@@ -3,7 +3,6 @@
  * @brief Configuration file loading (YAML, JSON, auto-detect)
  */
 
-#include <spdlog/spdlog.h>
 #include <yaml-cpp/yaml.h>
 
 #include <filesystem>
@@ -68,12 +67,8 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ReadCustomSchema(cons
   return schema;
 }
 
-}  // namespace
-
-namespace internal {
-
+/// Read the configuration file; a missing, unreadable or empty one is an error.
 mygram::utils::Expected<std::string, mygram::utils::Error> ReadFileToString(const std::string& path) {
-  using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
@@ -115,10 +110,6 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ReadFileToString(cons
   return content;
 }
 
-}  // namespace internal
-
-namespace {
-
 /// Validates and parses a document of either format; document_text is its JSON text.
 mygram::utils::Expected<Config, mygram::utils::Error> BuildConfig(const std::string& path, const json& document,
                                                                   const std::string& document_text,
@@ -159,14 +150,13 @@ mygram::utils::Expected<Config, mygram::utils::Error> BuildConfig(const std::str
 mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::string& path,
                                                                      const std::string& custom_schema,
                                                                      bool validation_only) {
-  using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
   try {
     // Read config file
-    auto config_str_result = internal::ReadFileToString(path);
+    auto config_str_result = ReadFileToString(path);
     if (!config_str_result) {
       return MakeUnexpected(config_str_result.error());
     }
@@ -203,14 +193,13 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::
 mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::string& path,
                                                                      const std::string& custom_schema,
                                                                      bool validation_only) {
-  using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
   try {
     // Shared with JSON so a missing, unreadable or empty file reports the same error.
-    auto config_str_result = internal::ReadFileToString(path);
+    auto config_str_result = ReadFileToString(path);
     if (!config_str_result) {
       return MakeUnexpected(config_str_result.error());
     }
@@ -260,7 +249,6 @@ namespace {
 mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigImpl(const std::string& path,
                                                                      const std::string& custom_schema,
                                                                      bool validation_only) {
-  using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;

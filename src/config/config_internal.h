@@ -69,11 +69,6 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJson(const 
                                                                           bool apply_environment_overrides = true);
 
 /**
- * @brief Read file contents as string
- */
-mygram::utils::Expected<std::string, mygram::utils::Error> ReadFileToString(const std::string& path);
-
-/**
  * @brief Validate path for directory traversal attacks
  * @param path Path to validate
  * @param field_name Name of the field for error messages
