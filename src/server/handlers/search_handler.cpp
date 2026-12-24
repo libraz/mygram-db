@@ -94,7 +94,6 @@ void SearchHandler::PopulateInputDebugInfo(search_pipeline::PipelinePath path_ta
         for (const auto& ngram : variant.ngrams) {
           output.debug_info.ngrams_used.push_back(ngram);
         }
-        output.debug_info.posting_list_sizes.push_back(variant.estimated_size);
       }
     }
     return;
@@ -105,7 +104,6 @@ void SearchHandler::PopulateInputDebugInfo(search_pipeline::PipelinePath path_ta
     for (const auto& ngram : ti.ngrams) {
       output.debug_info.ngrams_used.push_back(ngram);
     }
-    output.debug_info.posting_list_sizes.push_back(ti.estimated_size);
   }
 }
 
@@ -115,7 +113,6 @@ void SearchHandler::PopulateCacheHitDebugInfo(PipelineOutput& output) {
   for (const auto& term_info : pipeline.term_infos) {
     output.debug_info.ngrams_used.insert(output.debug_info.ngrams_used.end(), term_info.ngrams.begin(),
                                          term_info.ngrams.end());
-    output.debug_info.posting_list_sizes.push_back(term_info.estimated_size);
   }
   output.debug_info.query_time_ms = pipeline.query_time_ms;
   output.debug_info.final_results = pipeline.results.size();
@@ -135,7 +132,6 @@ void SearchHandler::PopulateCacheMissDebugInfo(PipelineOutput& output) {
       break;
     case search_pipeline::CacheMissReason::kHit:  // Hits go through PopulateCacheHitDebugInfo.
     case search_pipeline::CacheMissReason::kNotFound:
-    case search_pipeline::CacheMissReason::kCostBelowThreshold:
       cache_info.status = query::CacheDebugInfo::Status::MISS_NOT_FOUND;
       break;
     case search_pipeline::CacheMissReason::kDisabled:

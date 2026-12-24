@@ -78,12 +78,11 @@ namespace search_pipeline {
 /// distinguish disabled-cache from genuine misses without inspecting cache
 /// internals or the debug-only CacheDebugInfo struct.
 enum class CacheMissReason : std::uint8_t {
-  kHit,                 ///< Cache returned a fresh entry (cache_hit == true)
-  kNotFound,            ///< Cache lookup found no entry for this query
-  kStale,               ///< Cache entry existed but failed the staleness check
-  kInvalidated,         ///< Cache entry was already invalidated by a data change
-  kDisabled,            ///< Cache manager was nullptr or disabled
-  kCostBelowThreshold,  ///< Reserved: query cost did not meet the cache threshold
+  kHit,          ///< Cache returned a fresh entry (cache_hit == true)
+  kNotFound,     ///< Cache lookup found no entry for this query
+  kStale,        ///< Cache entry existed but failed the staleness check
+  kInvalidated,  ///< Cache entry was already invalidated by a data change
+  kDisabled,     ///< Cache manager was nullptr or disabled
 };
 
 /// @brief Generate n-grams for search terms and estimate result sizes
@@ -282,13 +281,12 @@ std::vector<SynonymTermGroup> ExpandTermsWithSynonyms(const std::vector<std::str
 SearchPipelineResult ExecuteWithSynonyms(const query::Query& query, const std::vector<SynonymTermGroup>& synonym_groups,
                                          index::Index* current_index, storage::DocumentStore* current_doc_store,
                                          const config::Config* full_config, int ngram_size, int kanji_ngram_size,
-                                         bool cross_boundary, size_t filter_threshold,
-                                         const query::SynonymDictionary* synonym_dict = nullptr);
+                                         bool cross_boundary, const query::SynonymDictionary* synonym_dict = nullptr);
 
 /// @brief Synonym-aware post-filter: for each group, document must contain at least one synonym
 std::vector<storage::DocId> PostFilterByTextWithSynonyms(const std::vector<storage::DocId>& candidates,
                                                          const std::vector<SynonymTermGroup>& synonym_groups,
-                                                         index::Index* current_index, storage::DocumentStore* doc_store,
+                                                         storage::DocumentStore* doc_store,
                                                          const config::Config* full_config);
 
 /// @brief Execute fuzzy search pipeline: threshold-based n-gram matching + edit distance verification
@@ -307,13 +305,12 @@ std::vector<storage::DocId> PostFilterByTextWithSynonyms(const std::vector<stora
 /// @param ngram_size N-gram size for ASCII characters
 /// @param kanji_ngram_size N-gram size for CJK characters
 /// @param cross_boundary Cross-boundary n-gram setting
-/// @param filter_threshold Candidate count threshold for FilterByNgrams optimization
 /// @return Pipeline result with matching DocIDs
 SearchPipelineResult ExecuteWithFuzzy(const query::Query& query, const std::vector<SearchTermInfo>& term_infos,
                                       const std::vector<std::string>& all_search_terms, uint32_t max_distance,
                                       index::Index* current_index, storage::DocumentStore* current_doc_store,
                                       const config::Config* full_config, int ngram_size, int kanji_ngram_size,
-                                      bool cross_boundary, size_t filter_threshold);
+                                      bool cross_boundary);
 
 /// @brief Post-filter candidates by edit distance (fuzzy verify_text)
 ///
@@ -342,7 +339,6 @@ struct FullPipelineParams {
   size_t filter_threshold = 1000;
   const BM25Stats* bm25_stats = nullptr;  ///< BM25 corpus stats (may be nullptr)
   std::string primary_key_column = "id";  ///< Primary key column name for this table
-  bool skip_cache_lookup = false;         ///< Skip cache lookup (caller already checked)
 };
 
 /// Build the canonical, table/index/semantic-aware query identity accepted by CacheManager.

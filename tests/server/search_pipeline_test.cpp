@@ -527,7 +527,7 @@ TEST_F(SearchPipelineFuzzyTest, EmptyNgramsSetEmptyTermDetected) {
   auto result = ExecuteWithFuzzy(query, term_infos, all_terms, /* max_distance= */ 1, index_.get(), doc_store_.get(),
                                  /* full_config= */ nullptr,
                                  /* ngram_size= */ 2, /* kanji_ngram_size= */ 1,
-                                 /* cross_boundary= */ true, /* filter_threshold= */ 100);
+                                 /* cross_boundary= */ true);
 
   EXPECT_TRUE(result.empty_term_detected);
   EXPECT_TRUE(result.results.empty());
@@ -546,7 +546,7 @@ TEST_F(SearchPipelineFuzzyTest, EmptyNgramsAmongMultipleTermsSetsEmptyTermDetect
   auto result = ExecuteWithFuzzy(query, term_infos, all_terms, /* max_distance= */ 1, index_.get(), doc_store_.get(),
                                  /* full_config= */ nullptr,
                                  /* ngram_size= */ 2, /* kanji_ngram_size= */ 1,
-                                 /* cross_boundary= */ true, /* filter_threshold= */ 100);
+                                 /* cross_boundary= */ true);
 
   EXPECT_TRUE(result.empty_term_detected);
   EXPECT_TRUE(result.results.empty());
@@ -577,7 +577,7 @@ TEST_F(SearchPipelineFuzzyTest, ShortTermFallsBackToSubstringSearchInsteadOfEmpt
   auto result = ExecuteWithFuzzy(query, term_infos, all_terms, /* max_distance= */ 1, index_.get(), doc_store_.get(),
                                  /* full_config= */ nullptr,
                                  /* ngram_size= */ 2, /* kanji_ngram_size= */ 1,
-                                 /* cross_boundary= */ true, /* filter_threshold= */ 100);
+                                 /* cross_boundary= */ true);
 
   EXPECT_FALSE(result.empty_term_detected);
   EXPECT_EQ(result.results, (std::vector<storage::DocId>{*short_doc}));
@@ -592,7 +592,7 @@ TEST_F(SearchPipelineFuzzyTest, EmptyTermInfosSetEmptyTermDetected) {
   auto result = ExecuteWithFuzzy(query, term_infos, all_terms, /* max_distance= */ 1, index_.get(), doc_store_.get(),
                                  /* full_config= */ nullptr,
                                  /* ngram_size= */ 2, /* kanji_ngram_size= */ 1,
-                                 /* cross_boundary= */ true, /* filter_threshold= */ 100);
+                                 /* cross_boundary= */ true);
 
   EXPECT_TRUE(result.empty_term_detected);
   EXPECT_TRUE(result.results.empty());
@@ -2335,7 +2335,7 @@ TEST_F(FullPipelineTest, ShortSynonymVariantUsesSubstringFallback) {
   query.search_text = "x";
   query.limit = 100;
 
-  auto result = ExecuteWithSynonyms(query, {group}, index_.get(), doc_store_.get(), nullptr, 2, 0, false, 1000);
+  auto result = ExecuteWithSynonyms(query, {group}, index_.get(), doc_store_.get(), nullptr, 2, 0, false);
 
   EXPECT_FALSE(result.empty_term_detected);
   EXPECT_EQ(result.results, (std::vector<storage::DocId>{*target}));

@@ -699,9 +699,7 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
 SearchPipelineResult ExecuteWithSynonyms(const query::Query& query, const std::vector<SynonymTermGroup>& synonym_groups,
                                          index::Index* current_index, storage::DocumentStore* current_doc_store,
                                          const config::Config* full_config, int ngram_size, int kanji_ngram_size,
-                                         bool cross_boundary, size_t filter_threshold,
-                                         const query::SynonymDictionary* synonym_dict) {
-  (void)filter_threshold;  // Reserved for future optimization
+                                         bool cross_boundary, const query::SynonymDictionary* synonym_dict) {
   SearchPipelineResult result;
   bool first_group = true;
 
@@ -739,8 +737,7 @@ SearchPipelineResult ExecuteWithSynonyms(const query::Query& query, const std::v
                      ShouldVerifyExclusions(full_config, expanded_terms, query.not_terms));
 
   // Apply synonym-aware verify_text
-  result.results =
-      PostFilterByTextWithSynonyms(result.results, synonym_groups, current_index, current_doc_store, full_config);
+  result.results = PostFilterByTextWithSynonyms(result.results, synonym_groups, current_doc_store, full_config);
 
   result.results = EnforceExactTextForHybridFragments(std::move(result.results), expanded_terms, current_index,
                                                       current_doc_store, ngram_size, kanji_ngram_size, cross_boundary,
@@ -751,10 +748,8 @@ SearchPipelineResult ExecuteWithSynonyms(const query::Query& query, const std::v
 
 std::vector<storage::DocId> PostFilterByTextWithSynonyms(const std::vector<storage::DocId>& candidates,
                                                          const std::vector<SynonymTermGroup>& synonym_groups,
-                                                         index::Index* current_index, storage::DocumentStore* doc_store,
+                                                         storage::DocumentStore* doc_store,
                                                          const config::Config* full_config) {
-  (void)current_index;  // Available for future normalization needs
-
   if (candidates.empty() || full_config == nullptr) {
     return candidates;
   }
@@ -771,8 +766,7 @@ SearchPipelineResult ExecuteWithFuzzy(const query::Query& query, const std::vect
                                       const std::vector<std::string>& all_search_terms, uint32_t max_distance,
                                       index::Index* current_index, storage::DocumentStore* current_doc_store,
                                       const config::Config* full_config, int ngram_size, int kanji_ngram_size,
-                                      bool cross_boundary, size_t filter_threshold) {
-  (void)filter_threshold;  // Reserved for future optimization
+                                      bool cross_boundary) {
   SearchPipelineResult result;
 
   if (term_infos.empty()) {

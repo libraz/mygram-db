@@ -40,12 +40,8 @@ std::string QueryParser::QuoteSearchLiteral(std::string_view text) {
   return escaped;
 }
 
-static std::string SearchTokenForFlatExpression(const std::string& token) {
-  return token;
-}
-
 static std::string SearchTokenForSemanticExpression(const std::string& token, bool was_quoted) {
-  return was_quoted ? QueryParser::QuoteSearchLiteral(token) : SearchTokenForFlatExpression(token);
+  return was_quoted ? QueryParser::QuoteSearchLiteral(token) : token;
 }
 
 /**
@@ -177,7 +173,7 @@ static mygram::utils::Expected<size_t, mygram::utils::Error> ParseSearchTextToke
 
   // Join search tokens with spaces to form complete search expression
   const size_t search_token_offset = start_pos;
-  query.search_text = SearchTokenForFlatExpression(search_tokens[0]);
+  query.search_text = search_tokens[0];
   query.search_expression = SearchTokenForSemanticExpression(
       search_tokens[0], search_token_offset < token_was_quoted.size() && token_was_quoted[search_token_offset]);
   // NOLINTNEXTLINE(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
@@ -198,7 +194,7 @@ static mygram::utils::Expected<size_t, mygram::utils::Error> ParseSearchTextToke
       query.search_text += " ";
       query.search_expression += " ";
     }
-    query.search_text += SearchTokenForFlatExpression(token);
+    query.search_text += token;
     query.search_expression += SearchTokenForSemanticExpression(
         token, original_pos < token_was_quoted.size() && token_was_quoted[original_pos]);
   }

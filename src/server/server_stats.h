@@ -202,11 +202,6 @@ class ServerStats {
   uint64_t GetCommandCount(query::QueryType type) const;
 
   /**
-   * @brief Get current memory usage
-   */
-  size_t GetCurrentMemoryUsage() const { return current_memory_.load(); }
-
-  /**
    * @brief Get peak memory usage
    */
   size_t GetPeakMemoryUsage() const { return peak_memory_.load(); }

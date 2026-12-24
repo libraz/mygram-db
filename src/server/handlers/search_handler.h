@@ -126,7 +126,7 @@ class SearchHandler : public CommandHandler {
   /**
    * @brief Populate debug_info entries that describe the search inputs.
    *
-   * Records `search_terms`, `ngrams_used`, and `posting_list_sizes` for the
+   * Records `search_terms` and `ngrams_used` for the
    * fuzzy/synonym/regular paths. Synonym variant ngrams are recovered by a
    * second call to ExpandTermsWithSynonyms because FullPipelineOutput does
    * not expose them; this only happens in debug mode and so does not affect

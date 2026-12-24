@@ -191,12 +191,10 @@ struct CacheDebugInfo {
  */
 struct DebugInfo {
   double query_time_ms = 0.0;                   // Total query execution time
-  double parse_time_ms = 0.0;                   // Query parsing time
   double index_time_ms = 0.0;                   // Index search time
   double filter_time_ms = 0.0;                  // Filter application time
   std::vector<std::string> search_terms;        // Search terms used
   std::vector<std::string> ngrams_used;         // N-grams generated
-  std::vector<size_t> posting_list_sizes;       // Size of each posting list
   size_t total_candidates = 0;                  // Total candidates before filtering
   size_t after_intersection = 0;                // Results after term intersection
   size_t after_not = 0;                         // Results after NOT filtering
@@ -393,11 +391,6 @@ class QueryParser {
    * @brief Configure maximum allowed query expression length (0 = unlimited)
    */
   void SetMaxQueryLength(size_t max_length);
-
-  /**
-   * @brief Get configured maximum query expression length
-   */
-  [[nodiscard]] size_t GetMaxQueryLength() const { return max_query_length_; }
 
   /**
    * @brief Validate a prepared query against the configured expression-length limit.

@@ -16,15 +16,6 @@
 namespace mygramdb::query {
 
 /**
- * @brief A highlighted snippet fragment with metadata
- */
-struct SnippetFragment {
-  std::string text;   ///< Fragment text with highlight tags inserted
-  uint32_t start_cp;  ///< Start position in code points (for merging)
-  uint32_t end_cp;    ///< End position in code points (for merging)
-};
-
-/**
  * @brief Highlighted snippet result for a single document
  */
 struct HighlightResult {

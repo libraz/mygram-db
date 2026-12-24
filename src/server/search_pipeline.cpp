@@ -474,42 +474,34 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
   const query::Query cache_query = BuildCanonicalCacheQuery(query, params);
   output.canonical_cache_key = cache_query.cache_key;
 
-  // Try cache lookup first (skip if caller already checked)
+  // Try cache lookup first
   auto cache_lookup_start = std::chrono::high_resolution_clock::now();
-  if (params.skip_cache_lookup) {
-    // Caller already performed cache lookup; skip to avoid redundant hash
-    // computation and lock acquisition on every cache miss. Treat as
-    // "disabled" from this pipeline's perspective: the lookup outcome is
-    // owned by the caller and not represented here.
-    output.cache_miss_reason = CacheMissReason::kDisabled;
-  } else {
-    CacheMissReason miss_reason = CacheMissReason::kDisabled;
-    auto cache_result = TryCacheLookup(cache_query, params.cache_manager, params.current_doc_store, &miss_reason);
-    output.cache_miss_reason = miss_reason;
-    if (cache_result) {
-      auto cache_lookup_end = std::chrono::high_resolution_clock::now();
-      output.results = std::move(cache_result->results);
-      output.cache_hit = true;
-      output.cache_age_ms = cache_result->cache_age_ms;
-      output.cache_saved_ms = cache_result->cache_saved_ms;
-      output.path_taken = PipelinePath::CACHE_HIT;
-      output.query_time_ms = std::chrono::duration<double, std::milli>(cache_lookup_end - cache_lookup_start).count();
+  CacheMissReason miss_reason = CacheMissReason::kDisabled;
+  auto cache_result = TryCacheLookup(cache_query, params.cache_manager, params.current_doc_store, &miss_reason);
+  output.cache_miss_reason = miss_reason;
+  if (cache_result) {
+    auto cache_lookup_end = std::chrono::high_resolution_clock::now();
+    output.results = std::move(cache_result->results);
+    output.cache_hit = true;
+    output.cache_age_ms = cache_result->cache_age_ms;
+    output.cache_saved_ms = cache_result->cache_saved_ms;
+    output.path_taken = PipelinePath::CACHE_HIT;
+    output.query_time_ms = std::chrono::duration<double, std::milli>(cache_lookup_end - cache_lookup_start).count();
 
-      // Reconstruct the same positive/scoring term list as the miss path.
-      // Falling back to the raw boolean expression made cache-hit highlights
-      // include operators and NOT-excluded terms.
-      if (boolean_ast && has_boolean_syntax) {
-        CollectAstScoringTerms(*boolean_ast, output.all_search_terms);
-      } else if (!query.search_text.empty()) {
-        output.all_search_terms.push_back(query.search_text);
-      }
-      output.all_search_terms.insert(output.all_search_terms.end(), query.and_terms.begin(), query.and_terms.end());
-      // A normal cache hit only needs the cached DocIds and raw scoring terms.
-      // Term metadata is generated lazily by the debug or BM25 caller when it
-      // is actually consumed; rebuilding it here made every hit repeat
-      // normalization, n-gram generation, and posting-size probes.
-      return output;
+    // Reconstruct the same positive/scoring term list as the miss path.
+    // Falling back to the raw boolean expression made cache-hit highlights
+    // include operators and NOT-excluded terms.
+    if (boolean_ast && has_boolean_syntax) {
+      CollectAstScoringTerms(*boolean_ast, output.all_search_terms);
+    } else if (!query.search_text.empty()) {
+      output.all_search_terms.push_back(query.search_text);
     }
+    output.all_search_terms.insert(output.all_search_terms.end(), query.and_terms.begin(), query.and_terms.end());
+    // A normal cache hit only needs the cached DocIds and raw scoring terms.
+    // Term metadata is generated lazily by the debug or BM25 caller when it
+    // is actually consumed; rebuilding it here made every hit repeat
+    // normalization, n-gram generation, and posting-size probes.
+    return output;
   }
   const auto query_work_start = std::chrono::high_resolution_clock::now();
 
@@ -710,14 +702,14 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
   if (fuzzy_path) {
     finish(ExecuteWithFuzzy(query, output.term_infos, output.all_search_terms, *query.fuzzy_max_distance,
                             params.current_index, params.current_doc_store, params.full_config, params.ngram_size,
-                            params.kanji_ngram_size, cross_boundary, params.filter_threshold));
+                            params.kanji_ngram_size, cross_boundary));
     return output;
   }
 
   if (synonym_path) {
     finish(ExecuteWithSynonyms(query, synonym_groups, params.current_index, params.current_doc_store,
                                params.full_config, params.ngram_size, params.kanji_ngram_size, cross_boundary,
-                               params.filter_threshold, expansion_synonyms));
+                               expansion_synonyms));
     return output;
   }
 
