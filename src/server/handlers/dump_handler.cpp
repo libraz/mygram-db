@@ -514,7 +514,7 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
 
   // Taken right before the live tables are replaced, so that statistics answer
   // while the dump is read, and held through state replacement, replay-fence reset,
-  // cache invalidation, and BM25 rebuild. The loading flag refuses requests.
+  // cache invalidation, BM25 rebuild and replication restart. The loading flag refuses requests.
   std::vector<std::unique_lock<std::shared_mutex>> generation_locks;
   generation_locks.reserve(ctx_.table_catalog->GetTables().size());
 

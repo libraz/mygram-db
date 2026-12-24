@@ -895,6 +895,14 @@ directory with traversal rejection; failures surface the resolver's own error co
 `dump.default_filename` the same way, so every command answers with the resolved absolute path and
 accepts it back (`src/server/dump_path.h`).
 
+**While a load runs.** A server shutdown cancels a `DUMP LOAD` that has not begun to replace the
+tables: the command answers `ERROR 6027`, its message ending in `server is shutting down`, and the
+tables keep their previous contents (`src/server/handlers/dump_handler.cpp`). `INFO`, `GET /info`,
+`GET /metrics` and `GET /health/detail` answer from the previous contents while the dump is read,
+checked and converted; they can wait from the replacement of the tables until the BM25 statistics
+are rebuilt and replication is restarted. `GET /health`, `GET /health/live` and `GET /health/ready`
+do not wait for a load.
+
 **Mutual-exclusion errors.** The code depends on which operation blocks the request. A
 conflict with `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE` or the long-operation coordinator answers
 `ERROR 6030` from the per-command sites cited in the table below. A conflict with an in-flight
