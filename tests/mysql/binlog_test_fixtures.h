@@ -13,15 +13,10 @@
 #include <thread>
 #include <utility>
 
-#define private public
-#define protected public
 #include "mysql/binlog_reader.h"
-#undef private
-#undef protected
 
 #ifdef USE_MYSQL
 
-#include "mock_connection.h"
 #include "server/server_stats.h"
 #include "server/server_types.h"
 
