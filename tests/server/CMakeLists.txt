@@ -777,6 +777,22 @@ gtest_discover_tests(sort_facet_random_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Random FUZZY, synonym and verify_text searches against a model of the table
+
+add_executable(match_modes_random_test
+  match_modes_random_test.cpp
+)
+
+target_link_libraries(match_modes_random_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(match_modes_random_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # VariableHandler tests (SET/SHOW VARIABLES commands)
 
 add_executable(variable_handler_test

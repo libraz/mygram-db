@@ -69,20 +69,41 @@ struct Expression {
   std::string term;
   std::vector<Expression> children;
 
-  /// Whether @p text satisfies this expression.
-  [[nodiscard]] bool Matches(const std::string& text) const {
-    const auto matches = [&](const Expression& child) { return child.Matches(text); };
+  /// The value of this expression when @p holds(term, negated) decides each term; negated = under a NOT.
+  template <typename Holds>
+  [[nodiscard]] bool Evaluate(const Holds& holds, bool negated = false) const {
+    const auto evaluate = [&](const Expression& child) { return child.Evaluate(holds, negated); };
     switch (kind) {
       case Kind::kTerm:
-        return text.find(term) != std::string::npos;
+        return holds(term, negated);
       case Kind::kNot:
-        return !matches(children.front());
+        return !children.front().Evaluate(holds, /*negated=*/true);
       case Kind::kAnd:
-        return std::all_of(children.begin(), children.end(), matches);
+        return std::all_of(children.begin(), children.end(), evaluate);
       case Kind::kOr:
-        return std::any_of(children.begin(), children.end(), matches);
+        return std::any_of(children.begin(), children.end(), evaluate);
     }
     return false;
+  }
+
+  /// Whether @p text contains the terms as this expression asks.
+  [[nodiscard]] bool Matches(const std::string& text) const {
+    return Evaluate([&](const std::string& wanted, bool) { return text.find(wanted) != std::string::npos; });
+  }
+
+  template <typename Visit>
+  void ForEachTerm(const Visit& visit) {
+    if (kind == Kind::kTerm) {
+      visit(term);
+    }
+    for (auto& child : children) {
+      child.ForEachTerm(visit);
+    }
+  }
+
+  [[nodiscard]] bool HasNot() const {
+    return kind == Kind::kNot ||
+           std::any_of(children.begin(), children.end(), [](const Expression& child) { return child.HasNot(); });
   }
 };
 
