@@ -316,7 +316,7 @@ What happens to the table follows from that:
 
 The converted tables must fit `dump.restore_memory_budget_mb` together, or the load is refused with `kStorageDumpReadError` (5011). Either refusal, and a shutdown during the conversion, leaves live table state and the dump file untouched.
 
-The dump file is never rewritten, so every load converts again until a `DUMP SAVE` replaces the file. Each conversion that changes a table logs `dump_text_normalization_converted`. A release that predates compatibility metadata version 3 refuses a dump that records a form.
+A load never rewrites the dump file, so every load converts it again, including each start that restores `dump.default_filename`, until a `DUMP SAVE` to the same path replaces it. Automatic snapshots do not: they write their own `auto_<timestamp>.dmp` files (`src/server/snapshot_scheduler.cpp`). Each conversion that changes a table logs `dump_text_normalization_converted`. A release that predates compatibility metadata version 3 refuses a dump that records a form.
 
 ## 5. Configuration compatibility on load
 

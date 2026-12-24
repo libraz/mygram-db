@@ -13,9 +13,11 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <set>
 #include <sstream>
+#include <string>
 #include <thread>
 
 #include "config/config.h"
@@ -248,7 +250,7 @@ TEST_F(DumpAutoSaveTest, ManualDumpsNotAffected) {
 
   // Create manual dump files (without "auto_" prefix)
   std::filesystem::path manual_file1 = test_dir_ / "manual_backup_20231201.dmp";
-  std::filesystem::path manual_file2 = test_dir_ / "mygramdb.dmp";
+  std::filesystem::path manual_file2 = test_dir_ / config.dump.default_filename;
 
   std::ofstream(manual_file1) << "manual dump 1";
   std::ofstream(manual_file2) << "manual dump 2";
@@ -265,9 +267,13 @@ TEST_F(DumpAutoSaveTest, ManualDumpsNotAffected) {
 
   server.Stop();
 
-  // Manual files should still exist
-  EXPECT_TRUE(std::filesystem::exists(manual_file1));
-  EXPECT_TRUE(std::filesystem::exists(manual_file2));
+  // Neither removed nor written over
+  const auto contents = [](const std::filesystem::path& path) {
+    std::ifstream input(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+  };
+  EXPECT_EQ(contents(manual_file1), "manual dump 1");
+  EXPECT_EQ(contents(manual_file2), "manual dump 2");
 
   // Count auto-saved files
   int auto_file_count = 0;
@@ -279,6 +285,7 @@ TEST_F(DumpAutoSaveTest, ManualDumpsNotAffected) {
   }
 
   // Should have at most 'retain' auto-saved files
+  EXPECT_GE(auto_file_count, 1);
   EXPECT_LE(auto_file_count, config.dump.retain);
 }
 

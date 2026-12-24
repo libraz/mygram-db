@@ -205,6 +205,31 @@ TEST_P(DumpTextConversionTest, RebuildsATableFromItsOriginalTexts) {
   EXPECT_EQ(FileBytes(), before) << "a load must not rewrite the dump";
 }
 
+TEST_P(DumpTextConversionTest, ConvertsOnEveryLoadUntilTheDumpIsSavedOver) {
+  Table source;
+  for (const auto& row : KanaRows()) {
+    source.Add(row.primary_key, row.older_text, row.older_text, row.original);
+  }
+  Write(source);
+  RecordForm(1);
+
+  const auto load_converts = [this](Table& live) {
+    mygramdb::testing::LogCapture log;
+    const auto result = Read(live);
+    EXPECT_TRUE(result) << result.error().message();
+    return log.Text().find(kConvertedEvent) != std::string::npos;
+  };
+  Table first;
+  EXPECT_TRUE(load_converts(first));
+  Table second;
+  EXPECT_TRUE(load_converts(second));
+
+  Write(second);
+  Table third;
+  EXPECT_FALSE(load_converts(third));
+  ExpectSameAsBuiltFromSource(third, KanaRows());
+}
+
 TEST_P(DumpTextConversionTest, RebuildsFromNormalizedTextsWhenNoOriginalIsStored) {
   Table source;
   for (const auto& row : KanaRows()) {
