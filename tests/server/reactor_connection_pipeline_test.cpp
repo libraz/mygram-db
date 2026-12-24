@@ -281,6 +281,11 @@ TEST_F(ReactorConnectionPipelineTest, SlowReaderReceivesEveryReplyInOrder) {
   EXPECT_TRUE(received == expected) << "received " << received.size() << " of " << expected.size() << " bytes";
   EXPECT_TRUE(saw_pause) << "the run must cross the pause watermark";
   EXPECT_TRUE(WaitForDrainTaskToFinish(*conn_));
+  // The peer can read the last bytes before the event loop has accounted for them.
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (conn_->PendingWriteBytes() != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::yield();
+  }
   EXPECT_EQ(conn_->PendingWriteBytes(), 0U);
   reactor.Stop();
 }
