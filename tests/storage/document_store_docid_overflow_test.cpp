@@ -11,32 +11,11 @@
 #include <limits>
 #include <sstream>
 
+#include "document_store_test_access.h"
 #include "storage/document_store.h"
 
 using namespace mygramdb::storage;
 using mygram::utils::ErrorCode;
-
-/**
- * @brief Test-friendly DocumentStore using protected accessors
- *
- * This allows tests to set next_doc_id_ via protected accessors to test
- * overflow conditions without needing to add 4 billion documents.
- */
-class TestableDocumentStore : public DocumentStore {
- public:
-  /**
-   * @brief Set next_doc_id_ to a specific value for testing
-   *
-   * WARNING: This bypasses normal document addition and should only be
-   * used in tests to simulate overflow conditions.
-   */
-  void SetNextDocIdForTest(DocId value) { SetNextDocId(value); }
-
-  /**
-   * @brief Get current next_doc_id_ value
-   */
-  DocId GetNextDocIdForTest() const { return GetNextDocId(); }
-};
 
 /**
  * @brief Test fixture for DocID overflow tests

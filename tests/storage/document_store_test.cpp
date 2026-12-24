@@ -20,6 +20,7 @@
 #include <utility>
 #include <vector>
 
+#include "document_store_test_access.h"
 #include "storage/dump_format_limits.h"
 #include "storage/filter_index.h"
 #include "utils/string_utils.h"
@@ -1700,18 +1701,6 @@ TEST(DocumentStoreTest, LoadFromStream_V1BackwardCompatibility) {
 // =============================================================================
 // UINT32_MAX wraparound tests for AddDocument and AddDocumentBatch
 // =============================================================================
-
-/**
- * @brief Test helper: DocumentStore subclass that uses protected accessors for testing
- *
- * The protected GetNextDocId()/SetNextDocId() accessors allow subclasses to set
- * the counter to values near UINT32_MAX without adding 4 billion documents.
- */
-class TestableDocumentStore : public DocumentStore {
- public:
-  void SetNextDocIdForTest(DocId id) { SetNextDocId(id); }
-  DocId GetNextDocIdForTest() const { return GetNextDocId(); }
-};
 
 /**
  * @brief Test AddDocument UINT32_MAX boundary: assigns UINT32_MAX then errors
