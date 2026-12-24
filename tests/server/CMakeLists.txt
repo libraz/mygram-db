@@ -949,6 +949,7 @@ gtest_discover_tests(server_types_test
 add_executable(search_pipeline_test
   search_pipeline_test.cpp
   search_filters_test.cpp
+  search_cache_test.cpp
 )
 
 target_link_libraries(search_pipeline_test
