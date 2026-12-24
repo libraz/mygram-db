@@ -25,6 +25,7 @@
 #include "mysql/binlog_reader_interface.h"
 #include "server/http_server.h"
 #include "server/server_stats.h"
+#include "server/socket_utils.h"
 #include "server/tcp_server.h"  // For TableContext definition
 #include "storage/document_store.h"
 #include "support/network_test_utils.h"
@@ -103,6 +104,8 @@ class MockBinlogReader final : public mysql::IBinlogReader {
 class HttpServerTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    // Once a component has started a thread, the growth inside Start() would wait for the kernel.
+    socket_utils::GrowDescriptorTable(HttpServerConfig{}.max_connections);
     // Create index and document store
     auto index = std::make_unique<index::Index>(1);  // ngram_size = 1
     auto doc_store = std::make_unique<storage::DocumentStore>();

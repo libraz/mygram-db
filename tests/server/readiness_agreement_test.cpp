@@ -37,6 +37,7 @@
 #include "server/http_server.h"
 #include "server/server_stats.h"
 #include "server/server_types.h"
+#include "server/socket_utils.h"
 #include "server/table_catalog.h"
 #include "storage/document_store.h"
 #include "support/handler_context.h"
@@ -90,6 +91,8 @@ struct ObservedVerdicts {
 class ReadinessAgreementTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    // Once a component has started a thread, the growth inside Start() would wait for the kernel.
+    socket_utils::GrowDescriptorTable(HttpServerConfig{}.max_connections);
     spdlog::set_level(spdlog::level::off);
 
     table_ctx_.name = kTableName;
@@ -344,6 +347,8 @@ TEST_F(ReadinessAgreementTest, DetailNamesTheReasonItIsDegraded) {
 class ProbeAccountingTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    // Once a component has started a thread, the growth inside Start() would wait for the kernel.
+    socket_utils::GrowDescriptorTable(HttpServerConfig{}.max_connections);
     spdlog::set_level(spdlog::level::off);
 
     table_ctx_.name = kTableName;

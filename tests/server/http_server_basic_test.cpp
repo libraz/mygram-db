@@ -25,6 +25,7 @@
 #include "query/query_parser.h"
 #include "server/denial_log_limiter.h"
 #include "server/http_server.h"
+#include "server/socket_utils.h"
 #include "server/tcp_server.h"  // For TableContext definition
 #include "storage/document_store.h"
 #include "support/log_capture.h"
@@ -457,6 +458,8 @@ TEST_F(HttpServerTest, InfoEndpoint) {
 }
 
 TEST_F(HttpServerTest, InfoEndpointExposesAccountedCacheMemoryAndRejectionReasons) {
+  // Once a component has started a thread, the growth inside Start() would wait for the kernel.
+  socket_utils::GrowDescriptorTable(HttpServerConfig{}.max_connections);
   config::CacheConfig cache_config;
   cache_config.enabled = true;
   cache_config.max_memory_bytes = 10 * 1024 * 1024;

@@ -25,6 +25,7 @@
 #include "mysql/binlog_reader_interface.h"
 #include "server/http_server.h"
 #include "server/server_types.h"
+#include "server/socket_utils.h"
 #include "storage/document_store.h"
 #include "support/initial_load_reasons.h"
 #include "support/network_test_utils.h"
@@ -66,6 +67,8 @@ class HealthFakeBinlogReader final : public mysql::IBinlogReader {
 class HealthEndpointTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    // Once a component has started a thread, the growth inside Start() would wait for the kernel.
+    socket_utils::GrowDescriptorTable(HttpServerConfig{}.max_connections);
     // Create minimal table context
     table_ctx_.name = "test_table";
     table_ctx_.index = std::make_unique<index::Index>(2);  // bigram

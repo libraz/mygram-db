@@ -288,6 +288,8 @@ TEST_F(HttpServerStartupTest, StopJoinsThreadEvenIfRunningFlagWasClearedInternal
 }
 
 TEST_F(HttpServerStartupTest, StopDuringStartingWaitsAndLeavesNoListener) {
+  // Start() runs on a second thread, where the growth would wait for the kernel.
+  socket_utils::GrowDescriptorTable(HttpServerConfig{}.max_connections);
   auto cfg = MakeConfig();
   ASSERT_GT(cfg.port, 0);
   HttpServer server(cfg, table_contexts_, config_.get());
@@ -394,6 +396,8 @@ TEST_F(HttpServerStartupTest, ConcurrentStopsJoinExactlyOnce) {
  * exactly one succeeds while the rest receive the "already running" error.
  */
 TEST_F(HttpServerStartupTest, ConcurrentStartCallsNoRace) {
+  // Start() runs on a second thread, where the growth would wait for the kernel.
+  socket_utils::GrowDescriptorTable(HttpServerConfig{}.max_connections);
   constexpr int kThreadCount = 8;
 
   auto cfg = MakeConfig();
