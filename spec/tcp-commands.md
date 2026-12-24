@@ -1034,6 +1034,13 @@ names that table as `(table <name>)` (`src/mysql/binlog_reader_utils.cpp`). A `S
 the same reason carries the same text in the `error` field of `SYNC STATUS`
 (`src/server/sync_snapshot_job.cpp`).
 
+Such a stop leaves the index as it was. The position does not advance past the statement,
+`GET /health/ready` answers `503`, and the rows indexed before the stop stay searchable until a
+`SYNC` of the table replaces them. This holds for `2012`, for example after `DROP TABLE`,
+`RENAME TABLE` or `DROP DATABASE`, and for the `2017` of a statement that changes rows without row
+events (partition and tablespace maintenance, `CREATE OR REPLACE TABLE`, `ALTER IGNORE TABLE`; see
+"DDL that changes rows without row events" in `spec/config-keys.md`).
+
 With no binlog reader configured the body is `OK REPLICATION\r\nstatus: not_configured\r\nEND`
 (`src/server/response_formatter.cpp`). In non-MySQL builds it is
 `ERROR 4 MySQL support not compiled` (`src/server/response_formatter.cpp`).
