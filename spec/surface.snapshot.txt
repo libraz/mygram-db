@@ -298,27 +298,27 @@ mysql.database type=string mutable=no
 mysql.datetime_timezone type=string default="+00:00" mutable=no
 mysql.host type=string default="127.0.0.1" mutable=no
 mysql.ignored_ddl_prefixes type=array default=[] mutable=no
-mysql.password type=string mutable=no
+mysql.password type=string default="" mutable=no
 mysql.port type=integer default=3306 minimum=1 maximum=65535 mutable=no
 mysql.read_timeout_ms type=integer default=3600000 minimum=1000 maximum=86400000 mutable=no
 mysql.session_timeout_sec type=integer default=3600 minimum=60 maximum=86400 mutable=no
-mysql.ssl_ca type=string mutable=no
-mysql.ssl_cert type=string mutable=no
+mysql.ssl_ca type=string default="" mutable=no
+mysql.ssl_cert type=string default="" mutable=no
 mysql.ssl_enable type=boolean default=false mutable=no
-mysql.ssl_key type=string mutable=no
+mysql.ssl_key type=string default="" mutable=no
 mysql.ssl_verify_server_cert type=boolean default=true mutable=no
 mysql.use_gtid type=boolean default=true mutable=no
 mysql.user type=string mutable=no
 mysql.write_timeout_ms type=integer default=3600000 minimum=1000 maximum=86400000 mutable=no
 network type=object mutable=no
-network.allow_cidrs type=array mutable=no
+network.allow_cidrs type=array default=[] mutable=no
 replication type=object mutable=no
 replication.auto_initial_snapshot type=boolean default=false mutable=no
 replication.enable type=boolean default=true mutable=no
 replication.queue_size type=integer default=10000 minimum=100 maximum=1000000 mutable=no
 replication.reconnect_backoff_max_ms type=integer default=10000 minimum=1000 maximum=600000 mutable=no
 replication.reconnect_backoff_min_ms type=integer default=500 minimum=100 maximum=60000 mutable=no
-replication.server_id type=integer minimum=0 maximum=4294967295 mutable=no
+replication.server_id type=integer default=0 minimum=0 maximum=4294967295 mutable=no
 replication.start_from type=string default="snapshot" mutable=no
 server type=object mutable=no
 server.host type=string mutable=no

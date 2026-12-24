@@ -31,7 +31,8 @@
         },
         "password": {
           "type": "string",
-          "description": "MySQL user password"
+          "description": "MySQL user password",
+          "default": ""
         },
         "database": {
           "type": "string",
@@ -92,15 +93,18 @@
         },
         "ssl_ca": {
           "type": "string",
-          "description": "Path to CA certificate file for SSL/TLS"
+          "description": "Path to CA certificate file for SSL/TLS",
+          "default": ""
         },
         "ssl_cert": {
           "type": "string",
-          "description": "Path to client certificate file for SSL/TLS"
+          "description": "Path to client certificate file for SSL/TLS",
+          "default": ""
         },
         "ssl_key": {
           "type": "string",
-          "description": "Path to client private key file for SSL/TLS"
+          "description": "Path to client private key file for SSL/TLS",
+          "default": ""
         },
         "ssl_verify_server_cert": {
           "type": "boolean",
@@ -416,6 +420,7 @@
         "server_id": {
           "type": "integer",
           "description": "MySQL server ID; required and non-zero when replication is enabled, and unique among replication clients",
+          "default": 0,
           "minimum": 0,
           "maximum": 4294967295
         },
@@ -862,6 +867,7 @@
         "allow_cidrs": {
           "type": "array",
           "description": "IPv4 or IPv6 CIDR allow list applied to TCP and to every HTTP route, health probes included -- there is no per-path exemption. Empty or omitted denies all requests (fail-closed); use 0.0.0.0/0 or ::/0 to explicitly allow all. A container HEALTHCHECK therefore needs the probe's own source in the list: 127.0.0.1/32 for IPv4, plus ::1/128 where localhost resolves over IPv6.",
+          "default": [],
           "items": {
             "type": "string"
           }
