@@ -4,6 +4,7 @@
  */
 
 #include <gtest/gtest.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <chrono>
@@ -11,6 +12,7 @@
 #include <optional>
 #include <ostream>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -120,13 +122,28 @@ void PrintTo(const SilentStage& stage, std::ostream* out) {
   *out << stage.unanswered;
 }
 
-class StartupShutdownTest : public ::testing::TestWithParam<SilentStage> {};
+/// Gives each test a dump directory of its own; a start sweeps abandoned files out of the one it is given.
+class StartupRestoreShutdownTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dump_dir_ = std::filesystem::temp_directory_path() / ("startup_shutdown_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dump_dir_);
+  }
+  void TearDown() override {
+    std::error_code ignored;
+    std::filesystem::remove_all(dump_dir_, ignored);
+  }
+
+  std::filesystem::path dump_dir_;
+};
+
+class StartupShutdownTest : public StartupRestoreShutdownTest, public ::testing::WithParamInterface<SilentStage> {};
 
 TEST_P(StartupShutdownTest, EndsTheWaitForTheSourceAsACancellation) {
   const std::string& unanswered = GetParam().unanswered;
   mysql::testing::FakeMysqlServer source({ReplicableSource(unanswered)});
   const auto config = MakeConfig(source.port());
-  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+  const std::string dump_dir = dump_dir_.string();
   auto orchestrator = ServerOrchestrator::Create({config, dump_dir});
   ASSERT_TRUE(orchestrator);
 
@@ -148,7 +165,7 @@ INSTANTIATE_TEST_SUITE_P(Stages, StartupShutdownTest,
                                            SilentStage{"LatestPosition", "SHOW BINARY LOG STATUS"}),
                          [](const auto& info) { return info.param.name; });
 
-TEST(StartupRestoreShutdownTest, StopIsNotHeldByASourceThatDoesNotNameItself) {
+TEST_F(StartupRestoreShutdownTest, StopIsNotHeldByASourceThatDoesNotNameItself) {
   constexpr const char* kSilentStatement = "@@GLOBAL.server_uuid";
   mysql::testing::FakeMysqlServer source({ReplicableSource(kSilentStatement)});
   auto config = MakeConfig(source.port());
@@ -159,7 +176,7 @@ TEST(StartupRestoreShutdownTest, StopIsNotHeldByASourceThatDoesNotNameItself) {
   config.api.tcp.bind = "127.0.0.1";
   config.api.tcp.port = mygramdb::testing::FindAvailableLoopbackPort();
   config.api.http.enable = false;
-  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+  const std::string dump_dir = dump_dir_.string();
   auto orchestrator = ServerOrchestrator::Create({config, dump_dir});
   ASSERT_TRUE(orchestrator);
   ASSERT_TRUE((*orchestrator)->Initialize());

@@ -528,7 +528,22 @@ TEST(InitialDataReadinessTrackerTest, StartsUninitializedEvenForEmptySourceTable
   EXPECT_TRUE(tracker.IsReady());
 }
 
-TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization) {
+/// Gives each test a dump directory of its own; a start sweeps abandoned files out of the one it is given.
+class ServerOrchestratorStartupTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    dump_dir_ = std::filesystem::temp_directory_path() / ("orchestrator_startup_" + std::to_string(::getpid()));
+    std::filesystem::create_directories(dump_dir_);
+  }
+  void TearDown() override {
+    std::error_code ignored;
+    std::filesystem::remove_all(dump_dir_, ignored);
+  }
+
+  std::filesystem::path dump_dir_;
+};
+
+TEST_F(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization) {
   mygramdb::config::Config config;
   config.replication.enable = false;
   config.replication.auto_initial_snapshot = false;
@@ -540,7 +555,7 @@ TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization
   table.synonyms.enable = true;
   table.synonyms.file = "/definitely/missing/mygramdb-synonyms.tsv";
   config.tables.push_back(std::move(table));
-  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+  const std::string dump_dir = dump_dir_.string();
 
   mygramdb::app::ServerOrchestrator::Dependencies deps{
       /*config=*/config,
@@ -554,7 +569,7 @@ TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization
   EXPECT_NE(result.error().error.message().find("Failed to load synonyms"), std::string::npos);
 }
 
-TEST(ServerOrchestratorStartupTest, SynonymTooShortForTheNgramSizeIsReported) {
+TEST_F(ServerOrchestratorStartupTest, SynonymTooShortForTheNgramSizeIsReported) {
   const auto synonyms = std::filesystem::temp_directory_path() / ("short_synonym_" + std::to_string(getpid()) + ".tsv");
   std::ofstream(synonyms) << "z\tzebra\n";
 
@@ -571,7 +586,7 @@ TEST(ServerOrchestratorStartupTest, SynonymTooShortForTheNgramSizeIsReported) {
   table.synonyms.enable = true;
   table.synonyms.file = synonyms.string();
   config.tables.push_back(std::move(table));
-  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+  const std::string dump_dir = dump_dir_.string();
 
   const auto restore_format = mygram::utils::ScopeGuard(
       [previous = mygram::utils::StructuredLog::GetFormat()]() { mygram::utils::StructuredLog::SetFormat(previous); });
@@ -590,7 +605,7 @@ TEST(ServerOrchestratorStartupTest, SynonymTooShortForTheNgramSizeIsReported) {
       << "only the short term may be reported, and once" << text;
 }
 
-TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpServer) {
+TEST_F(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpServer) {
   // The cache is created while the TCP server starts, which is after both
   // servers are constructed. If the HTTP server keeps the pointer it was built
   // with, every HTTP request runs outside the cache and the cache reports
@@ -613,7 +628,7 @@ TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpS
   table.text_source.column = "body";
   config.tables.push_back(std::move(table));
 
-  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+  const std::string dump_dir = dump_dir_.string();
   mygramdb::app::ServerOrchestrator::Dependencies deps{
       /*config=*/config,
       /*dump_dir=*/dump_dir,
@@ -642,7 +657,7 @@ TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpS
   EXPECT_TRUE((*orchestrator)->Stop());
 }
 
-TEST(ServerOrchestratorStartupTest, HttpPortInUseLeavesNoTcpListenerBehind) {
+TEST_F(ServerOrchestratorStartupTest, HttpPortInUseLeavesNoTcpListenerBehind) {
   // Another process on the HTTP port.
   mygramdb::utils::FDGuard occupied(::socket(AF_INET, SOCK_STREAM, 0));
   ASSERT_GE(occupied.Get(), 0);
@@ -667,7 +682,7 @@ TEST(ServerOrchestratorStartupTest, HttpPortInUseLeavesNoTcpListenerBehind) {
   table.name = "posts";
   table.text_source.column = "body";
   config.tables.push_back(std::move(table));
-  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+  const std::string dump_dir = dump_dir_.string();
   mygramdb::app::ServerOrchestrator::Dependencies deps{config, dump_dir};
 
   mygramdb::testing::LogCapture log;
@@ -833,7 +848,7 @@ TEST(StartupConnectAuthFailure, StartupReportKeepsTheConnectCode) {
   EXPECT_NE(described.message().find("Access denied"), std::string::npos) << described.message();
 }
 
-TEST(ServerOrchestratorStartupTest, CacheThatCannotBeEnabledAnswersSetWithCacheDisabled) {
+TEST_F(ServerOrchestratorStartupTest, CacheThatCannotBeEnabledAnswersSetWithCacheDisabled) {
   mygramdb::config::Config config;
   config.replication.enable = false;
   config.cache.enabled = false;
