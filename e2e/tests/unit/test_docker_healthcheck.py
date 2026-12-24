@@ -30,7 +30,6 @@ def container(tmp_path: Path) -> dict[str, str]:
         "MYGRAMDB_ENDPOINT_FILE": str(tmp_path / "endpoint"),
         "CONFIG_FILE": str(tmp_path / "config.yaml"),
         "DUMP_DIR": str(tmp_path / "dumps"),
-        "REPLICATION_STATE_FILE": str(tmp_path / "replication.state"),
     }
 
 

@@ -25,7 +25,6 @@ def run_entrypoint(tmp_path: Path, **overrides: str) -> subprocess.CompletedProc
         {
             "CONFIG_FILE": str(tmp_path / "config.yaml"),
             "DUMP_DIR": str(tmp_path / "dumps"),
-            "REPLICATION_STATE_FILE": str(tmp_path / "replication.state"),
             "MYGRAMDB_BINARY": "/usr/bin/true",
         }
     )
@@ -131,7 +130,6 @@ def run_with_server(tmp_path: Path, check_status: int, *args: str, existing: boo
         "CONFIG_FILE": str(config),
         "MYGRAMDB_ENDPOINT_FILE": str(tmp_path / "endpoint"),
         "DUMP_DIR": str(tmp_path / "dumps"),
-        "REPLICATION_STATE_FILE": str(tmp_path / "replication.state"),
     }
     return subprocess.run(
         ["sh", str(ENTRYPOINT), *args],
@@ -201,7 +199,6 @@ def recorded_server_calls(tmp_path: Path, *args: str) -> list[list[str]]:
         "CONFIG_FILE": str(config),
         "MYGRAMDB_ENDPOINT_FILE": str(tmp_path / "endpoint"),
         "DUMP_DIR": str(tmp_path / "dumps"),
-        "REPLICATION_STATE_FILE": str(tmp_path / "replication.state"),
     }
     subprocess.run(
         ["sh", str(ENTRYPOINT), *args], env=env, check=True, capture_output=True, timeout=20

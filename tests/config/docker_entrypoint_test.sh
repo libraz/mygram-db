@@ -28,7 +28,6 @@ grep -Eq '[0-9]+\.[0-9]+\.[0-9]+' "$test_dir/version.log"
 CONFIG_FILE=$generated_config \
 MYGRAMDB_BINARY=$mygramdb_binary \
 DUMP_DIR=$test_dir/dumps \
-REPLICATION_STATE_FILE=$test_dir/replication.state \
 MYSQL_PASSWORD='numeric "12345" \ password
 with-newline' \
 MYSQL_USER=12345 \
@@ -52,7 +51,6 @@ grep -Fq '  admin_token: "test-admin-token"' "$generated_config"
 if CONFIG_FILE=$test_dir/placeholder.yaml \
   MYGRAMDB_BINARY=$mygramdb_binary \
   DUMP_DIR=$test_dir/dumps \
-  REPLICATION_STATE_FILE=$test_dir/replication.state \
   MYSQL_PASSWORD=your_secure_password_here \
   NETWORK_ALLOW_CIDRS=127.0.0.1/32 \
   sh "$entrypoint" test-config > "$test_dir/placeholder.log" 2>&1; then
@@ -66,7 +64,6 @@ test ! -e "$test_dir/placeholder.yaml"
 if CONFIG_FILE=$test_dir/root_placeholder.yaml \
   MYGRAMDB_BINARY=$mygramdb_binary \
   DUMP_DIR=$test_dir/dumps \
-  REPLICATION_STATE_FILE=$test_dir/replication.state \
   MYSQL_PASSWORD=a_real_password \
   MYSQL_ROOT_PASSWORD=root_secure_password_here \
   NETWORK_ALLOW_CIDRS=127.0.0.1/32 \
@@ -81,7 +78,6 @@ printf '%s\n' '# operator-owned sentinel' > "$existing_config"
 CONFIG_FILE=$existing_config \
 MYGRAMDB_BINARY=$(command -v true) \
 DUMP_DIR=$test_dir/dumps \
-REPLICATION_STATE_FILE=$test_dir/replication.state \
 NETWORK_ALLOW_CIDRS=127.0.0.1/32 \
 sh "$entrypoint" mygramdb > "$test_dir/started.log" 2>&1
 test "$(cat "$existing_config")" = '# operator-owned sentinel'
@@ -104,7 +100,6 @@ status=0
 CONFIG_FILE=$existing_config \
 MYGRAMDB_BINARY=$fake_binary \
 DUMP_DIR=$test_dir/dumps \
-REPLICATION_STATE_FILE=$test_dir/replication.state \
 NETWORK_ALLOW_CIDRS=127.0.0.1/32 \
 sh "$entrypoint" mygramdb > "$test_dir/config-test-failure.log" 2>&1 || status=$?
 if [ "$status" -ne 78 ]; then
@@ -229,7 +224,7 @@ chmod +x "$config_test_only"
 # expect_record <config file> <record>
 expect_record() {
   if ! REAL_BINARY=$mygramdb_binary MYGRAMDB_BINARY=$config_test_only CONFIG_FILE=$1 \
-    DUMP_DIR=$test_dir/dumps REPLICATION_STATE_FILE=$test_dir/replication.state \
+    DUMP_DIR=$test_dir/dumps \
     sh "$entrypoint" mygramdb > "$healthcheck_log" 2>&1 || [ "$(cat "$endpoint")" != "$2" ]; then
     echo "entrypoint did not record '$2'; see $healthcheck_log" >&2
     exit 1

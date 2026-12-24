@@ -57,7 +57,6 @@ def test_entrypoint_generated_configuration_passes_config_test(tmp_path: Path) -
         {
             "CONFIG_FILE": str(config),
             "DUMP_DIR": str(tmp_path / "dumps"),
-            "REPLICATION_STATE_FILE": str(tmp_path / "replication.state"),
             "MYGRAMDB_BINARY": "/usr/bin/true",
             "MYSQL_PASSWORD": "placeholder",
             "API_ADMIN_TOKEN": "placeholder-admin-token",
