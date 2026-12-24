@@ -14,6 +14,8 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 #include "config/config.h"
 #include "index/index.h"
@@ -509,6 +511,25 @@ TEST_F(MultiDbResolutionTest, BareNameIsRefusedBeforeTheInitialDataGate) {
         << command;
   }
 }
+
+#ifdef USE_MYSQL
+// Table resolution outranks the SYNC gate as well.
+TEST_F(MultiDbResolutionTest, BareNameIsRefusedWhileItsTableIsSynchronizing) {
+  SyncOperationManager sync_manager(table_contexts_, config_.get(), nullptr);
+  sync_manager.MarkSyncingTableForTest("db2.comments");
+  handler_ctx_->sync_manager = &sync_manager;
+  for (const auto& [command, arguments] : std::vector<std::pair<std::string, std::string>>{
+           {"SEARCH", "hello"}, {"COUNT", "hello"}, {"GET", "doc-1"}, {"FACET", "category"}}) {
+    EXPECT_EQ(RunReadCommand(*handler_ctx_, conn_ctx_, command + " comments " + arguments),
+              "ERROR 4007 Bare table names are not supported; use <database>.<table>: comments")
+        << command;
+    EXPECT_EQ(RunReadCommand(*handler_ctx_, conn_ctx_, command + " db2.comments " + arguments),
+              "ERROR 6029 Table 'db2.comments' is synchronizing, please try again later")
+        << command;
+  }
+  sync_manager.ClearSyncingTableForTest("db2.comments");
+}
+#endif
 
 TEST_F(MultiDbResolutionTest, QualifiedUninitializedTableIsGated) {
   handler_ctx_->initial_data.is_table_initialized = [](const std::string& table) { return table != "db2.comments"; };
