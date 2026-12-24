@@ -56,6 +56,21 @@ gtest_discover_tests(document_store_stress_test
     TIMEOUT 60
 )
 
+# Stored texts of DocumentStore
+add_executable(document_store_text_test
+  document_store_text_test.cpp
+)
+
+target_link_libraries(document_store_text_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+gtest_discover_tests(document_store_text_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # DocumentStore serialization tests
 add_executable(document_store_serialization_test
   document_store_serialization_test.cpp
