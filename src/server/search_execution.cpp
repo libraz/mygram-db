@@ -30,39 +30,23 @@ namespace mygramdb::server::search_pipeline {
 using internal::BooleanAstMatchesExpandedText;
 using internal::CollectNotTermMatches;
 using internal::FlattenSynonymVariants;
+using internal::IntersectSortedDocuments;
 using internal::RequiresExactTextForHybridFragments;
 using internal::ShouldApplyVerifyText;
 using internal::ShouldVerifyExclusions;
+using internal::SubtractSortedDocuments;
+using internal::UnionSortedDocuments;
 namespace internal {
 
-/// Check if verify_text should be applied based on mode and search terms
-/// @param verify_mode The verify_text config value ("off", "ascii", "all")
-/// @param terms_begin Iterator to first term
-/// @param terms_end Iterator past last term
-/// @return true if verify_text should be applied
-template <typename Iter>
-bool ShouldApplyVerifyText(const std::string& verify_mode, Iter terms_begin, Iter terms_end) {
-  if (verify_mode == "off") {
-    return false;
-  }
-  if (verify_mode == "all") {
-    return true;
-  }
-  if (verify_mode == "ascii") {
-    for (auto it = terms_begin; it != terms_end; ++it) {
-      for (unsigned char ch : *it) {
-        if (ch >= mygram::constants::kFirstNonAsciiByte) {
-          return false;
-        }
-      }
-    }
-    return true;
-  }
-  return false;
-}
-
 bool ShouldApplyVerifyText(const std::string& verify_mode, const std::vector<std::string>& terms) {
-  return ShouldApplyVerifyText(verify_mode, terms.begin(), terms.end());
+  if (verify_mode == "ascii") {
+    return std::all_of(terms.begin(), terms.end(), [](const std::string& term) {
+      return std::all_of(term.begin(), term.end(), [](char byte) {
+        return static_cast<unsigned char>(byte) < mygram::constants::kFirstNonAsciiByte;
+      });
+    });
+  }
+  return verify_mode == "all";
 }
 
 }  // namespace internal
@@ -274,24 +258,11 @@ std::vector<storage::DocId> PostFilterByBooleanText(const std::vector<storage::D
   });
 }
 
-/// Intersect accumulator with new sorted results (AND semantics).
-/// On first call (is_first=true), moves new_results into accumulator.
-/// Returns false if accumulator becomes empty (and is_first is false).
-bool IntersectSorted(std::vector<storage::DocId>& accumulator, std::vector<storage::DocId>&& new_results,
+/// Narrows @p accumulator to the documents also in @p new_results; the first call takes them as they are.
+void IntersectSorted(std::vector<storage::DocId>& accumulator, std::vector<storage::DocId>&& new_results,
                      bool& is_first) {
-  if (is_first) {
-    accumulator = std::move(new_results);
-    is_first = false;
-  } else if (!accumulator.empty() && !new_results.empty()) {
-    std::vector<storage::DocId> intersection;
-    intersection.reserve(std::min(accumulator.size(), new_results.size()));
-    std::set_intersection(accumulator.begin(), accumulator.end(), new_results.begin(), new_results.end(),
-                          std::back_inserter(intersection));
-    accumulator = std::move(intersection);
-  } else {
-    accumulator.clear();
-  }
-  return !accumulator.empty();
+  accumulator = is_first ? std::move(new_results) : IntersectSortedDocuments(accumulator, new_results);
+  is_first = false;
 }
 
 std::vector<storage::DocId> SearchTermDocuments(const SearchTermInfo& term_info, index::Index* current_index,
@@ -387,45 +358,21 @@ SearchPipelineResult Execute(const query::Query& query, const std::vector<Search
     result.results = SearchTermDocuments(term_infos[0], current_index, current_doc_store);
     result.total_candidates = result.results.size();
     for (size_t i = 1; i < term_infos.size() && !result.results.empty(); ++i) {
-      if (term_infos[i].ngrams.empty()) {
-        auto and_results = SearchTermDocuments(term_infos[i], current_index, current_doc_store);
-        std::vector<storage::DocId> intersection;
-        intersection.reserve(std::min(result.results.size(), and_results.size()));
-        std::set_intersection(result.results.begin(), result.results.end(), and_results.begin(), and_results.end(),
-                              std::back_inserter(intersection));
-        result.results = std::move(intersection);
-        continue;
-      }
-
       // Use filter approach when candidate set is small enough
-      if (result.results.size() <= filter_threshold) {
+      if (!term_infos[i].ngrams.empty() && result.results.size() <= filter_threshold) {
         result.results = current_index->FilterByNgrams(result.results, term_infos[i].ngrams);
       } else {
-        auto and_results = current_index->SearchAnd(term_infos[i].ngrams);
-        std::vector<storage::DocId> intersection;
-        intersection.reserve(std::min(result.results.size(), and_results.size()));
-        std::set_intersection(result.results.begin(), result.results.end(), and_results.begin(), and_results.end(),
-                              std::back_inserter(intersection));
-        result.results = std::move(intersection);
+        result.results = IntersectSortedDocuments(result.results,
+                                                  SearchTermDocuments(term_infos[i], current_index, current_doc_store));
       }
     }
   }
   result.after_intersection = result.results.size();
 
-  // Apply NOT filter
-  if (!query.not_terms.empty()) {
-    result.results =
-        ApplyNotFilter(result.results, query.not_terms, current_index, current_doc_store, ngram_size, kanji_ngram_size,
-                       cross_boundary, /*synonym_dict=*/nullptr, /*precomputed_infos=*/nullptr,
-                       ShouldVerifyExclusions(full_config, all_search_terms, query.not_terms));
-  }
-  result.after_not = result.results.size();
-
-  // Apply column filters
-  if (!query.filters.empty()) {
-    result.results = ApplyFiltersWithBitmap(result.results, query.filters, current_doc_store);
-  }
-  result.after_filters = result.results.size();
+  // Apply NOT filter and column filters
+  ApplyNotAndFilters(result, query, current_index, current_doc_store, ngram_size, kanji_ngram_size, cross_boundary,
+                     /*synonym_dict=*/nullptr, /*precomputed_infos=*/nullptr,
+                     ShouldVerifyExclusions(full_config, all_search_terms, query.not_terms));
 
   // Apply verify_text post-filter
   result.results =
@@ -444,7 +391,6 @@ std::vector<storage::DocId> CollectNotTermMatches(
     int ngram_size, int kanji_ngram_size, bool cross_boundary_ngrams, const query::SynonymDictionary* synonym_dict,
     const std::unordered_map<std::string, SearchTermInfo>* precomputed_infos, bool verify_exclusions) {
   std::vector<storage::DocId> excluded_docs;
-  std::vector<storage::DocId> temp;
 
   for (const auto& not_term : not_terms) {
     std::vector<SearchTermInfo> term_infos;
@@ -496,11 +442,7 @@ std::vector<storage::DocId> CollectNotTermMatches(
       term_docs = RetainCandidatesMatchingText(term_docs, current_doc_store,
                                                MakeAnyTermPresentMatcher(std::move(normalized_variants)));
     }
-    temp.clear();
-    temp.reserve(excluded_docs.size() + term_docs.size());
-    std::set_union(excluded_docs.begin(), excluded_docs.end(), term_docs.begin(), term_docs.end(),
-                   std::back_inserter(temp));
-    excluded_docs.swap(temp);
+    excluded_docs = UnionSortedDocuments(std::move(excluded_docs), std::move(term_docs));
   }
   return excluded_docs;
 }
@@ -518,27 +460,15 @@ std::vector<storage::DocId> ApplyNotFilter(const std::vector<storage::DocId>& re
     return results;
   }
 
-  const auto excluded_docs =
-      CollectNotTermMatches(not_terms, current_index, current_doc_store, ngram_size, kanji_ngram_size,
-                            cross_boundary_ngrams, synonym_dict, precomputed_infos, verify_exclusions);
-  if (excluded_docs.empty()) {
-    return results;
-  }
-
-  std::vector<storage::DocId> filtered;
-  filtered.reserve(results.size());
-  std::set_difference(results.begin(), results.end(), excluded_docs.begin(), excluded_docs.end(),
-                      std::back_inserter(filtered));
-  return filtered;
+  return SubtractSortedDocuments(
+      results, CollectNotTermMatches(not_terms, current_index, current_doc_store, ngram_size, kanji_ngram_size,
+                                     cross_boundary_ngrams, synonym_dict, precomputed_infos, verify_exclusions));
 }
 
 std::vector<storage::DocId> PostFilterByText(const std::vector<storage::DocId>& candidates,
                                              const std::vector<std::string>& normalized_terms,
                                              storage::DocumentStore* doc_store) {
-  return RetainCandidatesMatchingText(candidates, doc_store, [&](const std::string& text) {
-    return std::all_of(normalized_terms.begin(), normalized_terms.end(),
-                       [&](const std::string& term) { return query::ContainsBytes(text, term); });
-  });
+  return RetainCandidatesMatchingText(candidates, doc_store, MakeAllTermsPresentMatcher(normalized_terms));
 }
 
 std::vector<storage::DocId> ApplyVerifyTextFilter(std::vector<storage::DocId> results,
@@ -552,13 +482,7 @@ std::vector<storage::DocId> ApplyVerifyTextFilter(std::vector<storage::DocId> re
   if (!ShouldApplyVerifyText(verify_mode, search_terms)) {
     return results;
   }
-  // Normalize each search term using the same settings as index
-  std::vector<std::string> normalized_terms;
-  normalized_terms.reserve(search_terms.size());
-  for (const auto& term : search_terms) {
-    normalized_terms.push_back(current_index->NormalizeText(term));
-  }
-  return PostFilterByText(results, normalized_terms, doc_store);
+  return PostFilterByText(results, NormalizeTerms(search_terms, current_index), doc_store);
 }
 
 namespace internal {
@@ -721,10 +645,7 @@ SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const quer
       result.empty_term_detected = true;
       return result;
     }
-    std::vector<storage::DocId> intersection;
-    std::set_intersection(result.results.begin(), result.results.end(), and_results.begin(), and_results.end(),
-                          std::back_inserter(intersection));
-    result.results = std::move(intersection);
+    result.results = IntersectSortedDocuments(result.results, and_results);
     if (result.results.empty()) {
       break;
     }
@@ -793,16 +714,8 @@ SearchPipelineResult ExecuteWithSynonyms(const query::Query& query, const std::v
         continue;
       }
 
-      auto var_results = SearchTermDocuments(variant, current_index, current_doc_store);
-      if (group_results.empty()) {
-        group_results = std::move(var_results);
-      } else {
-        std::vector<storage::DocId> merged;
-        merged.reserve(group_results.size() + var_results.size());
-        std::set_union(group_results.begin(), group_results.end(), var_results.begin(), var_results.end(),
-                       std::back_inserter(merged));
-        group_results = std::move(merged);
-      }
+      group_results = UnionSortedDocuments(std::move(group_results),
+                                           SearchTermDocuments(variant, current_index, current_doc_store));
     }
 
     // Intersect across groups (AND semantics)

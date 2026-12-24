@@ -86,6 +86,12 @@ bool BooleanAstMatchesExpandedText(const query::QueryNode& node, const AstTermMa
 
 std::vector<storage::DocId> UnionSortedDocuments(std::vector<storage::DocId> lhs, std::vector<storage::DocId> rhs);
 
+std::vector<storage::DocId> SubtractSortedDocuments(const std::vector<storage::DocId>& lhs,
+                                                    const std::vector<storage::DocId>& rhs);
+
+std::vector<storage::DocId> IntersectSortedDocuments(const std::vector<storage::DocId>& lhs,
+                                                     const std::vector<storage::DocId>& rhs);
+
 /// Narrows an exclusion set to the documents whose stored text really satisfies
 /// the negated subexpression. Empty when the verification policy is off.
 using ExclusionVerifier =
@@ -119,7 +125,7 @@ std::vector<storage::DocId> MaterializeAstDocumentSet(AstDocumentSet evaluated, 
 
 // search_execution.cpp
 
-/// Overload for a flat vector of terms
+/// Whether matches are verified against the text: always in mode "all", for ASCII terms only in "ascii".
 bool ShouldApplyVerifyText(const std::string& verify_mode, const std::vector<std::string>& terms);
 
 bool RequiresExactTextForHybridFragments(const std::vector<std::string>& terms, index::Index* current_index,

@@ -122,15 +122,17 @@ bool BooleanAstMatchesExpandedText(const query::QueryNode& node, const AstTermMa
 }
 
 std::vector<storage::DocId> UnionSortedDocuments(std::vector<storage::DocId> lhs, std::vector<storage::DocId> rhs) {
+  if (lhs.empty()) {
+    return rhs;
+  }
+  if (rhs.empty()) {
+    return lhs;
+  }
   std::vector<storage::DocId> result;
   result.reserve(lhs.size() + rhs.size());
   std::set_union(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), std::back_inserter(result));
   return result;
 }
-
-}  // namespace internal
-
-namespace {
 
 std::vector<storage::DocId> SubtractSortedDocuments(const std::vector<storage::DocId>& lhs,
                                                     const std::vector<storage::DocId>& rhs) {
@@ -150,6 +152,10 @@ std::vector<storage::DocId> IntersectSortedDocuments(const std::vector<storage::
   std::set_intersection(lhs.begin(), lhs.end(), rhs.begin(), rhs.end(), std::back_inserter(result));
   return result;
 }
+
+}  // namespace internal
+
+namespace {
 
 /// Whether a subexpression selects by exclusion rather than by matching.
 bool AstYieldsComplement(const query::QueryNode& node) {
