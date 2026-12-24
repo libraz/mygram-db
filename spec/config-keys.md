@@ -526,6 +526,7 @@ The process exits with the status for the stage that fails. Config-file problems
 - Boolean required filter with an ordering operator — `src/config/config.cpp`
 - `value` present with `IS NULL`/`IS NOT NULL`, or absent with any other operator — `src/config/config.cpp`
 - Empty `value` on a non-string filter type — `src/config/config.cpp`
+- Boolean `value` on a `string`, `varchar` or `text` filter — `src/config/config.cpp`
 - `value` given as an array, object, or null — `src/config/config.cpp`
 - A required-filter value that cannot be converted to the declared type, such as `value: "abc"` for `type: int` — `ValidateRequiredFilterValues` in `src/mysql/required_filter_predicate.cpp`. MySQL-enabled builds check these values during normal config loading, `-t`, and TCP `CONFIG VERIFY`, without connecting to the source. The check reports 1004 (`kConfigInvalidValue`).
 - Same filter column declared with two different types — `src/config/config.cpp`
@@ -570,7 +571,7 @@ The types that pass are the ones both paths render identically: the integer widt
 - `cache.max_memory_mb` above 1048576 — `src/config/config.cpp`
 - `cache.max_memory_mb` above 50% of detected physical memory, checked only when `cache.enabled` is true — final-state validation in `src/config/config_validator.cpp`
 - `..` component or NUL in `dump.dir` — `src/config/config.cpp`
-- `dump.default_filename` that is empty, contains a separator, or contains `..` — `src/config/config.cpp`
+- `dump.default_filename` that is empty, contains a separator or NUL, or is `..` — `src/config/config.cpp`
 - `..` component or NUL in `logging.file` — `src/config/config.cpp`
 - Log file or log directory that cannot be created — `src/app/configuration_manager.cpp`
 - Running as root — `src/app/application.cpp`
@@ -585,6 +586,10 @@ The types that pass are the ones both paths render identically: the integer widt
 - Physical memory size cannot be detected — the `cache.max_memory_mb` ratio check is skipped; logged as `config_warning` with reason `system_memory_info_unavailable` (`src/config/config.cpp`).
 - `dump.load_on_startup: true` and the dump resolves outside `dump.dir` (a symlink, for example), cannot be read, fails an integrity or identity check, or the MySQL source UUID is unavailable — logged as `startup_dump_load_failed` with `action: fallback_to_mysql_snapshot`. The server then loads uninitialized tables from MySQL in the background (`src/app/server_orchestrator.cpp`).
 - `logging.level` outside the enum — logged as "Unknown log level, keeping current level" and startup continues (`src/app/configuration_manager.cpp`). Unreachable through a schema-validated configuration, because the schema enum rejects the value first.
+- A synonym term too short to produce an n-gram, which therefore never matches — logged as `synonym_variant_unreachable` (`src/app/server_orchestrator.cpp`).
+- `replication.enable: true` and `replication.start_from: snapshot` with neither `replication.auto_initial_snapshot` nor `dump.load_on_startup` — logged as `snapshot_gtid_unavailable`; replication starts at the latest source position and the tables stay uninitialized until `SYNC` or `DUMP LOAD` (`src/app/server_orchestrator.cpp`).
+- A failed MySQL connection during startup other than an authentication failure — logged as `mysql_connection_retry` before each further attempt, up to 10 attempts in total (`src/app/server_orchestrator.cpp`).
+- The soft limit on open files (`RLIMIT_NOFILE`) is below `api.tcp.max_connections` + 256, or below `api.http.max_connections` + 256 when HTTP is enabled — logged as `open_file_limit_too_low` with `setting`, `max_connections`, `required` and `open_file_limit`, and startup proceeds (`src/server/socket_utils.cpp`). Once the limit is reached, further connections wait without an answer until a descriptor is free.
 
 ## Known divergences
 
