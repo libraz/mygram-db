@@ -145,7 +145,7 @@ class RateLimiter {
   DenialLogLimiter::Decision RecordDenialLog(const std::string& key) { return denial_log_limiter_.Record(key); }
 
   /**
-   * @brief Update rate limiting parameters for new clients
+   * @brief Update rate limiting parameters for new and tracked clients
    * @param capacity New maximum tokens per client (burst size)
    * @param refill_rate New tokens added per second per client
    *
@@ -222,20 +222,14 @@ class RateLimiter {
 
   mutable std::mutex mutex_;  ///< Protects client_buckets_ and lru_order_
 
-  // Statistics (atomic counters avoid the need for a separate stats_mutex_)
+  // Atomic so the disabled path can count without taking mutex_.
   std::atomic<uint64_t> allowed_requests_{0};
   std::atomic<uint64_t> blocked_requests_{0};
   std::atomic<uint64_t> evicted_clients_{0};
   DenialLogLimiter denial_log_limiter_;
 
-  // Background sweeper. Cleanup is offloaded to a dedicated thread to avoid
-  // O(n) latency spikes on the request hot path. The previous implementation
-  // swept inside AllowRequest under mutex_, blocking all rate-limit checks
-  // (including for unrelated clients) while every expired bucket was removed.
-  // Now AllowRequest is strictly O(1) on the bucket count. PeriodicWorker
-  // owns the previous hand-rolled cv-loop; the worker calls
-  // SweepExpiredBuckets() on its own thread and respects stop signals via its
-  // internal cv.
+  // Runs SweepExpiredBuckets() on its own thread, so AllowRequest stays O(1)
+  // in the number of tracked clients.
   mygram::utils::PeriodicWorker sweeper_{"rate_limiter_sweeper"};
 
   /**

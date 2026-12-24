@@ -84,14 +84,8 @@ RateLimiter::RateLimiter(size_t capacity, size_t refill_rate, size_t max_clients
       .Field("inactivity_timeout_sec", static_cast<uint64_t>(inactivity_timeout_sec))
       .Debug();
 
-  // Start background sweeper. Started last so all members are fully
-  // initialized before the worker observes them. Start failure here is
-  // logged by PeriodicWorker itself; we deliberately ignore the
-  // Expected return because (a) failure modes are interval<=0 (compile-
-  // time guarded by kDefaultCleanupInterval) or already-running (a
-  // fresh PeriodicWorker can never be), so the only realistic failure
-  // is OOM during std::thread construction, which we cannot recover
-  // from at this layer.
+  // Last, so the worker sees every member initialized. PeriodicWorker logs a
+  // failed start; without the sweeper, max_clients_ still bounds memory.
   (void)sweeper_.Start([this] { SweepExpiredBuckets(); }, cleanup_interval_);
 }
 
@@ -111,10 +105,6 @@ bool RateLimiter::AllowRequest(const std::string& client_ip) {
 
   std::lock_guard<std::mutex> lock(mutex_);
 
-  // Cleanup is offloaded to a background thread to avoid O(n) latency spikes
-  // on the request hot path. The previous implementation swept inside
-  // AllowRequest under mutex_, blocking all rate-limit checks during the
-  // sweep. AllowRequest is now strictly O(1) on the bucket count.
   auto now = std::chrono::steady_clock::now();
 
   // Get or create bucket for this client
