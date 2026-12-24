@@ -19,6 +19,7 @@
 #include <sys/socket.h>
 #endif
 
+#include "utils/log_or_drop.h"
 #include "utils/numeric_parse.h"
 #include "utils/sql_utils.h"
 #include "utils/string_utils.h"
@@ -91,6 +92,18 @@ mygram::utils::Expected<void, mygram::utils::Error> ApplyMySQLTransportOptions(c
 
   return {};
 }
+
+namespace {
+
+/// Teardown runs in destructors, also while an out-of-memory error unwinds.
+void LogTeardownStep(const char* action) noexcept {
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::LogOrDrop(
+        [&] { mygram::utils::StructuredLog().Event("mysql_debug").Field("action", action).Debug(); });
+  }
+}
+
+}  // namespace
 
 // Connection implementation
 
@@ -368,7 +381,7 @@ void Connection::ShutdownTransport() {
 #else
   ::shutdown(mysql_->net.fd, SHUT_RDWR);
 #endif
-  mygram::utils::StructuredLog().Event("mysql_debug").Field("action", "transport_shutdown").Debug();
+  LogTeardownStep("transport_shutdown");
 }
 
 mygram::utils::FDGuard Connection::DuplicateTransport() const {
@@ -382,7 +395,7 @@ void Connection::Close() {
   if (mysql_ != nullptr) {
     mysql_close(mysql_);
     mysql_ = nullptr;
-    mygram::utils::StructuredLog().Event("mysql_debug").Field("action", "connection_closed").Debug();
+    LogTeardownStep("connection_closed");
   }
 }
 

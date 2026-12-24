@@ -112,6 +112,8 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 
 #ifdef USE_MYSQL
 
+#include <spdlog/spdlog.h>
+
 #include <algorithm>
 #include <chrono>
 #include <csignal>
@@ -128,6 +130,7 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 #include "fake_mysql_server.h"
 #include "index/index.h"
 #include "mysql/binlog_event_processor.h"
+#include "mysql/connection.h"
 #include "query/query_normalizer.h"
 #include "server/mock_binlog_reader.h"
 #include "server/sync_operation_manager.h"
@@ -144,6 +147,18 @@ int64_t CountAllocations(SizeRange sizes, Run run) {
   FailAllocation(sizes, kEnough);
   run();
   return kEnough - g_allowance.exchange(-1);
+}
+
+/// From here on every allocation of the calling thread fails, until EndMemoryGone().
+void BeginMemoryGone() noexcept {
+  g_failing_thread = &t_thread_mark;
+  g_allowance = -1;
+  g_memory_stays_exhausted = true;
+}
+
+void EndMemoryGone() noexcept {
+  g_memory_stays_exhausted = false;
+  g_failing_thread = nullptr;
 }
 
 constexpr const char* kAppliedGtid = "ffffffff-0000-0000-0000-000000000001:1";
@@ -793,6 +808,56 @@ TEST(SnapshotRollbackAllocationFailureTest, ResultsCachedFromADiscardedSnapshotA
       EXPECT_FALSE(reader.IsRunning());
       EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
     }
+  }
+}
+
+/**
+ * @brief Teardown of a source connection runs in destructors, so it needs no memory, with debug logging on or off
+ */
+class ConnectionTeardownTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    Connection::Config config;
+    config.host = "127.0.0.1";
+    config.port = source_.port();
+    config.user = "test";
+    connection_ = std::make_unique<Connection>(config);
+    const auto connected = connection_->Connect("test");
+    ASSERT_TRUE(connected) << connected.error().message();
+  }
+
+  void TearDown() override { spdlog::set_level(level_); }
+
+  const spdlog::level::level_enum level_ = spdlog::get_level();
+  mygramdb::mysql::testing::FakeMysqlServer source_{{{}}};
+  std::unique_ptr<Connection> connection_;
+};
+
+TEST_F(ConnectionTeardownTest, DestroyingAConnectionNeedsNoMemory) {
+  BeginMemoryGone();
+  connection_.reset();
+  EndMemoryGone();
+}
+
+TEST_F(ConnectionTeardownTest, DestroyingAConnectionNeedsNoMemoryAtDebugLevel) {
+  spdlog::set_level(spdlog::level::debug);
+  BeginMemoryGone();
+  connection_.reset();
+  EndMemoryGone();
+}
+
+TEST_F(ConnectionTeardownTest, ShuttingATransportDownNeedsNoMemory) {
+  for (const auto level : {spdlog::level::info, spdlog::level::debug}) {
+    spdlog::set_level(level);
+    bool threw = false;
+    BeginMemoryGone();
+    try {
+      connection_->ShutdownTransport();
+    } catch (const std::bad_alloc&) {
+      threw = true;
+    }
+    EndMemoryGone();
+    EXPECT_FALSE(threw) << "level " << static_cast<int>(level);
   }
 }
 
