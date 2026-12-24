@@ -24,6 +24,19 @@ gtest_discover_tests(exit_status_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Own binary: replaces the global operator new
+add_executable(application_allocation_failure_test application_allocation_failure_test.cpp)
+target_link_libraries(application_allocation_failure_test
+    PRIVATE
+    mygramdb_app
+    GTest::gtest_main
+)
+
+gtest_discover_tests(application_allocation_failure_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Descriptor table growth at startup
 add_executable(descriptor_table_test descriptor_table_test.cpp)
 target_link_libraries(descriptor_table_test

@@ -10,6 +10,8 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <new>
+#include <string>
 
 #include "app/application_lifecycle.h"
 #include "app/surface_descriptor.h"
@@ -20,6 +22,7 @@
 #include "server/log_field_names.h"
 #include "server/socket_utils.h"
 #include "utils/daemon_utils.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 #include "version.h"
 
@@ -42,6 +45,38 @@ void LogApplicationError(const char* type, const char* phase, const mygram::util
       .Field("phase", phase)
       .Field("error", error.to_string())
       .Error();
+}
+
+/// Logs an event of the main loop, which goes on without memory for the line.
+void LogMainLoopEvent(const char* event) noexcept {
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::LogOrDrop([event]() { mygram::utils::StructuredLog().Event(event).Debug(); });
+  }
+}
+
+/// Reports a log file that could not be reopened; the previous file is still open.
+void ReportReopenFailure(const mygram::utils::Error& error) noexcept {
+  mygram::utils::LogOrDrop([&error]() {
+    mygram::utils::StructuredLog()
+        .Event("log_file_reopen_failed")
+        .Field("action", "logging_to_previous_file")
+        .FieldError(error)
+        .Error();
+  });
+  // A daemon's stderr is /dev/null.
+  mygram::utils::LogOrDrop([&error]() { std::cerr << "Failed to reopen log file: " << error.to_string() << '\n'; });
+}
+
+/// Reopens the log file. Running out of memory is a failed reopen like any other.
+void ReopenLogFile(const ConfigurationManager& config_manager) {
+  try {
+    if (auto reopened = config_manager.ReopenLogFile(); !reopened) {
+      ReportReopenFailure(reopened.error());
+    }
+  } catch (const std::bad_alloc&) {
+    mygram::utils::LogOrDrop(
+        []() { ReportReopenFailure(mygram::utils::MakeError(mygram::utils::ErrorCode::kIOError, "Out of memory")); });
+  }
 }
 
 /// Logs why a startup stage ended and returns the exit status; a shutdown request is no failure.
@@ -237,7 +272,7 @@ int Application::Run() {
     return kExitFailure;
   }
 
-  mygram::utils::StructuredLog().Event("application_stopped").Info();
+  mygram::utils::LogOrDrop([]() { mygram::utils::StructuredLog().Event("application_stopped").Info(); });
   return 0;
 }
 
@@ -300,27 +335,18 @@ mygram::utils::Expected<void, StartupFailure> Application::Start() {
 }
 
 void Application::RunMainLoop() {
-  mygram::utils::StructuredLog().Event("main_loop_entered").Debug();
+  LogMainLoopEvent("main_loop_entered");
 
   while (!signal_manager_->IsShutdownRequested()) {
     // Check for log rotation signal (SIGUSR1)
     if (signal_manager_->ConsumeLogReopenRequest()) {
-      auto reopen_result = config_manager_->ReopenLogFile();
-      if (!reopen_result) {
-        // The previous file is still open; a daemon's stderr is /dev/null.
-        mygram::utils::StructuredLog()
-            .Event("log_file_reopen_failed")
-            .Field("action", "logging_to_previous_file")
-            .FieldError(reopen_result.error())
-            .Error();
-        std::cerr << "Failed to reopen log file: " << reopen_result.error().to_string() << '\n';
-      }
+      ReopenLogFile(*config_manager_);
     }
 
     std::this_thread::sleep_for(std::chrono::milliseconds(kShutdownCheckIntervalMs));
   }
 
-  mygram::utils::StructuredLog().Event("shutdown_requested").Debug();
+  LogMainLoopEvent("shutdown_requested");
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> Application::Stop() {

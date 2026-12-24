@@ -11,7 +11,9 @@
 #include <filesystem>
 #include <functional>
 #include <mutex>
+#include <new>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 
 #include "app/signal_manager.h"
@@ -37,6 +39,7 @@
 #include "utils/constants.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/log_or_drop.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
@@ -108,39 +111,65 @@ ServerOrchestrator::~ServerOrchestrator() {
   startup_loader_.reset();
 }
 
+namespace {
+
+/// Logs a step of the stop, which goes on without memory for the line.
+void LogStopStep(const char* action) noexcept {
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::LogOrDrop(
+        [action]() { mygram::utils::StructuredLog().Event("server_debug").Field("action", action).Debug(); });
+  }
+}
+
+}  // namespace
+
 std::function<void()> MakeBinlogReaderStopAction(mysql::IBinlogReader* binlog_reader) {
   if (binlog_reader == nullptr) {
     return {};
   }
   return [binlog_reader]() {
-    mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_binlog_reader").Debug();
+    LogStopStep("stopping_binlog_reader");
     binlog_reader->Stop();
   };
 }
 
 Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const ServerShutdownActions& actions) {
-  if (actions.begin_shutdown) {
-    actions.begin_shutdown();
-  }
-  if (actions.stop_http_server) {
-    actions.stop_http_server();
-  }
-
   Expected<void, mygram::utils::Error> first_error;
-  if (actions.stop_tcp_server) {
-    auto tcp_stop = actions.stop_tcp_server();
-    if (!tcp_stop) {
-      first_error = mygram::utils::MakeUnexpected(tcp_stop.error());
+  const auto run = [&first_error](const auto& action) {
+    if (!action) {
+      return;
     }
-  }
-
-  if (actions.stop_binlog_reader) {
-    actions.stop_binlog_reader();
-  }
-  if (actions.close_mysql_connection) {
-    actions.close_mysql_connection();
-  }
-
+    // Without a message until there is memory for one; the code alone names the failure.
+    mygram::utils::Error error(mygram::utils::ErrorCode::kInternalError, std::string());
+    try {
+      if constexpr (std::is_void_v<decltype(action())>) {
+        action();
+        return;
+      } else {
+        auto stopped = action();
+        if (stopped) {
+          return;
+        }
+        error = std::move(stopped.error());
+      }
+    } catch (const std::exception& e) {
+      try {
+        error = mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
+                                         std::string("A shutdown step failed: ") + e.what());
+      } catch (const std::bad_alloc&) {
+      }
+    } catch (...) {
+      // Goes on with the error as it is.
+    }
+    if (first_error) {
+      first_error = mygram::utils::MakeUnexpected(std::move(error));
+    }
+  };
+  run(actions.begin_shutdown);
+  run(actions.stop_http_server);
+  run(actions.stop_tcp_server);
+  run(actions.stop_binlog_reader);
+  run(actions.close_mysql_connection);
   return first_error;
 }
 
@@ -416,7 +445,7 @@ ServerShutdownActions ServerOrchestrator::BuildShutdownActions() {
   ServerShutdownActions actions;
   if (http_server_ && http_server_->IsRunning()) {
     actions.stop_http_server = [this]() {
-      mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_http_server").Debug();
+      LogStopStep("stopping_http_server");
       http_server_->Stop();
     };
   }
@@ -439,7 +468,7 @@ void ServerOrchestrator::RollbackPartialStartup() noexcept {
 }
 
 Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
-  mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_components").Debug();
+  LogStopStep("stopping_components");
 
   // After Join the loader starts no SYNC; operator SYNCs are refused only once the TCP server stops.
   if (startup_loader_) {
@@ -452,15 +481,17 @@ Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
   // Table contexts will be automatically destroyed
   started_ = false;
   if (!stop_result) {
-    mygram::utils::StructuredLog()
-        .Event("server_stop_incomplete")
-        .Field("component", "tcp_server")
-        .FieldError(stop_result.error())
-        .Error();
-    return mygram::utils::MakeUnexpected(stop_result.error());
+    mygram::utils::LogOrDrop([&stop_result]() {
+      mygram::utils::StructuredLog()
+          .Event("server_stop_incomplete")
+          .Field("component", "tcp_server")
+          .FieldError(stop_result.error())
+          .Error();
+    });
+    return stop_result;
   }
 
-  mygram::utils::StructuredLog().Event("server_debug").Field("action", "all_components_stopped").Debug();
+  LogStopStep("all_components_stopped");
   return {};
 }
 

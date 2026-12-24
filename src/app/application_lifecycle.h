@@ -6,6 +6,7 @@
 #ifndef MYGRAMDB_APP_APPLICATION_LIFECYCLE_H_
 #define MYGRAMDB_APP_APPLICATION_LIFECYCLE_H_
 
+#include <cstdio>
 #include <iostream>
 #include <memory>
 
@@ -61,6 +62,25 @@ int RunApplicationInScope(mygram::utils::Expected<std::unique_ptr<ApplicationTyp
   }
 
   return (*application)->Run();
+}
+
+/// Written to stderr when a run ends in an exception; a constant, because memory may have run out.
+inline constexpr const char* kUnhandledExceptionText = "MygramDB ended: out of memory or another unhandled failure\n";
+
+/**
+ * @brief Run @p run and return its exit status, or 1 when it lets an exception out.
+ *
+ * What @p run owns is destroyed before the status is returned, so an
+ * application that has started servers stops them.
+ */
+template <typename RunFunction>
+int ExitStatusOf(RunFunction&& run) noexcept {
+  try {
+    return run();
+  } catch (...) {
+    std::fputs(kUnhandledExceptionText, stderr);
+    return kExitFailure;
+  }
 }
 
 }  // namespace mygramdb::app

@@ -889,6 +889,38 @@ TEST(ServerOrchestratorShutdownTest, TcpFailureStillTearsDownEveryDependentCompo
   EXPECT_EQ(calls, (std::vector<std::string>{"begin", "http", "tcp", "binlog", "mysql"}));
 }
 
+TEST(ServerOrchestratorShutdownTest, AStepThatThrowsDoesNotKeepTheLaterOnesFromRunning) {
+  const std::vector<std::string> steps = {"begin", "http", "tcp", "binlog", "mysql"};
+  for (const auto& failing : steps) {
+    SCOPED_TRACE(failing);
+    std::vector<std::string> calls;
+    const auto step = [&calls, &failing](const char* name) {
+      return [&calls, &failing, name]() {
+        calls.emplace_back(name);
+        if (failing == name) {
+          throw std::runtime_error("no memory");
+        }
+      };
+    };
+    mygramdb::app::ServerShutdownActions actions;
+    actions.begin_shutdown = step("begin");
+    actions.stop_http_server = step("http");
+    actions.stop_tcp_server = [stop = step("tcp")]() -> mygram::utils::Expected<void, mygram::utils::Error> {
+      stop();
+      return {};
+    };
+    actions.stop_binlog_reader = step("binlog");
+    actions.close_mysql_connection = step("mysql");
+
+    const auto result = mygramdb::app::StopServerComponentsBestEffort(actions);
+
+    ASSERT_FALSE(result.has_value()) << "an incomplete stop is not a graceful one";
+    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kInternalError);
+    EXPECT_NE(result.error().message().find("no memory"), std::string::npos) << result.error().message();
+    EXPECT_EQ(calls, steps);
+  }
+}
+
 TEST(ServerOrchestratorShutdownTest, ReaderRestartedWhileTcpDrainsIsStoppedAfterwards) {
   class PausedReader final : public mygramdb::mysql::IBinlogReader {
    public:

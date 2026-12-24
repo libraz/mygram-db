@@ -30,7 +30,8 @@ int main(int argc, char* argv[]) {
 
   // Keep the Application (and every MYSQL* it owns) inside a scope that ends
   // before the process-wide MySQL client library is torn down.
-  const int result = mygramdb::app::RunApplicationInScope(mygramdb::app::Application::Create(argc, argv));
+  const int result = mygramdb::app::ExitStatusOf(
+      [argc, argv]() { return mygramdb::app::RunApplicationInScope(mygramdb::app::Application::Create(argc, argv)); });
 
 #ifdef USE_MYSQL
   mysql_library_end();

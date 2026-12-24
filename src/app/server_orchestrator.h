@@ -166,9 +166,9 @@ struct ServerShutdownActions {
 /**
  * @brief Run every configured shutdown action in dependency-safe order.
  *
- * TCP shutdown currently supplies the only fallible action. Its first error
- * is retained, but later actions still execute so replication and MySQL
- * resources never remain live solely because TCP draining failed.
+ * An action fails by its result or by an exception. The first failure is
+ * retained, but later actions still execute so replication and MySQL resources
+ * never remain live solely because an earlier step failed.
  */
 Expected<void, mygram::utils::Error> StopServerComponentsBestEffort(const ServerShutdownActions& actions);
 
