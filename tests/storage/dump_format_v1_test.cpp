@@ -199,6 +199,31 @@ TEST(DumpFormatV1Test, ConfigWithoutCrossBoundaryNgramsDecodes) {
   EXPECT_EQ(read_config.mysql.database, "corpus");
 }
 
+TEST(DumpFormatV1Test, ConfigMayEndBeforeItsLastFieldButNotInsideIt) {
+  Config write_config;
+  write_config.mysql.host = "127.0.0.1";
+  write_config.api.max_query_length = 4096;
+  std::ostringstream output;
+  ASSERT_TRUE(SerializeConfig(output, write_config).has_value());
+  const std::string complete = output.str();
+  constexpr size_t kFieldSize = sizeof(write_config.api.max_query_length);
+
+  for (size_t missing = 0; missing <= kFieldSize; ++missing) {
+    SCOPED_TRACE(missing);
+    std::istringstream input(complete.substr(0, complete.size() - missing));
+    Config read_config;
+    const auto result = DeserializeConfig(input, read_config);
+    if (missing == 0 || missing == kFieldSize) {
+      ASSERT_TRUE(result.has_value()) << result.error().message();
+      EXPECT_EQ(read_config.api.max_query_length,
+                missing == 0 ? 4096 : mygramdb::config::defaults::kDefaultQueryLengthLimit);
+    } else {
+      ASSERT_FALSE(result.has_value());
+      EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageDumpReadError);
+    }
+  }
+}
+
 TEST(DumpFormatV1Test, ConfigRoundTripPreservesPerTableDatabase) {
   Config write_config;
   write_config.mysql.database = "default_db";

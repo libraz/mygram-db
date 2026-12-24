@@ -829,9 +829,9 @@ Expected<void, Error> DeserializeConfig(std::istream& input_stream, config::Conf
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to read logging.format"));
   }
 
-  // Query limits (added in newer dumps; optional for backward compatibility)
+  // Query limits: older dumps end before this field; one that ends inside it is truncated
   if (!ReadBinary(input_stream, config.api.max_query_length)) {
-    if (input_stream.eof()) {
+    if (input_stream.eof() && input_stream.gcount() == 0) {
       input_stream.clear();
       config.api.max_query_length = config::defaults::kDefaultQueryLengthLimit;
       return {};
