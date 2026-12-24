@@ -33,7 +33,9 @@ namespace mygramdb::mysql {
 // A step that throws or is refused leaves the row as it was before the event or
 // wholly applied, so that replaying the transaction ends where applying it once
 // does. A throw also clears the table's cached results. An undo or a clear that
-// itself fails ends the process: both run in destructors.
+// itself fails ends the process: both run in destructors. So does an allocation
+// that fails while a hash table of the index or the store grows, because the
+// table is unusable afterwards.
 
 namespace {
 
