@@ -38,7 +38,7 @@ TEST_F(BinlogReaderFixture, MultiTableProcessesCorrectTable) {
 
   BinlogEvent comment_event = MakeEvent(BinlogEventType::INSERT, "300", 1, "Comment");
   comment_event.table_name = "comments";
-  ASSERT_TRUE(multi_reader.ProcessEvent(comment_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(multi_reader, comment_event));
   EXPECT_TRUE(comments_ctx.doc_store->GetDocId("300").has_value());
   EXPECT_FALSE(articles_ctx.doc_store->GetDocId("300").has_value());
 }
@@ -61,7 +61,7 @@ TEST_F(BinlogReaderFixture, MultiTableSkipsUnknownTable) {
   BinlogReader multi_reader(connection_, contexts, mysql_config, reader_config_);
   BinlogEvent other_event = MakeEvent(BinlogEventType::INSERT, "400", 1, "Ignored");
   other_event.table_name = "not_tracked";
-  ASSERT_TRUE(multi_reader.ProcessEvent(other_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(multi_reader, other_event));
   EXPECT_EQ(articles_ctx.doc_store->Size(), 0);
 }
 
@@ -424,17 +424,20 @@ TEST_F(BinlogReaderFixture, OnlyConfiguredTablesAreRegisteredInMultiTableMode) {
   BinlogReader multi_reader(connection_, contexts, mysql_config, reader_config_);
 
   // Test: monitored table should be recognized
-  EXPECT_TRUE(multi_reader.table_contexts_.find("articles") != multi_reader.table_contexts_.end())
+  EXPECT_TRUE(ReaderAccess::TableContexts(multi_reader).find("articles") !=
+              ReaderAccess::TableContexts(multi_reader).end())
       << "articles table should be in table_contexts_";
 
   // Test: non-monitored table should NOT be in contexts
-  EXPECT_TRUE(multi_reader.table_contexts_.find("ignore_threads") == multi_reader.table_contexts_.end())
+  EXPECT_TRUE(ReaderAccess::TableContexts(multi_reader).find("ignore_threads") ==
+              ReaderAccess::TableContexts(multi_reader).end())
       << "ignore_threads should NOT be in table_contexts_";
 
-  EXPECT_TRUE(multi_reader.table_contexts_.find("other_table") == multi_reader.table_contexts_.end())
+  EXPECT_TRUE(ReaderAccess::TableContexts(multi_reader).find("other_table") ==
+              ReaderAccess::TableContexts(multi_reader).end())
       << "other_table should NOT be in table_contexts_";
 
-  EXPECT_EQ(multi_reader.table_contexts_.size(), 1u);
+  EXPECT_EQ(ReaderAccess::TableContexts(multi_reader).size(), 1u);
 }
 
 /**
@@ -444,18 +447,19 @@ TEST_F(BinlogReaderFixture, OnlyConfiguredTablesAreRegisteredInMultiTableMode) {
  * the reader internals use table_contexts_ for both construction paths.
  */
 TEST_F(BinlogReaderFixture, LegacyConstructorSkipsNonMonitoredTables) {
-  ASSERT_NE(reader_->table_contexts_.find("articles"), reader_->table_contexts_.end());
-  EXPECT_EQ(reader_->table_contexts_.at("articles")->config.name, "articles");
+  ASSERT_NE(ReaderAccess::TableContexts(*reader_).find("articles"), ReaderAccess::TableContexts(*reader_).end());
+  EXPECT_EQ(ReaderAccess::TableContexts(*reader_).at("articles")->config.name, "articles");
 
   // Verify event for configured table is processed
   BinlogEvent articles_event = MakeEvent(BinlogEventType::INSERT, "1", 1, "test");
   articles_event.table_name = "articles";
-  EXPECT_TRUE(reader_->ProcessEvent(articles_event)) << "Event for monitored table should process";
+  EXPECT_TRUE(ReaderAccess::ProcessEvent(*reader_, articles_event)) << "Event for monitored table should process";
 
   // Verify event for non-configured table is skipped (returns true but doesn't add to store)
   BinlogEvent other_event = MakeEvent(BinlogEventType::INSERT, "2", 1, "test");
   other_event.table_name = "ignore_threads";
-  EXPECT_TRUE(reader_->ProcessEvent(other_event)) << "Event for non-monitored table should be skipped gracefully";
+  EXPECT_TRUE(ReaderAccess::ProcessEvent(*reader_, other_event))
+      << "Event for non-monitored table should be skipped gracefully";
   EXPECT_FALSE(doc_store_.GetDocId("2").has_value()) << "Non-monitored table event should not be indexed";
 }
 

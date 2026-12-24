@@ -155,22 +155,22 @@ class BinlogApplyAllocationFailureTest : public BinlogReaderFixture {
 
   /// Run the worker thread over one event until it stops by itself or has drained the queue.
   bool WorkerStopsOn(std::unique_ptr<BinlogEvent> event) {
-    reader_->should_stop_ = false;
+    ReaderAccess::ShouldStop(*reader_) = false;
     {
-      std::lock_guard<std::mutex> lock(reader_->queue_mutex_);
-      reader_->event_queue_.push(std::move(event));
+      std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+      ReaderAccess::EventQueue(*reader_).push(std::move(event));
     }
-    const uint64_t processed_before = reader_->processed_events_.load();
-    std::thread worker([this]() { reader_->WorkerThreadFunc(); });
+    const uint64_t processed_before = reader_->GetProcessedEvents();
+    std::thread worker([this]() { ReaderAccess::WorkerThreadFunc(*reader_); });
     const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-    while (!reader_->should_stop_.load() && reader_->processed_events_.load() == processed_before &&
+    while (!ReaderAccess::ShouldStop(*reader_).load() && reader_->GetProcessedEvents() == processed_before &&
            std::chrono::steady_clock::now() < deadline) {
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    const bool stopped = reader_->should_stop_.exchange(true);
-    reader_->WakeQueueWaiters();
+    const bool stopped = ReaderAccess::ShouldStop(*reader_).exchange(true);
+    ReaderAccess::WakeQueueWaiters(*reader_);
     worker.join();
-    reader_->should_stop_ = false;
+    ReaderAccess::ShouldStop(*reader_) = false;
     return stopped;
   }
 };
@@ -180,7 +180,7 @@ class BinlogApplyAllocationFailureTest : public BinlogReaderFixture {
  *        becomes. Either copy failing stops replication before the row changes.
  */
 TEST_F(BinlogApplyAllocationFailureTest, AKeyChangeWhoseFiltersCannotBeCopiedStopsReplication) {
-  reader_->current_gtid_ = kAppliedGtid;
+  ReaderAccess::CurrentGtid(*reader_) = kAppliedGtid;
   ASSERT_FALSE(WorkerStopsOn(std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "1", 1, "before text"))));
   ASSERT_TRUE(doc_store_.GetDocId("1").has_value());
 
@@ -192,7 +192,7 @@ TEST_F(BinlogApplyAllocationFailureTest, AKeyChangeWhoseFiltersCannotBeCopiedSto
     ASSERT_EQ(g_allowance.load(), -1) << "the injected failure was not reached";
 
     EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLBinlogError);
-    EXPECT_EQ(reader_->current_gtid_, kAppliedGtid);
+    EXPECT_EQ(reader_->GetCurrentGTID(), kAppliedGtid);
     EXPECT_TRUE(doc_store_.GetDocId("1").has_value());
     EXPECT_FALSE(doc_store_.GetDocId("2").has_value());
   }

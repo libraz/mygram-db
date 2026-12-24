@@ -37,7 +37,7 @@ TEST_F(BinlogReaderFixture, StartStopLifecycleWithoutConnection) {
  * @brief Ensure Start reports an error when the reader is already running
  */
 TEST_F(BinlogReaderFixture, RejectsDoubleStart) {
-  reader_->running_ = true;
+  ReaderAccess::Running(*reader_) = true;
   EXPECT_FALSE(reader_->Start());
   EXPECT_NE(reader_->GetLastError().find("already running"), std::string::npos);
 }
@@ -47,105 +47,105 @@ TEST_F(BinlogReaderFixture, IsRunningTracksActiveMutatingThreadsBeforeJoin) {
   EXPECT_FALSE(reader_->IsRunning());
 
   // Simulate running state
-  reader_->running_ = true;
-  reader_->active_threads_ = 2;
+  ReaderAccess::Running(*reader_) = true;
+  ReaderAccess::ActiveThreads(*reader_) = 2;
   EXPECT_TRUE(reader_->IsRunning());
 
   // A fatal worker exit requests stop while the reader can still mutate state.
-  reader_->should_stop_ = true;
-  reader_->active_threads_ = 1;
+  ReaderAccess::ShouldStop(*reader_) = true;
+  ReaderAccess::ActiveThreads(*reader_) = 1;
   EXPECT_TRUE(reader_->IsRunning());
 
   // Once both threads have actually exited, status is stopped even though
   // Stop() still owns the responsibility to join their thread objects.
-  reader_->active_threads_ = 0;
+  ReaderAccess::ActiveThreads(*reader_) = 0;
   EXPECT_FALSE(reader_->IsRunning());
 
   reader_->Stop();
   EXPECT_FALSE(reader_->IsRunning());
-  EXPECT_FALSE(reader_->should_stop_.load());
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load());
 }
 
 TEST_F(BinlogReaderFixture, StartingStateDoesNotChangeThreadLivenessContract) {
-  reader_->running_ = true;
-  reader_->starting_ = true;
-  reader_->active_threads_ = 0;
+  ReaderAccess::Running(*reader_) = true;
+  ReaderAccess::Starting(*reader_) = true;
+  ReaderAccess::ActiveThreads(*reader_) = 0;
 
   EXPECT_TRUE(reader_->IsStarting());
   EXPECT_FALSE(reader_->IsRunning());
 
-  reader_->starting_ = false;
-  reader_->running_ = false;
+  ReaderAccess::Starting(*reader_) = false;
+  ReaderAccess::Running(*reader_) = false;
 }
 
 TEST_F(BinlogReaderFixture, ReconnectBackoffEscalatesAndIsBounded) {
-  reader_->config_.reconnect_delay_ms = 25;
-  EXPECT_EQ(reader_->ReconnectBackoffDelayMs(1), 25);
-  EXPECT_EQ(reader_->ReconnectBackoffDelayMs(2), 50);
-  EXPECT_EQ(reader_->ReconnectBackoffDelayMs(9), 225);
-  EXPECT_EQ(reader_->ReconnectBackoffDelayMs(10), 250);
-  EXPECT_EQ(reader_->ReconnectBackoffDelayMs(11), 250);
+  ReaderAccess::Config(*reader_).reconnect_delay_ms = 25;
+  EXPECT_EQ(ReaderAccess::ReconnectBackoffDelayMs(*reader_, 1), 25);
+  EXPECT_EQ(ReaderAccess::ReconnectBackoffDelayMs(*reader_, 2), 50);
+  EXPECT_EQ(ReaderAccess::ReconnectBackoffDelayMs(*reader_, 9), 225);
+  EXPECT_EQ(ReaderAccess::ReconnectBackoffDelayMs(*reader_, 10), 250);
+  EXPECT_EQ(ReaderAccess::ReconnectBackoffDelayMs(*reader_, 11), 250);
 }
 
 TEST_F(BinlogReaderFixture, ReconnectBackoffCanBeCancelledByShutdown) {
-  reader_->config_.reconnect_delay_ms = 1000;
+  ReaderAccess::Config(*reader_).reconnect_delay_ms = 1000;
   mygramdb::testing::DeterministicGate about_to_wait;
   std::atomic<bool> completed_full_delay{true};
 
   std::thread waiter([&] {
     about_to_wait.ArriveAndWait();
-    completed_full_delay.store(reader_->WaitForReconnectBackoff(10), std::memory_order_release);
+    completed_full_delay.store(ReaderAccess::WaitForReconnectBackoff(*reader_, 10), std::memory_order_release);
   });
 
   ASSERT_TRUE(about_to_wait.WaitUntilArrived(std::chrono::seconds(2)));
   about_to_wait.Release();
-  reader_->should_stop_.store(true, std::memory_order_release);
-  reader_->queue_cv_.notify_all();
+  ReaderAccess::ShouldStop(*reader_).store(true, std::memory_order_release);
+  ReaderAccess::QueueCv(*reader_).notify_all();
   waiter.join();
 
   EXPECT_FALSE(completed_full_delay.load(std::memory_order_acquire));
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 }
 
 TEST_F(BinlogReaderFixture, StopFlagAlwaysWakesAWorkerWaitingInPopEvent) {
   constexpr int kRounds = 500;
   for (int round = 0; round < kRounds; ++round) {
-    reader_->should_stop_.store(false, std::memory_order_release);
+    ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
     std::promise<void> returned;
     auto returned_future = returned.get_future();
     std::thread worker([&] {
-      EXPECT_EQ(reader_->PopEvent(), nullptr);
+      EXPECT_EQ(ReaderAccess::PopEvent(*reader_), nullptr);
       returned.set_value();
     });
-    reader_->should_stop_.store(true, std::memory_order_release);
-    reader_->WakeQueueWaiters();
+    ReaderAccess::ShouldStop(*reader_).store(true, std::memory_order_release);
+    ReaderAccess::WakeQueueWaiters(*reader_);
     const bool woke = returned_future.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
     if (!woke) {
       // Release the stranded worker so the failure is reported instead of hanging the suite.
-      reader_->WakeQueueWaiters();
+      ReaderAccess::WakeQueueWaiters(*reader_);
     }
     worker.join();
     ASSERT_TRUE(woke) << "worker stayed blocked in PopEvent in round " << round;
   }
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 }
 
 TEST_F(BinlogReaderFixture, RepeatedProcessingFailureAtSameGtidStopsOnThirdReplay) {
   std::string last_failure_gtid;
   int consecutive_failures = 0;
 
-  EXPECT_FALSE(reader_->ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:42",
-                                                               last_failure_gtid, consecutive_failures));
+  EXPECT_FALSE(ReaderAccess::ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:42",
+                                                                    last_failure_gtid, consecutive_failures));
   EXPECT_EQ(consecutive_failures, 1);
-  EXPECT_FALSE(reader_->ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:42",
-                                                               last_failure_gtid, consecutive_failures));
+  EXPECT_FALSE(ReaderAccess::ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:42",
+                                                                    last_failure_gtid, consecutive_failures));
   EXPECT_EQ(consecutive_failures, 2);
-  EXPECT_TRUE(reader_->ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:42",
-                                                              last_failure_gtid, consecutive_failures));
+  EXPECT_TRUE(ReaderAccess::ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:42",
+                                                                   last_failure_gtid, consecutive_failures));
   EXPECT_EQ(consecutive_failures, 3);
 
-  EXPECT_FALSE(reader_->ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:43",
-                                                               last_failure_gtid, consecutive_failures));
+  EXPECT_FALSE(ReaderAccess::ShouldStopForRepeatedProcessingFailure("ffffffff-0000-0000-0000-000000000001:43",
+                                                                    last_failure_gtid, consecutive_failures));
   EXPECT_EQ(consecutive_failures, 1) << "a newly applied GTID starts a new retry budget";
 }
 
@@ -165,10 +165,10 @@ TEST_F(BinlogReaderFixture, UnsupportedRuntimeEventsStopBeforeGtidAdvance) {
     BinlogEventBuilder::FixEventSizeWithChecksum(wire_event);
     const auto decoded_type = static_cast<mybinlog::EventType>(wire_event[4]);
 
-    reader_->should_stop_.store(false, std::memory_order_release);
+    ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
     reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
-    ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(decoded_type));
-    EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+    ASSERT_TRUE(ReaderAccess::RejectUnsupportedRuntimeEvent(*reader_, decoded_type));
+    EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
     EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-17");
     EXPECT_FALSE(reader_->GetLastError().empty());
     // The code is what SYNC reads to decide it must restart past the event
@@ -208,18 +208,18 @@ TEST_F(BinlogReaderFixture, StreamStartClearsReceivedGtidWithoutReplacingMultiUu
       "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50";
   reader_->SetCurrentGTID(applied_position);
 
-  reader_->position_state_.ObserveReceivedGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:7", true, false);
-  reader_->position_state_.ResetReceived();
+  ReaderAccess::PositionState(*reader_).ObserveReceivedGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:7", true, false);
+  ReaderAccess::PositionState(*reader_).ResetReceived();
 
-  EXPECT_TRUE(reader_->position_state_.received_gtid().empty());
-  EXPECT_FALSE(reader_->position_state_.reader_transaction_open());
+  EXPECT_TRUE(ReaderAccess::PositionState(*reader_).received_gtid().empty());
+  EXPECT_FALSE(ReaderAccess::PositionState(*reader_).reader_transaction_open());
   EXPECT_EQ(reader_->GetCurrentGTID(), applied_position)
       << "a saved multi-source position must not become a received transaction GTID";
 }
 
 TEST_F(BinlogReaderFixture, ReestablishedConnectionIsNotClosedBeforeNextStreamOpen) {
-  EXPECT_FALSE(BinlogReader::ShouldCloseStreamAfterReadLoop(true));
-  EXPECT_TRUE(BinlogReader::ShouldCloseStreamAfterReadLoop(false));
+  EXPECT_FALSE(ReaderAccess::ShouldCloseStreamAfterReadLoop(true));
+  EXPECT_TRUE(ReaderAccess::ShouldCloseStreamAfterReadLoop(false));
 }
 
 namespace {
@@ -296,8 +296,8 @@ TEST_F(BinlogReaderFixture, ConfiguredTableRedefinitionDdlDoesNotStopReplication
     SCOPED_TRACE(query);
     const auto event = BinlogEvent::CreateDDL(table_config_, query, "ffffffff-0000-0000-0000-000000000001:5");
     ASSERT_NE(event.ddl_type, DDLType::kUnknown);
-    EXPECT_TRUE(reader_->ObserveConfiguredTableDdl(event));
-    EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+    EXPECT_TRUE(ReaderAccess::ObserveConfiguredTableDdl(*reader_, event));
+    EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   }
 }
 
@@ -313,27 +313,28 @@ TEST_F(BinlogReaderFixture, RowsReplacingDdlStopsWithTheUndecodableCode) {
   };
   for (const auto& query : queries) {
     SCOPED_TRACE(query);
-    reader_->should_stop_.store(false, std::memory_order_release);
+    ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
     reader_->SetCurrentGTID("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-17");
     const auto event = BinlogEvent::CreateDDL(table_config_, query, "3e11fa47-71ca-11e1-9e33-c80aa9429562:18");
     ASSERT_EQ(event.ddl_type, DDLType::kRowsReplaced);
 
-    EXPECT_FALSE(reader_->ObserveConfiguredTableDdl(event));
-    EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+    EXPECT_FALSE(ReaderAccess::ObserveConfiguredTableDdl(*reader_, event));
+    EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
     EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent);
     EXPECT_NE(reader_->GetLastError().find("SYNC for every replicated table"), std::string::npos);
     EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
     EXPECT_EQ(reader_->GetCurrentGTID(), "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-17");
     EXPECT_EQ(reader_->GetQueueSize(), 0U);
   }
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 
   // A table whose SYNC snapshot already covers the DDL replays past it.
-  reader_->legacy_table_context_.replay_watermark->snapshot_gtid = "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-20";
+  ReaderAccess::LegacyTableContext(*reader_).replay_watermark->snapshot_gtid =
+      "3e11fa47-71ca-11e1-9e33-c80aa9429562:1-20";
   const auto covered = BinlogEvent::CreateDDL(table_config_, "ALTER TABLE articles DROP PARTITION p0",
                                               "3e11fa47-71ca-11e1-9e33-c80aa9429562:18");
-  EXPECT_TRUE(reader_->ObserveConfiguredTableDdl(covered));
-  EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_TRUE(ReaderAccess::ObserveConfiguredTableDdl(*reader_, covered));
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
 }
 
 /**
@@ -350,19 +351,19 @@ TEST_F(BinlogReaderFixture, ReusedTableIdForUnmonitoredTableDropsTheReplicatedMa
   monitored.database_name = "app";
   monitored.table_name = table_config_.name;
   monitored.columns.resize(1);
-  reader_->schema_cache_.RecordTableMap(monitored);
+  ReaderAccess::SchemaCache(*reader_).RecordTableMap(monitored);
   const auto rows = BuildRowsEventHeader(kTableId);
-  ASSERT_TRUE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, rows.data(), rows.size()));
+  ASSERT_TRUE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                             rows.data(), rows.size()));
 
   const auto table_map = BuildBareTableMap(kTableId, "app", "audit_log", {0x03});
-  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
-  EXPECT_EQ(reader_->HandleTableMapEvent(table_map.data(), table_map.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
+  ReaderAccess::ProcessingFailureKind failure_kind = ReaderAccess::ProcessingFailureKind::kNone;
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, table_map.data(), table_map.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
 
-  EXPECT_EQ(reader_->schema_cache_.table_maps().Get(kTableId), nullptr);
-  EXPECT_FALSE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, rows.data(), rows.size()));
+  EXPECT_EQ(ReaderAccess::SchemaCache(*reader_).table_maps().Get(kTableId), nullptr);
+  EXPECT_FALSE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                              rows.data(), rows.size()));
 }
 
 /**
@@ -379,36 +380,36 @@ TEST_F(BinlogReaderFixture, UnmonitoredTableWithJsonColumnIsSkippedSilently) {
 
   const auto parse_rows = [this](const auto& frame) {
     return BinlogEventParser::ParseBinlogEvent(frame.data(), frame.size(), "ffffffff-0000-0000-0000-000000000001:2",
-                                               reader_->schema_cache_.table_maps(), reader_->table_contexts_, nullptr,
-                                               true);
+                                               ReaderAccess::SchemaCache(*reader_).table_maps(),
+                                               ReaderAccess::TableContexts(*reader_), nullptr, true);
   };
-  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
+  ReaderAccess::ProcessingFailureKind failure_kind = ReaderAccess::ProcessingFailureKind::kNone;
   const auto unmonitored = BuildIntJsonTableMap(kUnmonitoredTableId);
-  ASSERT_EQ(reader_->HandleTableMapEvent(unmonitored.data(), unmonitored.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
-  EXPECT_EQ(reader_->schema_cache_.table_maps().Get(kUnmonitoredTableId), nullptr);
+  ASSERT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, unmonitored.data(), unmonitored.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
+  EXPECT_EQ(ReaderAccess::SchemaCache(*reader_).table_maps().Get(kUnmonitoredTableId), nullptr);
 
   // Non-NULL INT 7 and binary JSON literal true.
   auto unmonitored_rows = BinlogEventBuilder::BuildWriteRowsV2(kUnmonitoredTableId, 0, 2, {}, 2, {0x03},
                                                                {0x00, 7, 0, 0, 0, 2, 0, 0, 0, 0x04, 0x01});
   BinlogEventBuilder::FixChecksum(unmonitored_rows);
   EXPECT_TRUE(parse_rows(unmonitored_rows).empty());
-  EXPECT_FALSE(reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, unmonitored_rows.data(),
-                                                         unmonitored_rows.size()));
+  EXPECT_FALSE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                              unmonitored_rows.data(), unmonitored_rows.size()));
   EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kSuccess);
-  EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
 
   auto monitored = BuildBareTableMap(kMonitoredTableId, "app", table_config_.name,
                                      {static_cast<uint8_t>(ColumnType::kLong)}, SingleIntColumnRowMetadata());
   BinlogEventBuilder::FixChecksum(monitored);
-  ASSERT_EQ(reader_->HandleTableMapEvent(monitored.data(), monitored.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
+  ASSERT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, monitored.data(), monitored.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
   auto monitored_rows = BinlogEventBuilder::BuildWriteRowsV2(kMonitoredTableId, 0, 2, {}, 1, {0x01}, {0, 8, 0, 0, 0});
   BinlogEventBuilder::FixChecksum(monitored_rows);
   const auto events = parse_rows(monitored_rows);
   ASSERT_EQ(events.size(), 1U);
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(events.front()));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, events.front()));
   EXPECT_TRUE(doc_store_.GetDocId("8").has_value());
   EXPECT_FALSE(doc_store_.GetDocId("7").has_value());
 }
@@ -420,21 +421,22 @@ TEST_F(BinlogReaderFixture, UnmonitoredTableWithJsonColumnIsSkippedSilently) {
  * map: the stop carries the undecodable code and does not retry.
  */
 TEST_F(BinlogReaderFixture, MonitoredTableMapWithoutRowMetadataStopsNamingTheSetting) {
-  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
+  ReaderAccess::ProcessingFailureKind failure_kind = ReaderAccess::ProcessingFailureKind::kNone;
   const auto bare = BuildBareTableMap(61, "app", table_config_.name, {0x03});
 
-  EXPECT_EQ(reader_->HandleTableMapEvent(bare.data(), bare.size(), &failure_kind), BinlogReader::TableMapAction::kStop);
-  EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, bare.data(), bare.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kStop);
+  EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent);
   EXPECT_NE(reader_->GetLastError().find("binlog_row_metadata=FULL"), std::string::npos) << reader_->GetLastError();
-  EXPECT_EQ(reader_->schema_cache_.table_maps().Get(61), nullptr);
+  EXPECT_EQ(ReaderAccess::SchemaCache(*reader_).table_maps().Get(61), nullptr);
 
   // A table that is not replicated needs no metadata.
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
   const auto unmonitored = BuildBareTableMap(62, "app", "audit_log", {0x03});
-  EXPECT_EQ(reader_->HandleTableMapEvent(unmonitored.data(), unmonitored.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
-  EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, unmonitored.data(), unmonitored.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
 }
 
 /**
@@ -444,18 +446,18 @@ TEST_F(BinlogReaderFixture, MonitoredTableMapWithoutRowMetadataStopsNamingTheSet
  * bytes again: a monitored table stops with the undecodable code instead.
  */
 TEST_F(BinlogReaderFixture, UnparsableRowMetadataStopsOnlyAMonitoredTable) {
-  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
+  ReaderAccess::ProcessingFailureKind failure_kind = ReaderAccess::ProcessingFailureKind::kNone;
   const std::vector<uint8_t> broken = {4};  // COLUMN_NAME type byte without a length
 
   const auto unmonitored = BuildBareTableMap(65, "app", "audit_log", {0x03}, broken);
-  EXPECT_EQ(reader_->HandleTableMapEvent(unmonitored.data(), unmonitored.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
-  EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, unmonitored.data(), unmonitored.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
 
   const auto monitored = BuildBareTableMap(66, "app", table_config_.name, {0x03}, broken);
-  EXPECT_EQ(reader_->HandleTableMapEvent(monitored.data(), monitored.size(), &failure_kind),
-            BinlogReader::TableMapAction::kStop);
-  EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, monitored.data(), monitored.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kStop);
+  EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent);
 }
 
@@ -463,38 +465,38 @@ TEST_F(BinlogReaderFixture, UnparsableRowMetadataStopsOnlyAMonitoredTable) {
  * @brief Column names and signedness come from the TABLE_MAP itself.
  */
 TEST_F(BinlogReaderFixture, MonitoredTableMapWithFullRowMetadataIsRecordedFromTheEvent) {
-  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
+  ReaderAccess::ProcessingFailureKind failure_kind = ReaderAccess::ProcessingFailureKind::kNone;
   const auto full = BuildBareTableMap(63, "app", table_config_.name, {0x03}, SingleIntColumnRowMetadata());
 
-  EXPECT_EQ(reader_->HandleTableMapEvent(full.data(), full.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
-  const TableMetadata* recorded = reader_->schema_cache_.table_maps().Get(63);
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, full.data(), full.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
+  const TableMetadata* recorded = ReaderAccess::SchemaCache(*reader_).table_maps().Get(63);
   ASSERT_NE(recorded, nullptr);
   EXPECT_EQ(recorded->columns[0].name, "id");
-  EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
 }
 
 /**
  * @brief TABLE_MAP names are folded by the source, so the match follows lower_case_table_names.
  */
 TEST_F(BinlogReaderFixture, TableMapNamesMatchCaseInsensitivelyOnlyWhenTheSourceFoldsCase) {
-  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
+  ReaderAccess::ProcessingFailureKind failure_kind = ReaderAccess::ProcessingFailureKind::kNone;
   const auto folded = BuildBareTableMap(64, "app", "ARTICLES", {0x03}, SingleIntColumnRowMetadata());
 
-  EXPECT_EQ(reader_->HandleTableMapEvent(folded.data(), folded.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
-  EXPECT_EQ(reader_->schema_cache_.table_maps().Get(64), nullptr);
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, folded.data(), folded.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
+  EXPECT_EQ(ReaderAccess::SchemaCache(*reader_).table_maps().Get(64), nullptr);
 
   reader_config_.table_names_case_insensitive = true;
   ResetReader();
-  EXPECT_EQ(reader_->HandleTableMapEvent(folded.data(), folded.size(), &failure_kind),
-            BinlogReader::TableMapAction::kContinue);
-  EXPECT_NE(reader_->schema_cache_.table_maps().Get(64), nullptr);
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, folded.data(), folded.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kContinue);
+  EXPECT_NE(ReaderAccess::SchemaCache(*reader_).table_maps().Get(64), nullptr);
 
   // A missing row map is only a parse failure for a table the reader recognizes.
   const auto rows = BuildRowsEventHeader(64);
-  EXPECT_TRUE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, rows.data(), rows.size()));
+  EXPECT_TRUE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                             rows.data(), rows.size()));
 }
 
 /**
@@ -508,26 +510,26 @@ TEST_F(BinlogReaderFixture, APositionWithAHoleIsUsedAsWritten) {
   const std::string snapshot = source_a + ":1-100," + source_b + ":7";
 
   reader_->SetCurrentGTID(snapshot);
-  EXPECT_EQ(reader_->TakeResumePosition(), snapshot);
+  EXPECT_EQ(ReaderAccess::TakeResumePosition(*reader_), snapshot);
   reader_config_.start_gtid = snapshot;
   ResetReader();
-  EXPECT_EQ(reader_->TakeResumePosition(), snapshot);
+  EXPECT_EQ(ReaderAccess::TakeResumePosition(*reader_), snapshot);
 
   for (int sequence = 1; sequence <= 6; ++sequence) {
     SCOPED_TRACE(sequence);
     BinlogEvent event = MakeEvent(BinlogEventType::INSERT, std::to_string(sequence), 1, "text");
     event.gtid = source_b + ":" + std::to_string(sequence);
-    const auto covered = GtidPositionCovers(event.gtid, reader_->TakeResumePosition());
+    const auto covered = GtidPositionCovers(event.gtid, ReaderAccess::TakeResumePosition(*reader_));
     ASSERT_TRUE(covered);
     EXPECT_FALSE(*covered) << "the source would not send it";
-    ASSERT_TRUE(reader_->ProcessQueuedEvent(event));
+    ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, event));
     BinlogEvent commit;
     commit.type = BinlogEventType::COMMIT;
     commit.gtid = event.gtid;
-    ASSERT_TRUE(reader_->ProcessQueuedEvent(commit));
+    ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, commit));
     EXPECT_TRUE(doc_store_.GetDocId(std::to_string(sequence)).has_value());
   }
-  EXPECT_EQ(reader_->TakeResumePosition(), source_a + ":1-100," + source_b + ":1-7");
+  EXPECT_EQ(ReaderAccess::TakeResumePosition(*reader_), source_a + ":1-100," + source_b + ":1-7");
 }
 
 /**
@@ -539,21 +541,21 @@ TEST_F(BinlogReaderFixture, APositionWithAHoleIsUsedAsWritten) {
 TEST_F(BinlogReaderFixture, ReopenDiscardsWhatThePreviousStreamQueued) {
   reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   BinlogEvent applied = MakeEvent(BinlogEventType::INSERT, "51", 1, "text");
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(applied));  // leaves 51 pending its COMMIT
-  reader_->PushEvent(std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "52", 1, "text")));
-  reader_->PushEvent(std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "53", 1, "text")));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, applied));  // leaves 51 pending its COMMIT
+  ReaderAccess::PushEvent(*reader_, std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "52", 1, "text")));
+  ReaderAccess::PushEvent(*reader_, std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "53", 1, "text")));
   ASSERT_EQ(reader_->GetQueueSize(), 2U);
 
-  EXPECT_EQ(reader_->TakeResumePosition(), "ffffffff-0000-0000-0000-000000000001:1-50");
+  EXPECT_EQ(ReaderAccess::TakeResumePosition(*reader_), "ffffffff-0000-0000-0000-000000000001:1-50");
 
   EXPECT_EQ(reader_->GetQueueSize(), 0U);
   // The replay of transaction 52 commits cleanly: nothing of 51 is pending.
   BinlogEvent replay = MakeEvent(BinlogEventType::INSERT, "52", 1, "text");
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(replay));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, replay));
   BinlogEvent commit;
   commit.type = BinlogEventType::COMMIT;
   commit.gtid = replay.gtid;
-  EXPECT_TRUE(reader_->ProcessQueuedEvent(commit));
+  EXPECT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, commit));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50:52");
 }
 
@@ -565,38 +567,38 @@ TEST_F(BinlogReaderFixture, SchemaCacheResetForgetsEveryTableId) {
   monitored.table_id = 7;
   monitored.database_name = "app";
   monitored.table_name = table_config_.name;
-  reader_->schema_cache_.RecordTableMap(monitored);
-  reader_->schema_cache_.RecordSuppressedTableMap(8);
+  ReaderAccess::SchemaCache(*reader_).RecordTableMap(monitored);
+  ReaderAccess::SchemaCache(*reader_).RecordSuppressedTableMap(8);
 
-  reader_->schema_cache_.Reset();
+  ReaderAccess::SchemaCache(*reader_).Reset();
 
-  EXPECT_EQ(reader_->schema_cache_.table_maps().Size(), 0U);
-  EXPECT_FALSE(reader_->schema_cache_.IsSuppressed(8));
+  EXPECT_EQ(ReaderAccess::SchemaCache(*reader_).table_maps().Size(), 0U);
+  EXPECT_FALSE(ReaderAccess::SchemaCache(*reader_).IsSuppressed(8));
 }
 
 /**
  * @brief An intact TABLE_MAP with an unsizable column stops with 2017; a malformed one reconnects with 2008.
  */
 TEST_F(BinlogReaderFixture, UnsizableTableMapStopsAndMalformedTableMapReconnects) {
-  BinlogReader::ProcessingFailureKind failure_kind = BinlogReader::ProcessingFailureKind::kNone;
+  ReaderAccess::ProcessingFailureKind failure_kind = ReaderAccess::ProcessingFailureKind::kNone;
 
   const auto unsizable = BuildBareTableMap(51, "app", table_config_.name, {0x03, 0x63});
-  EXPECT_EQ(reader_->HandleTableMapEvent(unsizable.data(), unsizable.size(), &failure_kind),
-            BinlogReader::TableMapAction::kStop);
-  EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, unsizable.data(), unsizable.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kStop);
+  EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent);
   EXPECT_NE(reader_->GetLastError().find("type code 99"), std::string::npos) << reader_->GetLastError();
   EXPECT_NE(reader_->GetLastError().find("SYNC for every replicated table"), std::string::npos);
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 
   auto truncated = BuildBareTableMap(52, "app", table_config_.name, {0x03, 0x03});
   truncated.resize(mygram::constants::kBinlogEventHeaderLen + 12);
   test::BinlogEventBuilder::FixEventSize(truncated);
-  EXPECT_EQ(reader_->HandleTableMapEvent(truncated.data(), truncated.size(), &failure_kind),
-            BinlogReader::TableMapAction::kReconnect);
-  EXPECT_EQ(failure_kind, BinlogReader::ProcessingFailureKind::kDeterministic);
+  EXPECT_EQ(ReaderAccess::HandleTableMapEvent(*reader_, truncated.data(), truncated.size(), &failure_kind),
+            ReaderAccess::TableMapAction::kReconnect);
+  EXPECT_EQ(failure_kind, ReaderAccess::ProcessingFailureKind::kDeterministic);
   EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLBinlogError);
-  EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
 }
 
 /**
@@ -609,22 +611,22 @@ TEST_F(BinlogReaderFixture, UnsizableTableMapStopsAndMalformedTableMapReconnects
  */
 TEST_F(BinlogReaderFixture, StartCleansUpStaleStoppingState) {
   // Simulate stale stopping state: reader thread self-exited
-  reader_->running_ = true;
-  reader_->should_stop_ = true;
+  ReaderAccess::Running(*reader_) = true;
+  ReaderAccess::ShouldStop(*reader_) = true;
   // Threads that already returned still have to be joined before they are dropped.
-  reader_->reader_thread_ = std::make_unique<std::thread>([] {});
-  reader_->worker_thread_ = std::make_unique<std::thread>([] {});
-  reader_->metadata_connection_ = std::make_unique<Connection>(connection_config_);
+  ReaderAccess::ReaderThread(*reader_) = std::make_unique<std::thread>([] {});
+  ReaderAccess::WorkerThread(*reader_) = std::make_unique<std::thread>([] {});
+  ReaderAccess::MetadataConnection(*reader_) = std::make_unique<Connection>(connection_config_);
 
   // Start cleans up stale state, then fails at connection validation
   auto result = reader_->Start();
   EXPECT_FALSE(result);
 
   // running_ must be false after failed Start() to allow retry
-  EXPECT_FALSE(reader_->running_.load());
-  EXPECT_EQ(reader_->reader_thread_, nullptr);
-  EXPECT_EQ(reader_->worker_thread_, nullptr);
-  EXPECT_EQ(reader_->metadata_connection_, nullptr);
+  EXPECT_FALSE(ReaderAccess::Running(*reader_).load());
+  EXPECT_EQ(ReaderAccess::ReaderThread(*reader_), nullptr);
+  EXPECT_EQ(ReaderAccess::WorkerThread(*reader_), nullptr);
+  EXPECT_EQ(ReaderAccess::MetadataConnection(*reader_), nullptr);
 }
 
 /**
@@ -635,21 +637,21 @@ TEST_F(BinlogReaderFixture, StartCleansUpStaleStoppingState) {
  */
 TEST_F(BinlogReaderFixture, StopResetsShouldStopFlag) {
   // Simulate running state
-  reader_->running_ = true;
+  ReaderAccess::Running(*reader_) = true;
   // Threads that already returned still have to be joined before they are dropped.
-  reader_->reader_thread_ = std::make_unique<std::thread>([] {});
-  reader_->worker_thread_ = std::make_unique<std::thread>([] {});
-  reader_->metadata_connection_ = std::make_unique<Connection>(connection_config_);
+  ReaderAccess::ReaderThread(*reader_) = std::make_unique<std::thread>([] {});
+  ReaderAccess::WorkerThread(*reader_) = std::make_unique<std::thread>([] {});
+  ReaderAccess::MetadataConnection(*reader_) = std::make_unique<Connection>(connection_config_);
 
   // Stop should set should_stop_ temporarily and then reset it
   reader_->Stop();
 
   // After Stop completes, both flags should be false
-  EXPECT_FALSE(reader_->running_.load());
-  EXPECT_FALSE(reader_->should_stop_.load());
-  EXPECT_EQ(reader_->reader_thread_, nullptr);
-  EXPECT_EQ(reader_->worker_thread_, nullptr);
-  EXPECT_EQ(reader_->metadata_connection_, nullptr);
+  EXPECT_FALSE(ReaderAccess::Running(*reader_).load());
+  EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load());
+  EXPECT_EQ(ReaderAccess::ReaderThread(*reader_), nullptr);
+  EXPECT_EQ(ReaderAccess::WorkerThread(*reader_), nullptr);
+  EXPECT_EQ(ReaderAccess::MetadataConnection(*reader_), nullptr);
 }
 
 /**
@@ -657,10 +659,10 @@ TEST_F(BinlogReaderFixture, StopResetsShouldStopFlag) {
  */
 TEST_F(BinlogReaderFixture, PushAndPopEvents) {
   auto first = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "1", 1));
-  reader_->PushEvent(std::move(first));
+  ReaderAccess::PushEvent(*reader_, std::move(first));
   EXPECT_EQ(reader_->GetQueueSize(), 1);
 
-  auto popped = reader_->PopEvent();
+  auto popped = ReaderAccess::PopEvent(*reader_);
   ASSERT_NE(popped, nullptr);
   EXPECT_EQ(popped->primary_key, "1");
   EXPECT_EQ(reader_->GetQueueSize(), 0);
@@ -693,27 +695,27 @@ TEST(BinlogReaderDDLTest, ClassifyAlterTableRenameAsRename) {
  * @brief Verify PushEvent blocks when queue is full until space becomes available
  */
 TEST_F(BinlogReaderFixture, PushBlocksWhenQueueFull) {
-  reader_->config_.queue_size = 1;
+  ReaderAccess::Config(*reader_).queue_size = 1;
   auto first = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "1", 1));
-  reader_->PushEvent(std::move(first));
+  ReaderAccess::PushEvent(*reader_, std::move(first));
 
   std::atomic<bool> second_pushed{false};
   std::thread producer([&] {
     auto second = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1));
-    reader_->PushEvent(std::move(second));
+    ReaderAccess::PushEvent(*reader_, std::move(second));
     second_pushed.store(true);
   });
 
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   EXPECT_FALSE(second_pushed.load());
 
-  auto popped = reader_->PopEvent();
+  auto popped = ReaderAccess::PopEvent(*reader_);
   ASSERT_NE(popped, nullptr);
   producer.join();
   EXPECT_TRUE(second_pushed.load());
 
   // Drain queue for subsequent tests
-  popped = reader_->PopEvent();
+  popped = ReaderAccess::PopEvent(*reader_);
   ASSERT_NE(popped, nullptr);
   EXPECT_EQ(reader_->GetQueueSize(), 0);
 }
@@ -724,7 +726,7 @@ TEST_F(BinlogReaderFixture, PushBlocksWhenQueueFull) {
 TEST_F(BinlogReaderFixture, PopBlocksUntilEventArrives) {
   std::atomic<bool> pop_completed{false};
   std::thread consumer([&] {
-    auto event = reader_->PopEvent();
+    auto event = ReaderAccess::PopEvent(*reader_);
     pop_completed.store(event != nullptr);
     if (event) {
       EXPECT_EQ(event->primary_key, "7");
@@ -734,7 +736,7 @@ TEST_F(BinlogReaderFixture, PopBlocksUntilEventArrives) {
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
   EXPECT_FALSE(pop_completed.load());
 
-  reader_->PushEvent(std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "7", 1)));
+  ReaderAccess::PushEvent(*reader_, std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "7", 1)));
   consumer.join();
   EXPECT_TRUE(pop_completed.load());
   EXPECT_EQ(reader_->GetQueueSize(), 0);
@@ -746,17 +748,17 @@ TEST_F(BinlogReaderFixture, PopBlocksUntilEventArrives) {
 TEST_F(BinlogReaderFixture, PopReturnsFalseWhenStopping) {
   std::atomic<bool> pop_result{true};
   std::thread consumer([&] {
-    auto event = reader_->PopEvent();
+    auto event = ReaderAccess::PopEvent(*reader_);
     pop_result.store(event == nullptr);
   });
 
   std::this_thread::sleep_for(std::chrono::milliseconds(20));
-  reader_->should_stop_ = true;
-  reader_->queue_cv_.notify_all();
+  ReaderAccess::ShouldStop(*reader_) = true;
+  ReaderAccess::QueueCv(*reader_).notify_all();
 
   consumer.join();
   EXPECT_TRUE(pop_result.load());  // Should be nullptr (true) when stopping
-  reader_->should_stop_ = false;
+  ReaderAccess::ShouldStop(*reader_) = false;
 }
 
 /**
@@ -871,7 +873,7 @@ TEST_F(BinlogReaderFixture, ShutdownUnblocksQueueOperations) {
 
   // Start thread blocked on Pop (queue is empty)
   std::thread pop_thread([&] {
-    auto event = reader_->PopEvent();  // Should block since queue is empty
+    auto event = ReaderAccess::PopEvent(*reader_);  // Should block since queue is empty
     pop_finished.store(event != nullptr);
   });
 
@@ -880,15 +882,15 @@ TEST_F(BinlogReaderFixture, ShutdownUnblocksQueueOperations) {
   EXPECT_FALSE(pop_finished.load());
 
   // Fill queue to capacity
-  reader_->config_.queue_size = 1;
-  reader_->PushEvent(std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "1", 1)));
+  ReaderAccess::Config(*reader_).queue_size = 1;
+  ReaderAccess::PushEvent(*reader_, std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "1", 1)));
 
   // Wait for pop thread to consume the item
   std::this_thread::sleep_for(std::chrono::milliseconds(50));
 
   // Start thread blocked on Push (queue should fill up again)
   std::thread push_thread([&] {
-    reader_->PushEvent(std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1)));
+    ReaderAccess::PushEvent(*reader_, std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1)));
     push_finished.store(true);
   });
 
@@ -905,7 +907,7 @@ TEST_F(BinlogReaderFixture, ShutdownUnblocksQueueOperations) {
   EXPECT_TRUE(push_finished.load());
 
   // Reset state for cleanup
-  reader_->should_stop_ = false;
+  ReaderAccess::ShouldStop(*reader_) = false;
 }
 
 /**
@@ -917,18 +919,18 @@ TEST_F(BinlogReaderFixture, ShutdownUnblocksQueueOperations) {
 TEST_F(BinlogReaderFixture, BinlogConnectionCleanupOrder) {
   // Create a mock scenario where binlog_connection_ exists and reader is running
   Connection::Config binlog_config = connection_config_;
-  reader_->binlog_connection_ = std::make_unique<Connection>(binlog_config);
-  reader_->running_ = true;  // Simulate running state
+  ReaderAccess::BinlogConnection(*reader_) = std::make_unique<Connection>(binlog_config);
+  ReaderAccess::Running(*reader_) = true;  // Simulate running state
 
   // Verify connection exists
-  EXPECT_NE(reader_->binlog_connection_, nullptr);
+  EXPECT_NE(ReaderAccess::BinlogConnection(*reader_), nullptr);
 
   // Call Stop - this should properly clean up the connection
   // without double-free or use-after-free errors
   reader_->Stop();
 
   // Connection should be destroyed
-  EXPECT_EQ(reader_->binlog_connection_, nullptr);
+  EXPECT_EQ(ReaderAccess::BinlogConnection(*reader_), nullptr);
   EXPECT_FALSE(reader_->IsRunning());
 }
 
@@ -978,7 +980,7 @@ TEST(BinlogReaderTest, DestructorCallsStop) {
 
     // Simulate having a binlog connection
     Connection::Config binlog_config = conn_config;
-    reader.binlog_connection_ = std::make_unique<Connection>(binlog_config);
+    ReaderAccess::BinlogConnection(reader) = std::make_unique<Connection>(binlog_config);
 
     // Destructor will be called here and should clean up properly
   }
@@ -990,11 +992,11 @@ TEST(BinlogReaderTest, DestructorCallsStop) {
 TEST_F(BinlogReaderFixture, MySqlCurrentGtidTracksAllUuids) {
   reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50");
 
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:51"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:51"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-51");
 
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:7"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "cccccccc-cccc-cccc-cccc-cccccccccccc:7"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-51,"
             "cccccccc-cccc-cccc-cccc-cccccccccccc:7");
@@ -1003,7 +1005,7 @@ TEST_F(BinlogReaderFixture, MySqlCurrentGtidTracksAllUuids) {
 TEST_F(BinlogReaderFixture, MySqlCurrentGtidPromotesSingleGtidToSet) {
   reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100");
 
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:7"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:7"));
 
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:7");
@@ -1012,7 +1014,7 @@ TEST_F(BinlogReaderFixture, MySqlCurrentGtidPromotesSingleGtidToSet) {
 TEST_F(BinlogReaderFixture, MySqlCurrentGtidMergesTaggedGtidWithoutDroppingUuids) {
   reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50");
 
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("cccccccc-cccc-cccc-cccc-cccccccccccc:release_2026:7"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "cccccccc-cccc-cccc-cccc-cccccccccccc:release_2026:7"));
 
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50,"
@@ -1022,17 +1024,17 @@ TEST_F(BinlogReaderFixture, MySqlCurrentGtidMergesTaggedGtidWithoutDroppingUuids
 TEST_F(BinlogReaderFixture, MariaDbCurrentGtidTracksAllDomains) {
   reader_->SetCurrentGTID("0-1-10,1-2-20");
 
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("1-2-21"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "1-2-21"));
   EXPECT_EQ(reader_->GetCurrentGTID(), "0-1-10,1-2-21");
 
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("2-3-5"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "2-3-5"));
   EXPECT_EQ(reader_->GetCurrentGTID(), "0-1-10,1-2-21,2-3-5");
 }
 
 TEST_F(BinlogReaderFixture, MariaDbCurrentGtidDoesNotRegressDomainSequence) {
   reader_->SetCurrentGTID("0-1-10,1-2-20");
 
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("0-1-9"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "0-1-9"));
 
   EXPECT_EQ(reader_->GetCurrentGTID(), "0-1-10,1-2-20");
 }
@@ -1041,7 +1043,7 @@ TEST_F(BinlogReaderFixture, InvalidGtidMergeReturnsErrorWithoutAdvancingAppliedP
   const std::string initial = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100,bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb:1-50";
   reader_->SetCurrentGTID(initial);
 
-  auto result = reader_->UpdateCurrentGTID("not-a-gtid");
+  auto result = ReaderAccess::UpdateCurrentGTID(*reader_, "not-a-gtid");
 
   ASSERT_FALSE(result);
   EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kMySQLInvalidGTID);
@@ -1060,11 +1062,11 @@ TEST_F(BinlogReaderFixture, InvalidGtidMergeReturnsErrorWithoutAdvancingAppliedP
  * idle connection cannot end replication.
  */
 TEST_F(BinlogReaderFixture, ReaderThreadContinuesOnNormalIdle) {
-  reader_->config_.reconnect_delay_ms = 20;
-  ASSERT_FALSE(reader_->should_stop_.load());
+  ReaderAccess::Config(*reader_).reconnect_delay_ms = 20;
+  ASSERT_FALSE(ReaderAccess::ShouldStop(*reader_).load());
 
   const auto started = std::chrono::steady_clock::now();
-  const bool keep_going = reader_->WaitForReconnectBackoff(1);
+  const bool keep_going = ReaderAccess::WaitForReconnectBackoff(*reader_, 1);
   const auto elapsed = std::chrono::steady_clock::now() - started;
 
   EXPECT_TRUE(keep_going) << "an elapsed backoff must not end the reader loop";
@@ -1072,9 +1074,9 @@ TEST_F(BinlogReaderFixture, ReaderThreadContinuesOnNormalIdle) {
       << "the backoff returned before the configured delay";
 
   // A stop request answers the same call with "leave the loop".
-  reader_->should_stop_ = true;
-  EXPECT_FALSE(reader_->WaitForReconnectBackoff(1)) << "a requested stop must end the reader loop";
-  reader_->should_stop_ = false;
+  ReaderAccess::ShouldStop(*reader_) = true;
+  EXPECT_FALSE(ReaderAccess::WaitForReconnectBackoff(*reader_, 1)) << "a requested stop must end the reader loop";
+  ReaderAccess::ShouldStop(*reader_) = false;
 }
 
 /**
@@ -1096,7 +1098,7 @@ TEST_F(BinlogReaderFixture, GtidNotUpdatedOnProcessEventFailure) {
   event.gtid = "ffffffff-0000-0000-0000-000000000001:101";
 
   // Call ProcessEvent
-  bool result = reader_->ProcessEvent(event);
+  bool result = ReaderAccess::ProcessEvent(*reader_, event);
 
   // If ProcessEvent failed, GTID should remain at original value
   if (!result) {
@@ -1124,16 +1126,16 @@ TEST_F(BinlogReaderFixture, WorkerThreadGtidUpdateOnlyOnSuccess) {
   event->gtid = "ffffffff-0000-0000-0000-000000000001:51";
 
   // Push event to queue
-  reader_->PushEvent(std::move(event));
+  ReaderAccess::PushEvent(*reader_, std::move(event));
   EXPECT_EQ(reader_->GetQueueSize(), 1);
 
   // Pop and process manually (simulating worker thread)
-  auto popped_event = reader_->PopEvent();
+  auto popped_event = ReaderAccess::PopEvent(*reader_);
   ASSERT_NE(popped_event, nullptr);
 
   // Process the event. DML success is not enough to advance GTID; the worker
   // waits for the transaction commit marker.
-  bool success = reader_->ProcessQueuedEvent(*popped_event);
+  bool success = ReaderAccess::ProcessQueuedEvent(*reader_, *popped_event);
 
   if (success) {
     EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50");
@@ -1142,7 +1144,7 @@ TEST_F(BinlogReaderFixture, WorkerThreadGtidUpdateOnlyOnSuccess) {
     BinlogEvent commit_event;
     commit_event.type = BinlogEventType::COMMIT;
     commit_event.gtid = popped_event->gtid;
-    EXPECT_TRUE(reader_->ProcessQueuedEvent(commit_event));
+    EXPECT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, commit_event));
     EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-51");
   } else {
     // Should NOT update GTID
@@ -1160,14 +1162,14 @@ TEST_F(BinlogReaderFixture, DmlGtidAdvancesOnlyAtCommitBoundary) {
   BinlogEvent event = MakeEvent(BinlogEventType::INSERT, "51", 1, "text");
   event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
 
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(event));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, event));
   EXPECT_EQ(reader_->GetProcessedEvents(), initial_processed + 1);
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50");
 
   BinlogEvent commit_event;
   commit_event.type = BinlogEventType::COMMIT;
   commit_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(commit_event));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, commit_event));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-51");
 }
 
@@ -1175,18 +1177,18 @@ TEST_F(BinlogReaderFixture, MismatchedCommitDoesNotDiscardPendingAppliedPosition
   reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
   BinlogEvent event = MakeEvent(BinlogEventType::INSERT, "51", 1, "text");
   event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(event));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, event));
 
   BinlogEvent mismatched_commit;
   mismatched_commit.type = BinlogEventType::COMMIT;
   mismatched_commit.gtid = "ffffffff-0000-0000-0000-000000000001:52";
-  EXPECT_FALSE(reader_->ProcessQueuedEvent(mismatched_commit));
+  EXPECT_FALSE(ReaderAccess::ProcessQueuedEvent(*reader_, mismatched_commit));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50");
 
   BinlogEvent matching_commit;
   matching_commit.type = BinlogEventType::COMMIT;
   matching_commit.gtid = "ffffffff-0000-0000-0000-000000000001:51";
-  EXPECT_TRUE(reader_->ProcessQueuedEvent(matching_commit));
+  EXPECT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, matching_commit));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-51");
 }
 
@@ -1197,7 +1199,7 @@ TEST_F(BinlogReaderFixture, PendingCommitPositionIsSerializedWithExplicitPositio
   std::thread worker([&] {
     for (int sequence = 1; sequence <= 20; ++sequence) {
       event.gtid = "ffffffff-0000-0000-0000-000000000001:" + std::to_string(sequence);
-      if (!reader_->ProcessQueuedEvent(event)) {
+      if (!ReaderAccess::ProcessQueuedEvent(*reader_, event)) {
         processing_succeeded.store(false, std::memory_order_release);
         return;
       }
@@ -1215,7 +1217,7 @@ TEST_F(BinlogReaderFixture, PendingCommitPositionIsSerializedWithExplicitPositio
   reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-2000");
   BinlogEvent commit;
   commit.type = BinlogEventType::COMMIT;
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(commit));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, commit));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-2000")
       << "SetCurrentGTID must atomically clear any worker-owned pending transaction";
 }
@@ -1226,7 +1228,7 @@ TEST_F(BinlogReaderFixture, DdlGtidAdvancesImmediatelyAfterSuccess) {
   BinlogEvent ddl_event = BinlogEvent::CreateDDL(table_config_, "TRUNCATE TABLE articles");
   ddl_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
 
-  ASSERT_TRUE(reader_->ProcessQueuedEvent(ddl_event));
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, ddl_event));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-51");
 }
 
@@ -1235,7 +1237,7 @@ TEST_F(BinlogReaderFixture, UnsafeDdlDoesNotAdvanceGtidAndRequiresExplicitRecove
   BinlogEvent ddl_event = BinlogEvent::CreateDDL(table_config_, "RENAME TABLE articles TO articles_v2");
   ddl_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
 
-  EXPECT_FALSE(reader_->ProcessQueuedEvent(ddl_event));
+  EXPECT_FALSE(ReaderAccess::ProcessQueuedEvent(*reader_, ddl_event));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50");
   EXPECT_TRUE(reader_->HasSchemaIncompatibleError());
   EXPECT_NE(reader_->GetLastError().find("SCHEMA_INCOMPATIBLE"), std::string::npos);
@@ -1250,13 +1252,13 @@ TEST_F(BinlogReaderFixture, UnsafeDdlDoesNotAdvanceGtidAndRequiresExplicitRecove
 }
 
 TEST_F(BinlogReaderFixture, AlterOnAConfiguredTableIsComparedAgainstTheStartupBaseline) {
-  reader_->configured_schema_baselines_.emplace(table_config_.name, ConfiguredTableSchema{});
+  ReaderAccess::ConfiguredSchemaBaselines(*reader_).emplace(table_config_.name, ConfiguredTableSchema{});
 
   BinlogEvent later = BinlogEvent::CreateDDL(table_config_, "ALTER TABLE articles ADD COLUMN note INT");
   later.gtid = "ffffffff-0000-0000-0000-000000000001:61";
 
   // The comparison itself needs the metadata connection, which this fixture has not opened.
-  EXPECT_EQ(reader_->ValidateSchemaAfterDDL(later), BinlogReader::DDLSchemaCheck::kRetryableFailure);
+  EXPECT_EQ(ReaderAccess::ValidateSchemaAfterDDL(*reader_, later), ReaderAccess::DDLSchemaCheck::kRetryableFailure);
   EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
 }
 
@@ -1268,7 +1270,7 @@ TEST_F(BinlogReaderFixture, DroppedDatabaseStopsLikeADroppedTable) {
   ASSERT_EQ(ddl_event.ddl_type, DDLType::kDropDatabase);
   ddl_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
 
-  EXPECT_FALSE(reader_->ProcessQueuedEvent(ddl_event));
+  EXPECT_FALSE(ReaderAccess::ProcessQueuedEvent(*reader_, ddl_event));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50");
   EXPECT_TRUE(reader_->HasSchemaIncompatibleError());
   EXPECT_NE(reader_->GetLastError().find("database was dropped"), std::string::npos) << reader_->GetLastError();
@@ -1300,7 +1302,7 @@ TEST_F(BinlogReaderFixture, AlterTableRenameHaltsWithTheRenameDiagnosticInBothDi
     ASSERT_EQ(events.size(), 1U) << query;
     ASSERT_EQ(events[0].ddl_type, DDLType::kRename) << query;
 
-    EXPECT_FALSE(reader_->ProcessQueuedEvent(events[0])) << query;
+    EXPECT_FALSE(ReaderAccess::ProcessQueuedEvent(*reader_, events[0])) << query;
     EXPECT_TRUE(reader_->HasSchemaIncompatibleError()) << query;
     EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLInvalidSchema) << query;
     EXPECT_NE(reader_->GetLastError().find("configured table was renamed"), std::string::npos)
@@ -1320,33 +1322,34 @@ TEST(BinlogReaderQueryErrors, TransientServerQueryErrorsAreRetriedNotLatchedInco
 
 TEST_F(BinlogReaderFixture, ProcessingFailureClassificationPreservesTransportFailures) {
   using ErrorCode = mygram::utils::ErrorCode;
-  using FailureKind = BinlogReader::ProcessingFailureKind;
+  using FailureKind = ReaderAccess::ProcessingFailureKind;
 
-  EXPECT_EQ(reader_->ClassifyProcessingFailure(ErrorCode::kMySQLConnectionFailed), FailureKind::kTransientTransport);
-  EXPECT_EQ(reader_->ClassifyProcessingFailure(ErrorCode::kMySQLDisconnected), FailureKind::kTransientTransport);
-  EXPECT_EQ(reader_->ClassifyProcessingFailure(ErrorCode::kMySQLTimeout), FailureKind::kTransientTransport);
-  EXPECT_EQ(reader_->ClassifyProcessingFailure(ErrorCode::kMySQLQueryFailed), FailureKind::kDeterministic);
-  EXPECT_EQ(reader_->ClassifyProcessingFailure(ErrorCode::kInternalError), FailureKind::kDeterministic);
+  EXPECT_EQ(ReaderAccess::ClassifyProcessingFailure(ErrorCode::kMySQLConnectionFailed),
+            FailureKind::kTransientTransport);
+  EXPECT_EQ(ReaderAccess::ClassifyProcessingFailure(ErrorCode::kMySQLDisconnected), FailureKind::kTransientTransport);
+  EXPECT_EQ(ReaderAccess::ClassifyProcessingFailure(ErrorCode::kMySQLTimeout), FailureKind::kTransientTransport);
+  EXPECT_EQ(ReaderAccess::ClassifyProcessingFailure(ErrorCode::kMySQLQueryFailed), FailureKind::kDeterministic);
+  EXPECT_EQ(ReaderAccess::ClassifyProcessingFailure(ErrorCode::kInternalError), FailureKind::kDeterministic);
 }
 
 TEST_F(BinlogReaderFixture, TransientProcessingFailuresDoNotConsumeDeterministicReplayBudget) {
-  using FailureKind = BinlogReader::ProcessingFailureKind;
+  using FailureKind = ReaderAccess::ProcessingFailureKind;
   std::string last_failure_gtid;
   int consecutive_failures = 0;
 
-  EXPECT_FALSE(reader_->ShouldStopForProcessingFailure(
+  EXPECT_FALSE(ReaderAccess::ShouldStopForProcessingFailure(
       FailureKind::kDeterministic, "ffffffff-0000-0000-0000-000000000001:10", last_failure_gtid, consecutive_failures));
-  EXPECT_FALSE(reader_->ShouldStopForProcessingFailure(
+  EXPECT_FALSE(ReaderAccess::ShouldStopForProcessingFailure(
       FailureKind::kDeterministic, "ffffffff-0000-0000-0000-000000000001:10", last_failure_gtid, consecutive_failures));
   for (int attempt = 0; attempt < 5; ++attempt) {
-    EXPECT_FALSE(reader_->ShouldStopForProcessingFailure(FailureKind::kTransientTransport,
-                                                         "ffffffff-0000-0000-0000-000000000001:10", last_failure_gtid,
-                                                         consecutive_failures));
+    EXPECT_FALSE(ReaderAccess::ShouldStopForProcessingFailure(FailureKind::kTransientTransport,
+                                                              "ffffffff-0000-0000-0000-000000000001:10",
+                                                              last_failure_gtid, consecutive_failures));
   }
   EXPECT_EQ(last_failure_gtid, "ffffffff-0000-0000-0000-000000000001:10");
   EXPECT_EQ(consecutive_failures, 2);
 
-  EXPECT_TRUE(reader_->ShouldStopForProcessingFailure(
+  EXPECT_TRUE(ReaderAccess::ShouldStopForProcessingFailure(
       FailureKind::kDeterministic, "ffffffff-0000-0000-0000-000000000001:10", last_failure_gtid, consecutive_failures));
 }
 
@@ -1354,23 +1357,23 @@ TEST_F(BinlogReaderFixture, ProcessingRecoveryBackoffResetsOnlyAfterAppliedGtidP
   std::string last_recovery_gtid = "ffffffff-0000-0000-0000-000000000001:10";
   int reconnect_attempt = 4;
 
-  reader_->ResetProcessingBackoffAfterProgress("ffffffff-0000-0000-0000-000000000001:10", last_recovery_gtid,
-                                               reconnect_attempt);
+  ReaderAccess::ResetProcessingBackoffAfterProgress("ffffffff-0000-0000-0000-000000000001:10", last_recovery_gtid,
+                                                    reconnect_attempt);
   EXPECT_EQ(reconnect_attempt, 4);
 
-  reader_->ResetProcessingBackoffAfterProgress("ffffffff-0000-0000-0000-000000000001:11", last_recovery_gtid,
-                                               reconnect_attempt);
+  ReaderAccess::ResetProcessingBackoffAfterProgress("ffffffff-0000-0000-0000-000000000001:11", last_recovery_gtid,
+                                                    reconnect_attempt);
   EXPECT_EQ(last_recovery_gtid, "ffffffff-0000-0000-0000-000000000001:11");
   EXPECT_EQ(reconnect_attempt, 0);
 }
 
 TEST_F(BinlogReaderFixture, PublishedDeterministicFailureIsNotDowngradedByTransientFailure) {
-  using FailureKind = BinlogReader::ProcessingFailureKind;
+  using FailureKind = ReaderAccess::ProcessingFailureKind;
 
-  reader_->PublishProcessingFailure(FailureKind::kDeterministic);
-  reader_->PublishProcessingFailure(FailureKind::kTransientTransport);
+  ReaderAccess::PublishProcessingFailure(*reader_, FailureKind::kDeterministic);
+  ReaderAccess::PublishProcessingFailure(*reader_, FailureKind::kTransientTransport);
 
-  EXPECT_EQ(reader_->processing_failure_reconnect_requested_.load(std::memory_order_acquire),
+  EXPECT_EQ(ReaderAccess::ProcessingFailureReconnectRequested(*reader_).load(std::memory_order_acquire),
             FailureKind::kDeterministic);
 }
 
@@ -1388,28 +1391,28 @@ TEST_F(BinlogReaderFixture, PendingEventsProcessedDuringShutdown) {
   auto event2 = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1, "text2"));
   auto event3 = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "3", 1, "text3"));
 
-  reader_->PushEvent(std::move(event1));
-  reader_->PushEvent(std::move(event2));
-  reader_->PushEvent(std::move(event3));
+  ReaderAccess::PushEvent(*reader_, std::move(event1));
+  ReaderAccess::PushEvent(*reader_, std::move(event2));
+  ReaderAccess::PushEvent(*reader_, std::move(event3));
   EXPECT_EQ(reader_->GetQueueSize(), 3);
 
-  reader_->should_stop_ = true;
+  ReaderAccess::ShouldStop(*reader_) = true;
 
   // PopEvent should still return events when queue is not empty during shutdown
-  auto popped1 = reader_->PopEvent();
+  auto popped1 = ReaderAccess::PopEvent(*reader_);
   ASSERT_NE(popped1, nullptr);
   EXPECT_EQ(popped1->primary_key, "1");
 
-  auto popped2 = reader_->PopEvent();
+  auto popped2 = ReaderAccess::PopEvent(*reader_);
   ASSERT_NE(popped2, nullptr);
   EXPECT_EQ(popped2->primary_key, "2");
 
-  auto popped3 = reader_->PopEvent();
+  auto popped3 = ReaderAccess::PopEvent(*reader_);
   ASSERT_NE(popped3, nullptr);
   EXPECT_EQ(popped3->primary_key, "3");
 
   // Now queue is empty and should_stop is true: PopEvent returns nullptr
-  auto popped4 = reader_->PopEvent();
+  auto popped4 = ReaderAccess::PopEvent(*reader_);
   EXPECT_EQ(popped4, nullptr);
 }
 
@@ -1540,8 +1543,8 @@ TEST_F(BinlogReaderFixture, ProcessingFailureRequestsReconnectAndDropsQueuedEven
   broken_context.index.reset();
   broken_context.doc_store.reset();
 
-  reader_->table_contexts_["broken"] = &broken_context;
-  reader_->current_gtid_ = "ffffffff-0000-0000-0000-000000000001:1";
+  ReaderAccess::TableContexts(*reader_)["broken"] = &broken_context;
+  ReaderAccess::CurrentGtid(*reader_) = "ffffffff-0000-0000-0000-000000000001:1";
 
   auto failing_event = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1));
   failing_event->table_name = "broken";
@@ -1551,33 +1554,30 @@ TEST_F(BinlogReaderFixture, ProcessingFailureRequestsReconnectAndDropsQueuedEven
   later_event->gtid = "ffffffff-0000-0000-0000-000000000001:3";
 
   {
-    std::lock_guard<std::mutex> lock(reader_->queue_mutex_);
-    reader_->event_queue_.push(std::move(failing_event));
-    reader_->event_queue_.push(std::move(later_event));
+    std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+    ReaderAccess::EventQueue(*reader_).push(std::move(failing_event));
+    ReaderAccess::EventQueue(*reader_).push(std::move(later_event));
   }
-  reader_->queue_cv_.notify_one();
+  ReaderAccess::QueueCv(*reader_).notify_one();
 
-  std::thread worker([this]() { reader_->WorkerThreadFunc(); });
+  std::thread worker([this]() { ReaderAccess::WorkerThreadFunc(*reader_); });
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (reader_->processing_failure_reconnect_requested_.load(std::memory_order_acquire) ==
-             BinlogReader::ProcessingFailureKind::kNone &&
+  while (ReaderAccess::ProcessingFailureReconnectRequested(*reader_).load(std::memory_order_acquire) ==
+             ReaderAccess::ProcessingFailureKind::kNone &&
          std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 
-  EXPECT_EQ(reader_->processing_failure_reconnect_requested_.load(std::memory_order_acquire),
-            BinlogReader::ProcessingFailureKind::kDeterministic);
-  EXPECT_EQ(reader_->current_gtid_, "ffffffff-0000-0000-0000-000000000001:1");
-  {
-    std::lock_guard<std::mutex> lock(reader_->queue_mutex_);
-    EXPECT_TRUE(reader_->event_queue_.empty());
-  }
+  EXPECT_EQ(ReaderAccess::ProcessingFailureReconnectRequested(*reader_).load(std::memory_order_acquire),
+            ReaderAccess::ProcessingFailureKind::kDeterministic);
+  EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1");
+  EXPECT_EQ(reader_->GetQueueSize(), 0U);
 
-  reader_->should_stop_ = true;
-  reader_->queue_cv_.notify_all();
+  ReaderAccess::ShouldStop(*reader_) = true;
+  ReaderAccess::QueueCv(*reader_).notify_all();
   worker.join();
-  reader_->should_stop_ = false;
+  ReaderAccess::ShouldStop(*reader_) = false;
 }
 
 TEST_F(BinlogReaderFixture, WorkerThreadExceptionStopsReplicationWithoutTerminatingProcess) {
@@ -1587,24 +1587,24 @@ TEST_F(BinlogReaderFixture, WorkerThreadExceptionStopsReplicationWithoutTerminat
   broken_context.config.name = "broken";
   broken_context.index.reset();
   broken_context.doc_store.reset();
-  reader_->table_contexts_["broken"] = &broken_context;
+  ReaderAccess::TableContexts(*reader_)["broken"] = &broken_context;
   reader_->SetAfterProcessingFailurePublishedHookForTest([]() { throw std::runtime_error("injected worker failure"); });
 
   auto failing_event = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1));
   failing_event->table_name = "broken";
   {
-    std::lock_guard<std::mutex> lock(reader_->queue_mutex_);
-    reader_->event_queue_.push(std::move(failing_event));
+    std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+    ReaderAccess::EventQueue(*reader_).push(std::move(failing_event));
   }
-  reader_->queue_cv_.notify_one();
+  ReaderAccess::QueueCv(*reader_).notify_one();
 
-  std::thread worker([this]() { reader_->WorkerThreadFunc(); });
+  std::thread worker([this]() { ReaderAccess::WorkerThreadFunc(*reader_); });
   worker.join();
   reader_->SetAfterProcessingFailurePublishedHookForTest({});
 
-  EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   EXPECT_NE(reader_->GetLastError().find("injected worker failure"), std::string::npos);
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 }
 
 TEST_F(BinlogReaderFixture, MidTransactionFailureDoesNotAdvanceGtidToFailedTransaction) {
@@ -1615,8 +1615,8 @@ TEST_F(BinlogReaderFixture, MidTransactionFailureDoesNotAdvanceGtidToFailedTrans
   broken_context.index.reset();
   broken_context.doc_store.reset();
 
-  reader_->table_contexts_["broken"] = &broken_context;
-  reader_->current_gtid_ = "ffffffff-0000-0000-0000-000000000001:1";
+  ReaderAccess::TableContexts(*reader_)["broken"] = &broken_context;
+  ReaderAccess::CurrentGtid(*reader_) = "ffffffff-0000-0000-0000-000000000001:1";
 
   auto first_event = std::make_unique<BinlogEvent>(MakeEvent(BinlogEventType::INSERT, "2", 1, "first row"));
   first_event->gtid = "ffffffff-0000-0000-0000-000000000001:2";
@@ -1630,41 +1630,38 @@ TEST_F(BinlogReaderFixture, MidTransactionFailureDoesNotAdvanceGtidToFailedTrans
   commit_event->gtid = "ffffffff-0000-0000-0000-000000000001:2";
 
   {
-    std::lock_guard<std::mutex> lock(reader_->queue_mutex_);
-    reader_->event_queue_.push(std::move(first_event));
-    reader_->event_queue_.push(std::move(failing_event));
-    reader_->event_queue_.push(std::move(commit_event));
+    std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+    ReaderAccess::EventQueue(*reader_).push(std::move(first_event));
+    ReaderAccess::EventQueue(*reader_).push(std::move(failing_event));
+    ReaderAccess::EventQueue(*reader_).push(std::move(commit_event));
   }
-  reader_->queue_cv_.notify_one();
+  ReaderAccess::QueueCv(*reader_).notify_one();
 
-  std::thread worker([this]() { reader_->WorkerThreadFunc(); });
+  std::thread worker([this]() { ReaderAccess::WorkerThreadFunc(*reader_); });
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);
-  while (reader_->processing_failure_reconnect_requested_.load(std::memory_order_acquire) ==
-             BinlogReader::ProcessingFailureKind::kNone &&
+  while (ReaderAccess::ProcessingFailureReconnectRequested(*reader_).load(std::memory_order_acquire) ==
+             ReaderAccess::ProcessingFailureKind::kNone &&
          std::chrono::steady_clock::now() < deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
 
-  EXPECT_EQ(reader_->processing_failure_reconnect_requested_.load(std::memory_order_acquire),
-            BinlogReader::ProcessingFailureKind::kDeterministic);
+  EXPECT_EQ(ReaderAccess::ProcessingFailureReconnectRequested(*reader_).load(std::memory_order_acquire),
+            ReaderAccess::ProcessingFailureKind::kDeterministic);
   EXPECT_TRUE(doc_store_.GetDocId("2").has_value()) << "first row was applied before the mid-transaction failure";
-  EXPECT_EQ(reader_->current_gtid_, "ffffffff-0000-0000-0000-000000000001:1")
+  EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1")
       << "failed transaction GTID must not be persisted before XID";
+  EXPECT_EQ(reader_->GetQueueSize(), 0U) << "commit marker and later rows must be discarded after failure";
   {
-    std::lock_guard<std::mutex> lock(reader_->queue_mutex_);
-    EXPECT_TRUE(reader_->event_queue_.empty()) << "commit marker and later rows must be discarded after failure";
-  }
-  {
-    std::scoped_lock lock(reader_->gtid_mutex_);
-    EXPECT_TRUE(reader_->position_state_.TakeCommitGTID("").empty())
+    std::scoped_lock lock(ReaderAccess::GtidMutex(*reader_));
+    EXPECT_TRUE(ReaderAccess::PositionState(*reader_).TakeCommitGTID("").empty())
         << "a partially applied transaction must not leave a commit candidate across reconnect";
   }
 
-  reader_->should_stop_ = true;
-  reader_->queue_cv_.notify_all();
+  ReaderAccess::ShouldStop(*reader_) = true;
+  ReaderAccess::QueueCv(*reader_).notify_all();
   worker.join();
-  reader_->should_stop_ = false;
+  ReaderAccess::ShouldStop(*reader_) = false;
 }
 
 TEST_F(BinlogReaderFixture, ProcessingFailureRejectsConcurrentCommitBeforeWorkerContinues) {
@@ -1686,17 +1683,17 @@ TEST_F(BinlogReaderFixture, ProcessingFailureRejectsConcurrentCommitBeforeWorker
   failing_event->gtid = "ffffffff-0000-0000-0000-000000000001:2";
 
   {
-    std::lock_guard<std::mutex> lock(reader_->queue_mutex_);
-    reader_->event_queue_.push(std::move(first_event));
-    reader_->event_queue_.push(std::move(failing_event));
+    std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+    ReaderAccess::EventQueue(*reader_).push(std::move(first_event));
+    ReaderAccess::EventQueue(*reader_).push(std::move(failing_event));
   }
-  reader_->queue_cv_.notify_one();
+  ReaderAccess::QueueCv(*reader_).notify_one();
 
-  std::thread worker([this]() { reader_->WorkerThreadFunc(); });
+  std::thread worker([this]() { ReaderAccess::WorkerThreadFunc(*reader_); });
   if (!failure_published.WaitUntilArrived(std::chrono::seconds(2))) {
     failure_published.Release();
-    reader_->should_stop_.store(true, std::memory_order_release);
-    reader_->queue_cv_.notify_all();
+    ReaderAccess::ShouldStop(*reader_).store(true, std::memory_order_release);
+    ReaderAccess::QueueCv(*reader_).notify_all();
     worker.join();
     reader_->SetAfterProcessingFailurePublishedHookForTest({});
     FAIL() << "worker did not publish the processing failure";
@@ -1705,7 +1702,8 @@ TEST_F(BinlogReaderFixture, ProcessingFailureRejectsConcurrentCommitBeforeWorker
   auto commit_event = std::make_unique<BinlogEvent>();
   commit_event->type = BinlogEventType::COMMIT;
   commit_event->gtid = "ffffffff-0000-0000-0000-000000000001:2";
-  std::thread producer([this, event = std::move(commit_event)]() mutable { reader_->PushEvent(std::move(event)); });
+  std::thread producer(
+      [this, event = std::move(commit_event)]() mutable { ReaderAccess::PushEvent(*reader_, std::move(event)); });
   producer.join();
 
   EXPECT_EQ(reader_->GetQueueSize(), 0U) << "COMMIT must be rejected after failure publication";
@@ -1715,11 +1713,11 @@ TEST_F(BinlogReaderFixture, ProcessingFailureRejectsConcurrentCommitBeforeWorker
       << reader_->GetLastError();
 
   failure_published.Release();
-  reader_->should_stop_.store(true, std::memory_order_release);
-  reader_->queue_cv_.notify_all();
+  ReaderAccess::ShouldStop(*reader_).store(true, std::memory_order_release);
+  ReaderAccess::QueueCv(*reader_).notify_all();
   worker.join();
   reader_->SetAfterProcessingFailurePublishedHookForTest({});
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 
   EXPECT_TRUE(doc_store_.GetDocId("2").has_value()) << "the transaction was partially applied before failure";
   EXPECT_FALSE(doc_store_.GetDocId("3").has_value()) << "the oversized afterimage must not be inserted";

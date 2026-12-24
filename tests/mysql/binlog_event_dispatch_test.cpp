@@ -127,15 +127,15 @@ TEST(BinlogEventDispositionTest, UnrecognizedTypeIsSkippedOnlyWhenFlaggedIgnorab
  * @brief A stop on an unrecognized byte names the byte, so two different ones never read the same.
  */
 TEST_F(BinlogReaderFixture, UnknownEventTypeStopReportsTheTypeByte) {
-  reader_->should_stop_.store(false, std::memory_order_release);
-  ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(static_cast<mybinlog::EventType>(200)));
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
+  ASSERT_TRUE(ReaderAccess::RejectUnsupportedRuntimeEvent(*reader_, static_cast<mybinlog::EventType>(200)));
 
   EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent);
   EXPECT_NE(reader_->GetLastError().find("type 200"), std::string::npos) << reader_->GetLastError();
   EXPECT_EQ(DescribeEventType(200), "event type 200");
   EXPECT_EQ(DescribeEventType(static_cast<uint8_t>(mybinlog::EventType::kUnknown)), "UNKNOWN_EVENT");
   EXPECT_EQ(DescribeEventType(static_cast<uint8_t>(mybinlog::EventType::kTableMapEvent)), "TABLE_MAP_EVENT");
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 }
 
 /**
@@ -148,17 +148,17 @@ TEST_F(BinlogReaderFixture, EveryFailClosedEventTypeStopsWithTheUndecodableCode)
   for (const uint8_t type_byte : kEnumeratedEventTypeBytes) {
     const auto type = static_cast<mybinlog::EventType>(type_byte);
     if (ClassifyReaderEvent(type_byte) != ReaderEventDisposition::kFailClosed) {
-      EXPECT_FALSE(reader_->RejectUnsupportedRuntimeEvent(type))
+      EXPECT_FALSE(ReaderAccess::RejectUnsupportedRuntimeEvent(*reader_, type))
           << mybinlog::EventTypeName(type) << " is not classified fail-closed";
       continue;
     }
     SCOPED_TRACE(std::string(mybinlog::EventTypeName(type)) + " (" + std::to_string(type_byte) + ")");
 
-    reader_->should_stop_.store(false, std::memory_order_release);
+    ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
     reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
-    ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(type));
+    ASSERT_TRUE(ReaderAccess::RejectUnsupportedRuntimeEvent(*reader_, type));
 
-    EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+    EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
     EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-17");
     EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent);
     EXPECT_EQ(reader_->GetReplicationState(), ReplicationState::kFailed);
@@ -167,7 +167,7 @@ TEST_F(BinlogReaderFixture, EveryFailClosedEventTypeStopsWithTheUndecodableCode)
     EXPECT_NE(last_error.find("SYNC for every replicated table"), std::string::npos) << last_error;
     EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
   }
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 }
 
 /**
@@ -180,12 +180,12 @@ TEST_F(BinlogReaderFixture, EveryFailClosedEventTypeStopsWithTheUndecodableCode)
 TEST_F(BinlogReaderFixture, AnonymousGtidEventStopsWithoutAdvancingAnyPosition) {
   reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
   const int64_t applied_time_before = reader_->GetLastAppliedUnixTime();
-  reader_->position_state_.ObserveReceivedGTID("ffffffff-0000-0000-0000-000000000001:17", false, false);
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::PositionState(*reader_).ObserveReceivedGTID("ffffffff-0000-0000-0000-000000000001:17", false, false);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 
-  ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(mybinlog::EventType::kAnonymousGtidLogEvent));
+  ASSERT_TRUE(ReaderAccess::RejectUnsupportedRuntimeEvent(*reader_, mybinlog::EventType::kAnonymousGtidLogEvent));
 
-  EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-17")
       << "an anonymous transaction has no position to record";
   EXPECT_EQ(reader_->GetLastAppliedUnixTime(), applied_time_before)
@@ -197,7 +197,7 @@ TEST_F(BinlogReaderFixture, AnonymousGtidEventStopsWithoutAdvancingAnyPosition) 
   EXPECT_NE(last_error.find("gtid_mode"), std::string::npos)
       << "the remediation has to name the setting that produced the event: " << last_error;
   EXPECT_EQ(reader_->GetQueueSize(), 0U);
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 }
 
 /**
@@ -209,11 +209,11 @@ TEST_F(BinlogReaderFixture, AnonymousGtidEventStopsWithoutAdvancingAnyPosition) 
  */
 TEST_F(BinlogReaderFixture, IncidentEventStopsAndNamesTheOnlyRecovery) {
   reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-17");
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 
-  ASSERT_TRUE(reader_->RejectUnsupportedRuntimeEvent(mybinlog::EventType::kIncidentEvent));
+  ASSERT_TRUE(ReaderAccess::RejectUnsupportedRuntimeEvent(*reader_, mybinlog::EventType::kIncidentEvent));
 
-  EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire));
+  EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-17")
       << "the position must not advance past the declared gap";
   EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent);
@@ -223,7 +223,7 @@ TEST_F(BinlogReaderFixture, IncidentEventStopsAndNamesTheOnlyRecovery) {
   EXPECT_NE(last_error.find("lost events"), std::string::npos) << last_error;
   EXPECT_NE(last_error.find("SYNC for every replicated table"), std::string::npos)
       << "an operator cannot recover without being told a full SYNC is the only way past it: " << last_error;
-  reader_->should_stop_.store(false, std::memory_order_release);
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
 }
 
 /**
@@ -235,22 +235,22 @@ TEST_F(BinlogReaderFixture, IncidentEventStopsAndNamesTheOnlyRecovery) {
  */
 TEST_F(BinlogReaderFixture, StopsOnEventsThatSurviveAReconnectPublishTheUndecodableCode) {
   const auto expect_undecodable = [this](const char* what) {
-    EXPECT_TRUE(reader_->should_stop_.load(std::memory_order_acquire)) << what;
+    EXPECT_TRUE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire)) << what;
     EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent) << what;
     EXPECT_NE(reader_->GetLastError().find("SYNC for every replicated table"), std::string::npos) << what;
-    reader_->should_stop_.store(false, std::memory_order_release);
+    ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
   };
 
-  reader_->RejectUnsupportedXaTransaction("MARIADB_GTID_EVENT", {});
+  ReaderAccess::RejectUnsupportedXaTransaction(*reader_, "MARIADB_GTID_EVENT", "");
   expect_undecodable("MariaDB GTID event flagged XA");
   EXPECT_NE(reader_->GetLastError().find("XA"), std::string::npos);
 
   // Real XA traffic reaches this exit, at XA START, before XA_PREPARE_LOG_EVENT.
-  reader_->RejectUnsupportedXaTransaction("QUERY_EVENT", "XA START 'x1'");
+  ReaderAccess::RejectUnsupportedXaTransaction(*reader_, "QUERY_EVENT", "XA START 'x1'");
   expect_undecodable("XA START statement");
   EXPECT_NE(reader_->GetLastError().find("XA"), std::string::npos);
 
-  reader_->RejectUnsafeStatementEvent("INSERT INTO t VALUES (1)");
+  ReaderAccess::RejectUnsafeStatementEvent(*reader_, "INSERT INTO t VALUES (1)");
   expect_undecodable("statement-based DML");
   EXPECT_NE(reader_->GetLastError().find("unrecognized QUERY_EVENT"), std::string::npos);
 }
@@ -269,7 +269,7 @@ TEST_F(BinlogReaderFixture, TransientAndReplayableFailuresDoNotPublishTheUndecod
       continue;
     }
     SCOPED_TRACE(std::string(mybinlog::EventTypeName(type)) + " (" + std::to_string(type_byte) + ")");
-    EXPECT_FALSE(reader_->RejectUnsupportedRuntimeEvent(type));
+    EXPECT_FALSE(ReaderAccess::RejectUnsupportedRuntimeEvent(*reader_, type));
     EXPECT_NE(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent);
   }
 }
@@ -294,24 +294,24 @@ TEST_F(BinlogReaderFixture, MalformedPositionEventsReconnectFromTheLastProcessed
   for (const auto& [name, intact] : events) {
     SCOPED_TRACE(name);
     const auto type = static_cast<mybinlog::EventType>(intact[4]);
-    EXPECT_EQ(reader_->ObservePositionEvent(type, intact.data(), intact.size()),
-              BinlogReader::PositionEventAction::kContinue);
-    const std::string received_before = reader_->position_state_.received_gtid();
+    EXPECT_EQ(ReaderAccess::ObservePositionEvent(*reader_, type, intact.data(), intact.size()),
+              ReaderAccess::PositionEventAction::kContinue);
+    const std::string received_before = ReaderAccess::PositionState(*reader_).received_gtid();
 
     auto truncated = intact;
     truncated.resize(mygram::constants::kBinlogEventHeaderLen + 2);
     BinlogEventBuilder::FixEventSize(truncated);
-    EXPECT_EQ(reader_->ObservePositionEvent(type, truncated.data(), truncated.size()),
-              BinlogReader::PositionEventAction::kReconnect);
+    EXPECT_EQ(ReaderAccess::ObservePositionEvent(*reader_, type, truncated.data(), truncated.size()),
+              ReaderAccess::PositionEventAction::kReconnect);
     EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError) << reader_->GetLastError();
     EXPECT_NE(reader_->GetLastError().find(std::string("Malformed ") + name), std::string::npos)
         << reader_->GetLastError();
-    EXPECT_EQ(reader_->position_state_.received_gtid(), received_before);
+    EXPECT_EQ(ReaderAccess::PositionState(*reader_).received_gtid(), received_before);
   }
 
   const auto query = BinlogEventBuilder::BuildQueryEvent("db", "BEGIN");
-  EXPECT_EQ(reader_->ObservePositionEvent(mybinlog::EventType::kQueryEvent, query.data(), query.size()),
-            BinlogReader::PositionEventAction::kNotPositionEvent);
+  EXPECT_EQ(ReaderAccess::ObservePositionEvent(*reader_, mybinlog::EventType::kQueryEvent, query.data(), query.size()),
+            ReaderAccess::PositionEventAction::kNotPositionEvent);
 }
 
 /**
@@ -323,16 +323,16 @@ TEST_F(BinlogReaderFixture, MalformedPositionEventsReconnectFromTheLastProcessed
 TEST_F(BinlogReaderFixture, FramesShorterThanHeaderPlusChecksumFailVerification) {
   const std::vector<unsigned char> ok_byte_only(1, 0x00);
   const std::vector<unsigned char> twenty_bytes(20, 0x00);
-  const uint64_t errors_before = reader_->crc_errors_.load();
+  const uint64_t errors_before = reader_->GetCRCErrors();
 
   const auto verify = [this](const std::vector<unsigned char>& frame, size_t length) {
     const unsigned char* data = frame.data();
     size_t frame_length = length;
-    return reader_->VerifyFetchedFrame(data, frame_length);
+    return ReaderAccess::VerifyFetchedFrame(*reader_, data, frame_length);
   };
   EXPECT_FALSE(verify(ok_byte_only, 0));
   EXPECT_FALSE(verify(twenty_bytes, twenty_bytes.size()));
-  EXPECT_EQ(reader_->crc_errors_.load(), errors_before + 2);
+  EXPECT_EQ(reader_->GetCRCErrors(), errors_before + 2);
   EXPECT_NE(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent)
       << "a replay can deliver the frame intact, so it must not claim the event is undecodable";
 
@@ -342,7 +342,7 @@ TEST_F(BinlogReaderFixture, FramesShorterThanHeaderPlusChecksumFailVerification)
     intact[intact.size() - 4 + i] = static_cast<uint8_t>((crc >> (8 * i)) & 0xFFU);
   }
   EXPECT_TRUE(verify(std::vector<unsigned char>(intact.begin(), intact.end()), intact.size()));
-  EXPECT_EQ(reader_->crc_errors_.load(), errors_before + 2);
+  EXPECT_EQ(reader_->GetCRCErrors(), errors_before + 2);
 }
 
 #endif  // USE_MYSQL

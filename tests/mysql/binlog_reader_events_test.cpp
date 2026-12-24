@@ -24,7 +24,7 @@ using namespace binlog_test;
  */
 TEST_F(BinlogReaderFixture, ProcessInsertAddsDocument) {
   BinlogEvent insert_event = MakeEvent(BinlogEventType::INSERT, "42", 1, "Breaking news");
-  ASSERT_TRUE(reader_->ProcessEvent(insert_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, insert_event));
 
   auto doc_id = doc_store_.GetDocId("42");
   ASSERT_TRUE(doc_id.has_value());
@@ -37,10 +37,10 @@ TEST_F(BinlogReaderFixture, ProcessInsertAddsDocument) {
  * @brief Ensure UPDATE removes rows when they no longer satisfy required filters
  */
 TEST_F(BinlogReaderFixture, ProcessUpdateRemovesWhenFiltersFail) {
-  ASSERT_TRUE(reader_->ProcessEvent(MakeEvent(BinlogEventType::INSERT, "90", 1, "Initial")));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "90", 1, "Initial")));
 
   BinlogEvent update_event = MakeEvent(BinlogEventType::UPDATE, "90", 0, "Updated text");
-  ASSERT_TRUE(reader_->ProcessEvent(update_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, update_event));
   EXPECT_FALSE(doc_store_.GetDocId("90").has_value());
 }
 
@@ -54,7 +54,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdateRemovesWhenFiltersFail) {
  */
 TEST_F(BinlogReaderFixture, ProcessUpdateUpdatesIndexWithTextChange) {
   // Insert initial document with text "hello world"
-  ASSERT_TRUE(reader_->ProcessEvent(MakeEvent(BinlogEventType::INSERT, "100", 1, "hello world")));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "100", 1, "hello world")));
 
   auto doc_id = doc_store_.GetDocId("100");
   ASSERT_TRUE(doc_id.has_value());
@@ -66,7 +66,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdateUpdatesIndexWithTextChange) {
   BinlogEvent update_event = MakeEvent(BinlogEventType::UPDATE, "100", 1, "goodbye universe");
   update_event.old_text = "hello world";  // Set old_text for index update
 
-  ASSERT_TRUE(reader_->ProcessEvent(update_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, update_event));
 
   // Verify document still exists (not removed and re-added)
   auto updated_doc_id = doc_store_.GetDocId("100");
@@ -87,7 +87,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdateUpdatesIndexWithTextChange) {
 }
 
 TEST_F(BinlogReaderFixture, ProcessUpdatePrimaryKeyChangeDeletesOldAndInsertsNew) {
-  ASSERT_TRUE(reader_->ProcessEvent(MakeEvent(BinlogEventType::INSERT, "100", 1, "hello world")));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "100", 1, "hello world")));
 
   auto old_doc_id = doc_store_.GetDocId("100");
   ASSERT_TRUE(old_doc_id.has_value());
@@ -97,7 +97,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdatePrimaryKeyChangeDeletesOldAndInsertsNew
   update_event.old_primary_key = "100";
   update_event.old_text = "hello world";
 
-  ASSERT_TRUE(reader_->ProcessEvent(update_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, update_event));
 
   EXPECT_FALSE(doc_store_.GetDocId("100").has_value());
   auto new_doc_id = doc_store_.GetDocId("200");
@@ -116,7 +116,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdatePrimaryKeyChangeDeletesOldAndInsertsNew
  */
 TEST_F(BinlogReaderFixture, ProcessUpdateHandlesEmptyOldText) {
   // Insert initial document
-  ASSERT_TRUE(reader_->ProcessEvent(MakeEvent(BinlogEventType::INSERT, "101", 1, "original text")));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "101", 1, "original text")));
 
   auto doc_id = doc_store_.GetDocId("101");
   ASSERT_TRUE(doc_id.has_value());
@@ -126,7 +126,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdateHandlesEmptyOldText) {
   update_event.old_text = "";  // Empty old_text
 
   // Should still process successfully
-  ASSERT_TRUE(reader_->ProcessEvent(update_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, update_event));
 
   // Verify document still exists
   auto updated_doc_id = doc_store_.GetDocId("101");
@@ -153,7 +153,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdateOnlyFiltersChange) {
   // Insert initial document
   BinlogEvent insert_event = MakeEvent(BinlogEventType::INSERT, "102", 1, "sametext");
   insert_event.filters["category"] = std::string("sports");
-  ASSERT_TRUE(reader_->ProcessEvent(insert_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, insert_event));
 
   auto doc_id = doc_store_.GetDocId("102");
   ASSERT_TRUE(doc_id.has_value());
@@ -169,7 +169,7 @@ TEST_F(BinlogReaderFixture, ProcessUpdateOnlyFiltersChange) {
   update_event.old_text = "sametext";                      // Same text
   update_event.filters["category"] = std::string("news");  // Different category
 
-  ASSERT_TRUE(reader_->ProcessEvent(update_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, update_event));
 
   // Verify document still exists (same doc_id)
   auto updated_doc_id = doc_store_.GetDocId("102");
@@ -189,10 +189,10 @@ TEST_F(BinlogReaderFixture, ProcessUpdateOnlyFiltersChange) {
  * @brief Verify DELETE events remove documents and index entries
  */
 TEST_F(BinlogReaderFixture, ProcessDeleteRemovesDocument) {
-  ASSERT_TRUE(reader_->ProcessEvent(MakeEvent(BinlogEventType::INSERT, "77", 1, "Row")));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "77", 1, "Row")));
 
   BinlogEvent delete_event = MakeEvent(BinlogEventType::DELETE, "77", 1, "Row");
-  ASSERT_TRUE(reader_->ProcessEvent(delete_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, delete_event));
   EXPECT_FALSE(doc_store_.GetDocId("77").has_value());
 }
 
@@ -200,11 +200,11 @@ TEST_F(BinlogReaderFixture, ProcessDeleteRemovesDocument) {
  * @brief Validate DDL TRUNCATE clears index and store
  */
 TEST_F(BinlogReaderFixture, ProcessDdlTruncateClearsState) {
-  ASSERT_TRUE(reader_->ProcessEvent(MakeEvent(BinlogEventType::INSERT, "5", 1, "Body")));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "5", 1, "Body")));
   EXPECT_EQ(doc_store_.Size(), 1);
 
   BinlogEvent ddl_event = BinlogEvent::CreateDDL(table_config_, "TRUNCATE TABLE articles");
-  ASSERT_TRUE(reader_->ProcessEvent(ddl_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, ddl_event));
   EXPECT_EQ(doc_store_.Size(), 0);
 }
 
@@ -214,7 +214,7 @@ TEST_F(BinlogReaderFixture, ProcessDdlTruncateClearsState) {
 TEST_F(BinlogReaderFixture, SkipsEventsMissingRequiredFilters) {
   BinlogEvent insert_event = MakeEvent(BinlogEventType::INSERT, "21", 1, "Text");
   insert_event.filters.erase("status");
-  ASSERT_TRUE(reader_->ProcessEvent(insert_event));
+  ASSERT_TRUE(ReaderAccess::ProcessEvent(*reader_, insert_event));
   EXPECT_FALSE(doc_store_.GetDocId("21").has_value());
 }
 
@@ -225,7 +225,7 @@ TEST_F(BinlogReaderFixture, TracksGtidUpdates) {
   reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-10");
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-10");
   EXPECT_GT(reader_->GetLastAppliedUnixTime(), 0);
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("ffffffff-0000-0000-0000-000000000001:11"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "ffffffff-0000-0000-0000-000000000001:11"));
   EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-11");
   EXPECT_GT(reader_->GetLastAppliedUnixTime(), 0);
 }
@@ -242,10 +242,10 @@ TEST_F(BinlogReaderFixture, EmptyParseForMonitoredRowsEventIsFailure) {
   metadata.table_id = kTableId;
   metadata.database_name = "app";
   metadata.table_name = table_config_.name;
-  reader_->schema_cache_.RecordTableMap(metadata);
+  ReaderAccess::SchemaCache(*reader_).RecordTableMap(metadata);
 
-  EXPECT_TRUE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, event.data(), event.size()));
+  EXPECT_TRUE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                             event.data(), event.size()));
 }
 
 TEST_F(BinlogReaderFixture, EmptyParseForUnmonitoredRowsEventIsSkipped) {
@@ -260,10 +260,10 @@ TEST_F(BinlogReaderFixture, EmptyParseForUnmonitoredRowsEventIsSkipped) {
   metadata.table_id = kTableId;
   metadata.database_name = "app";
   metadata.table_name = "unmonitored";
-  reader_->schema_cache_.RecordTableMap(metadata);
+  ReaderAccess::SchemaCache(*reader_).RecordTableMap(metadata);
 
-  EXPECT_FALSE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, event.data(), event.size()));
+  EXPECT_FALSE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                              event.data(), event.size()));
 }
 
 TEST_F(BinlogReaderFixture, EmptyParseForSameTableDifferentDatabaseIsSkipped) {
@@ -281,20 +281,20 @@ TEST_F(BinlogReaderFixture, EmptyParseForSameTableDifferentDatabaseIsSkipped) {
   metadata.table_id = kTableId;
   metadata.database_name = "analytics";
   metadata.table_name = table_config_.name;
-  reader_->schema_cache_.RecordTableMap(metadata);
+  ReaderAccess::SchemaCache(*reader_).RecordTableMap(metadata);
 
-  EXPECT_FALSE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, event.data(), event.size()));
+  EXPECT_FALSE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                              event.data(), event.size()));
 }
 
 TEST_F(BinlogReaderFixture, EmptyParseForMalformedRowsEventIsFailure) {
   std::vector<unsigned char> event(mygram::constants::kBinlogEventHeaderLen, 0);
   event[4] = static_cast<unsigned char>(mybinlog::EventType::kWriteRowsEvent);
 
-  EXPECT_TRUE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kWriteRowsEvent, event.data(), event.size()));
-  EXPECT_FALSE(
-      reader_->IsMonitoredRowsEventParseFailure(mybinlog::EventType::kRotateEvent, event.data(), event.size()));
+  EXPECT_TRUE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kWriteRowsEvent,
+                                                             event.data(), event.size()));
+  EXPECT_FALSE(ReaderAccess::IsMonitoredRowsEventParseFailure(*reader_, mybinlog::EventType::kRotateEvent, event.data(),
+                                                              event.size()));
 }
 
 /**
@@ -417,13 +417,13 @@ TEST_F(BinlogReaderFixture, UnsupportedFilterTypeRejectsEveryRow) {
  */
 TEST_F(BinlogReaderFixture, HandlesTaggedGTIDFormat) {
   // Standard GTID format
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("01020304-0506-0708-090a-0b0c0d0e0f10:42"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "01020304-0506-0708-090a-0b0c0d0e0f10:42"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "01020304-0506-0708-090a-0b0c0d0e0f10:42,"
             "ffffffff-0000-0000-0000-000000000001:1");
 
   // Tagged GTID format (MySQL 8.4+)
-  EXPECT_TRUE(reader_->UpdateCurrentGTID("01020304-0506-0708-090a-0b0c0d0e0f10:mytag:100"));
+  EXPECT_TRUE(ReaderAccess::UpdateCurrentGTID(*reader_, "01020304-0506-0708-090a-0b0c0d0e0f10:mytag:100"));
   EXPECT_EQ(reader_->GetCurrentGTID(),
             "01020304-0506-0708-090a-0b0c0d0e0f10:42,01020304-0506-0708-090a-0b0c0d0e0f10:mytag:100,"
             "ffffffff-0000-0000-0000-000000000001:1");
@@ -459,9 +459,10 @@ TEST_F(BinlogReaderFixture, MalformedGtidEventReconnects) {
   const std::string uuid_text = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa";
 
   const auto intact = BinlogEventBuilder::BuildGtidTaggedEvent(uuid, 7, "tag");
-  ASSERT_EQ(reader_->ObservePositionEvent(mybinlog::EventType::kGtidTaggedLogEvent, intact.data(), intact.size()),
-            BinlogReader::PositionEventAction::kContinue);
-  EXPECT_EQ(reader_->position_state_.received_gtid(), uuid_text + ":tag:7");
+  ASSERT_EQ(ReaderAccess::ObservePositionEvent(*reader_, mybinlog::EventType::kGtidTaggedLogEvent, intact.data(),
+                                               intact.size()),
+            ReaderAccess::PositionEventAction::kContinue);
+  EXPECT_EQ(ReaderAccess::PositionState(*reader_).received_gtid(), uuid_text + ":tag:7");
 
   constexpr uint64_t kGnoEnd = 0x7FFFFFFFFFFFFFFFULL;
   const std::vector<std::pair<const char*, std::vector<uint8_t>>> events = {
@@ -473,16 +474,16 @@ TEST_F(BinlogReaderFixture, MalformedGtidEventReconnects) {
   };
   for (const auto& [name, event] : events) {
     SCOPED_TRACE(name);
-    reader_->should_stop_.store(false, std::memory_order_release);
+    ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
     const auto type = static_cast<mybinlog::EventType>(event[4]);
-    EXPECT_EQ(reader_->ObservePositionEvent(type, event.data(), event.size()),
-              BinlogReader::PositionEventAction::kReconnect);
+    EXPECT_EQ(ReaderAccess::ObservePositionEvent(*reader_, type, event.data(), event.size()),
+              ReaderAccess::PositionEventAction::kReconnect);
     EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLUndecodableBinlogEvent)
         << reader_->GetLastError();
     EXPECT_NE(reader_->GetLastError().find("Malformed"), std::string::npos) << reader_->GetLastError();
-    EXPECT_EQ(reader_->position_state_.received_gtid(), uuid_text + ":tag:7")
+    EXPECT_EQ(ReaderAccess::PositionState(*reader_).received_gtid(), uuid_text + ":tag:7")
         << "the rejected event must not become the received position";
-    EXPECT_FALSE(reader_->should_stop_.load(std::memory_order_acquire)) << "a reconnect, not a stop";
+    EXPECT_FALSE(ReaderAccess::ShouldStop(*reader_).load(std::memory_order_acquire)) << "a reconnect, not a stop";
   }
 }
 
