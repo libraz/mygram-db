@@ -639,8 +639,7 @@ class MygramClient {
    *
    * Errors are returned with the legacy "(error) ..." string prefix so that
    * PrintResponse() can format them like other responses. Connection-loss
-   * errors include the SERVER_DISCONNECTED / SERVER_TIMEOUT keyword so the
-   * interactive loop can detect them.
+   * errors include the SERVER_DISCONNECTED / SERVER_TIMEOUT keyword.
    */
   [[nodiscard]] std::string SendCommand(const std::string& command,
                                         std::optional<mygram::utils::ErrorCode>* returned_error_code = nullptr) const {
@@ -774,13 +773,8 @@ class MygramClient {
         continue;
       }
 
-      std::optional<mygram::utils::ErrorCode> error_code;
-      std::string response = SendCommand(CleanCommandText(line), &error_code);
-
-      const bool disconnected =
-          error_code.has_value() && !StartsWith(response, proto::kErrorPrefix) && IsConnectionFailureCode(*error_code);
-      PrintResponse(response);
-      if (disconnected) {
+      PrintResponse(SendCommand(CleanCommandText(line)));
+      if (!IsConnected()) {
         std::cerr << "\nConnection to server lost. Exiting...\n";
         return kExitFailure;
       }

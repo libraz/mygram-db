@@ -16,6 +16,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <sstream>
 #include <string>
@@ -350,6 +351,110 @@ TEST_F(CliConstantsTest, InteractiveSessionFailsWhenTheConnectionIsLost) {
   StderrCapture capture;
   EXPECT_EQ(client.RunInteractive(), 1);
   EXPECT_NE(capture.GetOutput().find("Connection to server lost"), std::string::npos);
+}
+
+/// Serves one connection: each request line gets the reply the callback returns, until the client closes.
+class ReplyingServer {
+ public:
+  explicit ReplyingServer(std::function<std::string(const std::string&)> reply)
+      : loopback_(OpenLoopbackListener(1)), reply_(std::move(reply)), thread_([this] { Serve(); }) {}
+  ~ReplyingServer() { Join(); }
+  ReplyingServer(const ReplyingServer&) = delete;
+  ReplyingServer& operator=(const ReplyingServer&) = delete;
+  ReplyingServer(ReplyingServer&&) = delete;
+  ReplyingServer& operator=(ReplyingServer&&) = delete;
+
+  [[nodiscard]] uint16_t port() const { return loopback_.port; }
+
+  /// Wait for the client to close and return the requests it sent.
+  std::vector<std::string> Join() {
+    if (thread_.joinable()) {
+      thread_.join();
+      close(loopback_.fd);
+    }
+    return requests_;
+  }
+
+ private:
+  void Serve() {
+    const int connection = accept(loopback_.fd, nullptr, nullptr);
+    if (connection < 0) {
+      return;
+    }
+    SuppressSigpipe(connection);
+    std::array<char, 256> buffer{};
+    ssize_t size = 0;
+    while ((size = recv(connection, buffer.data(), buffer.size(), 0)) > 0) {
+      requests_.emplace_back(buffer.data(), static_cast<size_t>(size));
+      const std::string reply = reply_(requests_.back());
+      for (size_t sent = 0; sent < reply.size();) {
+        const ssize_t written = send(connection, reply.data() + sent, reply.size() - sent, kSendFlags);
+        if (written <= 0) {
+          break;
+        }
+        sent += static_cast<size_t>(written);
+      }
+    }
+    close(connection);
+  }
+
+  LoopbackListener loopback_;
+  std::function<std::string(const std::string&)> reply_;
+  std::vector<std::string> requests_;
+  std::thread thread_;
+};
+
+TEST_F(CliConstantsTest, InteractiveSessionSurvivesADumpSaveThatOutlastsItsTimeout) {
+  ReplyingServer server([](const std::string& request) -> std::string {
+    if (request.rfind("DUMP SAVE", 0) == 0) {
+      return "OK DUMP_STARTED a.dmp\r\n";
+    }
+    if (request.rfind("DUMP STATUS", 0) == 0) {
+      return "OK DUMP_STATUS\r\nstatus: SAVING\r\nfilepath: a.dmp\r\nEND\r\n";
+    }
+    return "OK COUNT 7\r\n";
+  });
+  std::string output;
+  std::string diagnostics;
+  int status = -1;
+  {
+    Config config;
+    config.port = server.port();
+    config.dump_save_timeout_ms = 50;
+    MygramClient client(config);
+    ASSERT_TRUE(client.Connect());
+    StdinRedirect input("DUMP SAVE a.dmp\nCOUNT t x\nexit\n");
+    StdoutCapture stdout_capture;
+    StderrCapture stderr_capture;
+    status = client.RunInteractive();
+    output = stdout_capture.GetOutput();
+    diagnostics = stderr_capture.GetOutput();
+  }
+  EXPECT_EQ(server.Join().back(), "COUNT t x\r\n");
+  EXPECT_EQ(status, 0);
+  EXPECT_NE(output.find('7'), std::string::npos) << output;
+  EXPECT_NE(diagnostics.find("SERVER_TIMEOUT"), std::string::npos) << diagnostics;
+  EXPECT_EQ(diagnostics.find("Connection to server lost"), std::string::npos) << diagnostics;
+}
+
+TEST_F(CliConstantsTest, InteractiveSessionFailsWhenAnOversizedReplyEndsTheConnection) {
+  ReplyingServer server(
+      [](const std::string&) { return std::string(mygramdb::client::ClientConfig{}.max_response_bytes + 1, 'x'); });
+  std::string diagnostics;
+  int status = -1;
+  {
+    Config config;
+    config.port = server.port();
+    MygramClient client(config);
+    ASSERT_TRUE(client.Connect());
+    StdinRedirect input("INFO\nexit\n");
+    StderrCapture capture;
+    status = client.RunInteractive();
+    diagnostics = capture.GetOutput();
+  }
+  EXPECT_EQ(status, 1);
+  EXPECT_NE(diagnostics.find("max_response_bytes"), std::string::npos) << diagnostics;
+  EXPECT_NE(diagnostics.find("Connection to server lost"), std::string::npos) << diagnostics;
 }
 
 TEST_F(CliConstantsTest, InteractiveLinesAreCleanedLikeArguments) {
