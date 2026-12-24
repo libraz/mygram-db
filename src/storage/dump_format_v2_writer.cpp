@@ -17,6 +17,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "storage/dump_file_writer.h"
 #include "storage/dump_format_internal.h"
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v1_internal.h"
@@ -382,24 +383,8 @@ Expected<void, Error> WriteDumpV2(
     const DumpStatistics* stats, const std::unordered_map<std::string, TableStatistics>* table_stats,
     const DumpTableProgressCallback& table_progress_callback, const RestoreLimits& restore_limits,
     std::string_view source_server_uuid, const DumpCancellationCallback& cancelled) {
-  if (gtid.size() > kMaxGtidLength) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
-                                    "V2 GTID length exceeds maximum allowed " + std::to_string(kMaxGtidLength)));
-  }
-  if (table_contexts.size() > dump_format_limits::config::kMaxTableCount) {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kStorageDumpWriteError, "Serialized table context count " +
-                                                         std::to_string(table_contexts.size()) + " exceeds maximum " +
-                                                         std::to_string(dump_format_limits::config::kMaxTableCount)));
-  }
-  for (const auto& [table_name, context] : table_contexts) {
-    (void)context;
-    if (table_name.size() > dump_format_limits::container::kMaxTableContextNameLength) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
-                                      "Table context name length " + std::to_string(table_name.size()) +
-                                          " exceeds maximum " +
-                                          std::to_string(dump_format_limits::container::kMaxTableContextNameLength)));
-    }
+  if (auto result = dump_internal::ValidateDumpInputs(gtid, table_contexts, "V2"); !result) {
+    return result;
   }
   if (restore_limits.memory_budget_bytes == 0 || restore_limits.max_section_bytes == 0) {
     return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,

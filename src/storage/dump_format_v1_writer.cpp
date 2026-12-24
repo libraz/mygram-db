@@ -16,6 +16,7 @@
 #include <unordered_map>
 
 #include "server/log_field_names.h"
+#include "storage/dump_file_writer.h"
 #include "storage/dump_format_internal.h"
 #include "storage/dump_format_v1.h"
 #include "storage/dump_format_v1_internal.h"
@@ -83,27 +84,8 @@ Expected<void, Error> WriteDumpV1(
     const std::string& filepath, const std::string& gtid, const config::Config& config,
     const std::unordered_map<std::string, std::pair<index::Index*, DocumentStore*>>& table_contexts,
     const DumpStatistics* stats, const std::unordered_map<std::string, TableStatistics>* table_stats) {
-  // Reject an over-length GTID before any byte reaches the filesystem: the
-  // reader enforces the same bound, so writing one would produce a dump that
-  // can never be loaded back.
-  if (gtid.size() > kMaxGtidLength) {
-    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
-                                    "V1 GTID length exceeds maximum allowed " + std::to_string(kMaxGtidLength)));
-  }
-  if (table_contexts.size() > dump_format_limits::config::kMaxTableCount) {
-    return MakeUnexpected(
-        MakeError(ErrorCode::kStorageDumpWriteError, "Serialized table context count " +
-                                                         std::to_string(table_contexts.size()) + " exceeds maximum " +
-                                                         std::to_string(dump_format_limits::config::kMaxTableCount)));
-  }
-  for (const auto& [table_name, context] : table_contexts) {
-    (void)context;
-    if (table_name.size() > dump_format_limits::container::kMaxTableContextNameLength) {
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError,
-                                      "Table context name length " + std::to_string(table_name.size()) +
-                                          " exceeds maximum " +
-                                          std::to_string(dump_format_limits::container::kMaxTableContextNameLength)));
-    }
+  if (auto result = dump_internal::ValidateDumpInputs(gtid, table_contexts, "V1"); !result) {
+    return result;
   }
 
   // Atomic write strategy:
