@@ -8,6 +8,8 @@ which is how a nesting or term-count limit silently disappears.
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from lib.protocol import (
@@ -18,6 +20,7 @@ from lib.protocol import (
     parse_search_results,
 )
 from lib.raw_socket import raw_tcp_exchange
+from lib.wait import wait_until_gte
 
 # Deepest parenthesis nesting the expression parser accepts.
 MAX_NESTING_DEPTH = 32
@@ -86,6 +89,39 @@ class TestQueryFuzzing:
             self._exchange(mygramdb, "SEARCH testdb.articles ()"),
             code=3010,
         )
+
+    def test_quoted_empty_parentheses_are_text(self, mysql, mygramdb, seed_data):
+        """Quoted parentheses find the rows that contain them, and only those."""
+        marker = f"emptyparen_{uuid.uuid4().hex[:8]}"
+        common = {"status": 1, "category": "tech", "enabled": 1}
+        mysql.insert_rows(
+            "articles",
+            [
+                {"title": f"{marker} with", "content": f"{marker} calls main() once", **common},
+                {
+                    "title": f"{marker} without",
+                    "content": f"{marker} calls ( main ) once",
+                    **common,
+                },
+            ],
+        )
+        ids = {
+            row["title"].rsplit(" ", 1)[1]: row["id"]
+            for row in mysql.execute(
+                "SELECT id, title FROM articles WHERE title LIKE %s", (f"{marker}%",)
+            )
+        }
+        wait_until_gte(
+            lambda: mygramdb.count("testdb.articles", marker),
+            minimum=2,
+            timeout=10,
+            interval=0.5,
+            description="rows with and without empty parentheses",
+        )
+
+        result = parse_search_results(self._exchange(mygramdb, 'SEARCH testdb.articles "()"'))
+        assert ids["with"] in result.ids
+        assert ids["without"] not in result.ids
 
     def test_only_operators_no_terms(self, mygramdb, seed_data):
         """Operators with no operand are a boolean expression error."""
