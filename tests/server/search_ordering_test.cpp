@@ -132,7 +132,7 @@ TEST(SearchTopNOptimizationTest, ExplicitSemanticsFlagPreservesPostFilteredResul
 
   auto term_infos = GenerateTermInfos({query.search_text}, &index, 2, 0, false);
   std::vector<storage::DocId> post_filtered_results{doc_ids.front()};
-  const auto expected = post_filtered_results;
+  const std::vector<storage::DocId> expected{doc_ids.front()};
 
   config::Config config;
   config.memory.verify_text = "off";
@@ -267,7 +267,7 @@ TEST(SearchTopNOptimizationTest, CacheHitFuzzyQueryIsNotEligibleForTheSlice) {
 
   std::vector<SearchTermInfo> empty_term_infos;
   std::vector<storage::DocId> results{*doc_id};
-  const auto expected = results;
+  const std::vector<storage::DocId> expected{*doc_id};
 
   config::Config config;
   config.memory.verify_text = "off";
@@ -297,7 +297,7 @@ TEST(SearchTopNOptimizationTest, CacheHitWithSynonymDictConfiguredIsNotEligibleF
 
   std::vector<SearchTermInfo> empty_term_infos;
   std::vector<storage::DocId> results{*doc_id};
-  const auto expected = results;
+  const std::vector<storage::DocId> expected{*doc_id};
 
   config::Config config;
   config.memory.verify_text = "off";
