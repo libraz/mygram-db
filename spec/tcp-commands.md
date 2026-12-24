@@ -1439,7 +1439,7 @@ forwards the underlying error unchanged, so the code can come from any of:
 - Any metadata query `Start` issues before the stream opens
   (`Connection::IsGTIDModeEnabled`, `Connection::ValidateUniqueColumn`,
   `DDLSchemaValidator::Capture` in `src/mysql/ddl_schema_validator.cpp`). A failing statement
-  is classified by `internal::ClassifyQueryErrorCode` (`src/mysql/connection.cpp`) into
+  is classified by `internal::ClassifyQueryErrorCode` (`src/mysql/connection_errors.cpp`) into
   `2009`, `2010`, `2002`, `2001`, or `7` (`kPermissionDenied`) when the replication user lacks
   a required grant; the callers additionally raise `2001`, `2010`, `2011` and `2012` on results
   they can read but not accept.
