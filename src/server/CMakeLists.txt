@@ -2,6 +2,7 @@ add_library(mygramdb_server STATIC
   tcp_server.cpp
   http_server.cpp
   search_pipeline.cpp
+  search_terms.cpp
   search_filters.cpp
   thread_pool.cpp
   server_stats.cpp

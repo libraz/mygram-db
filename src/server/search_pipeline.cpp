@@ -30,6 +30,7 @@
 #include "query/result_sorter.h"
 #include "query/substring_search.h"
 #include "query/synonym_dictionary.h"
+#include "server/search_pipeline_internal.h"
 #include "server/server_types.h"
 #include "storage/filter_index.h"
 #include "utils/constants.h"
@@ -39,6 +40,19 @@
 
 namespace mygramdb::server::search_pipeline {
 
+using internal::EstimateSynonymGroupPostingSizes;
+using internal::EstimateTermInfoPostingSize;
+using internal::EstimateTermInfoPostingSizes;
+using internal::ExpandNormalizedTermWithSynonyms;
+using internal::FlattenSynonymVariants;
+using internal::GenerateTermInfoNgrams;
+using internal::GenerateTermsWithSynonymsNgrams;
+using internal::GenerateUniqueTermInfoLookup;
+using internal::HasInvalidUtf8SearchTerm;
+using internal::PopulateTermDocumentFrequency;
+using internal::SelectTermInfos;
+using internal::TermExpansionSynonyms;
+using internal::TermInfoLookup;
 using mygram::utils::Error;
 using mygram::utils::ErrorCode;
 using mygram::utils::Expected;
@@ -149,16 +163,6 @@ bool RequiresExactTextForHybridFragments(const std::vector<std::string>& terms, 
     }
   }
   return false;
-}
-
-/// Every variant of every group. The verify_text mode and the hybrid-fragment guard are decided on
-/// these wherever synonyms are expanded, whichever path executes the query.
-std::vector<std::string> FlattenSynonymVariants(const std::vector<SynonymTermGroup>& groups) {
-  std::vector<std::string> variants;
-  for (const auto& group : groups) {
-    variants.insert(variants.end(), group.normalized_terms.begin(), group.normalized_terms.end());
-  }
-  return variants;
 }
 
 bool ContainsBooleanSyntax(const std::string& search_text) {
@@ -681,17 +685,6 @@ std::vector<storage::DocId> FuzzyTermDocuments(const SearchTermInfo& term_info, 
   return current_index->SearchByThreshold(term_info.ngrams, threshold);
 }
 
-/// Synonym dictionary terms are expanded with, positive and NOT alike. FUZZY
-/// takes precedence over synonyms on every path.
-const query::SynonymDictionary* TermExpansionSynonyms(const query::SynonymDictionary* synonym_dict, bool fuzzy) {
-  return fuzzy ? nullptr : synonym_dict;
-}
-
-SynonymTermGroup ExpandNormalizedTermWithSynonyms(std::string_view normalized,
-                                                  const query::SynonymDictionary* synonym_dict,
-                                                  index::Index* current_index, int ngram_size, int kanji_ngram_size,
-                                                  bool cross_boundary_ngrams);
-
 /// Decide whether NOT terms must be confirmed against stored text, using the
 /// same verification policy the positive terms of the path are judged by.
 bool ShouldVerifyExclusions(const config::Config* full_config, const std::vector<std::string>& positive_terms,
@@ -764,159 +757,6 @@ query::Query BuildCanonicalCacheQuery(const query::Query& query, const FullPipel
 
   return cache_query;
 }
-
-namespace {
-
-bool HasInvalidUtf8SearchTerm(const query::Query& query) {
-  if (!query.search_text.empty() && !mygram::utils::IsValidUtf8(query.search_text)) {
-    return true;
-  }
-  for (const auto& term : query.and_terms) {
-    if (!mygram::utils::IsValidUtf8(term)) {
-      return true;
-    }
-  }
-  for (const auto& term : query.not_terms) {
-    if (!mygram::utils::IsValidUtf8(term)) {
-      return true;
-    }
-  }
-  return false;
-}
-
-void PopulateTermDocumentFrequency(SearchTermInfo& term_info, index::Index* current_index,
-                                   const storage::DocumentStore* current_doc_store) {
-  term_info.term_doc_freq = 0;
-  term_info.term_doc_freq_computed = current_doc_store != nullptr;
-  if (current_doc_store == nullptr) {
-    return;
-  }
-  if (term_info.ngrams.empty()) {
-    // The same scan answers such a term, so its frequency counts the documents it matched.
-    term_info.scanned_docs = std::make_shared<const std::vector<storage::DocId>>(
-        query::SearchNormalizedSubstring(term_info.normalized_term, *current_doc_store));
-    term_info.term_doc_freq = term_info.scanned_docs->size();
-    return;
-  }
-  if (term_info.estimated_size == 0 || term_info.estimated_size == std::numeric_limits<size_t>::max()) {
-    return;
-  }
-
-  // Every n-gram candidate has to be inspected to get an exact frequency, but
-  // materializing all of their texts at once would copy a large fraction of the
-  // corpus for a common term.
-  const auto candidates = current_index->SearchAnd(term_info.ngrams);
-  uint64_t matching = 0;
-  current_doc_store->VisitNormalizedTextsFor(
-      candidates, storage::DocumentStore::kSelectedNormalizedTextChunkSize,
-      [&](size_t /*index*/, storage::DocId /*doc_id*/, const std::string* text) {
-        if (text != nullptr && query::ContainsBytes(*text, term_info.normalized_term)) {
-          ++matching;
-        }
-        return true;
-      });
-  term_info.term_doc_freq = matching;
-}
-
-SearchTermInfo GenerateTermInfoNgrams(const std::string& search_term, index::Index* current_index, int ngram_size,
-                                      int kanji_ngram_size, bool cross_boundary_ngrams) {
-  std::string normalized = current_index->NormalizeText(search_term);
-  auto ngrams = mygram::utils::GenerateQueryNgrams(normalized, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
-  mygram::utils::DeduplicateSorted(ngrams);
-  return {std::move(ngrams), std::numeric_limits<size_t>::max(), 0, std::move(normalized), false};
-}
-
-std::vector<SearchTermInfo> GenerateTermInfoNgrams(const std::vector<std::string>& search_terms,
-                                                   index::Index* current_index, int ngram_size, int kanji_ngram_size,
-                                                   bool cross_boundary_ngrams) {
-  std::vector<SearchTermInfo> term_infos;
-  term_infos.reserve(search_terms.size());
-  for (const auto& search_term : search_terms) {
-    term_infos.push_back(
-        GenerateTermInfoNgrams(search_term, current_index, ngram_size, kanji_ngram_size, cross_boundary_ngrams));
-  }
-  return term_infos;
-}
-
-void EstimateTermInfoPostingSize(SearchTermInfo& term_info, index::Index* current_index) {
-  size_t min_size = std::numeric_limits<size_t>::max();
-  for (const auto& ngram : term_info.ngrams) {
-    const uint64_t posting_size = current_index->EstimatePostingSize(ngram);
-    if (posting_size == 0) {
-      min_size = 0;
-      break;
-    }
-    min_size = std::min(min_size, static_cast<size_t>(posting_size));
-  }
-  term_info.estimated_size = min_size;
-}
-
-void EstimateTermInfoPostingSizes(std::vector<SearchTermInfo>& term_infos, index::Index* current_index) {
-  for (auto& term_info : term_infos) {
-    EstimateTermInfoPostingSize(term_info, current_index);
-  }
-}
-
-}  // namespace
-
-std::vector<SearchTermInfo> GenerateTermInfos(const std::vector<std::string>& search_terms, index::Index* current_index,
-                                              int ngram_size, int kanji_ngram_size, bool cross_boundary_ngrams,
-                                              bool compute_term_doc_freq,
-                                              const storage::DocumentStore* current_doc_store) {
-  auto term_infos =
-      GenerateTermInfoNgrams(search_terms, current_index, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
-  EstimateTermInfoPostingSizes(term_infos, current_index);
-  for (auto& term_info : term_infos) {
-    if (compute_term_doc_freq) {
-      PopulateTermDocumentFrequency(term_info, current_index, current_doc_store);
-    }
-  }
-  return term_infos;
-}
-
-namespace {
-
-using TermInfoLookup = std::unordered_map<std::string, SearchTermInfo>;
-
-TermInfoLookup GenerateUniqueTermInfoLookup(const std::vector<std::string>& terms, index::Index* current_index,
-                                            int ngram_size, int kanji_ngram_size, bool cross_boundary_ngrams,
-                                            bool estimate_posting_sizes = true) {
-  std::vector<std::string> unique_terms;
-  unique_terms.reserve(terms.size());
-  std::unordered_set<std::string> seen;
-  seen.reserve(terms.size());
-  for (const auto& term : terms) {
-    if (seen.insert(term).second) {
-      unique_terms.push_back(term);
-    }
-  }
-
-  auto unique_infos =
-      GenerateTermInfoNgrams(unique_terms, current_index, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
-  if (estimate_posting_sizes) {
-    EstimateTermInfoPostingSizes(unique_infos, current_index);
-  }
-  TermInfoLookup lookup;
-  lookup.reserve(unique_terms.size());
-  for (size_t i = 0; i < unique_terms.size(); ++i) {
-    lookup.emplace(std::move(unique_terms[i]), std::move(unique_infos[i]));
-  }
-  return lookup;
-}
-
-std::vector<SearchTermInfo> SelectTermInfos(const std::vector<std::string>& terms, const TermInfoLookup& lookup) {
-  std::vector<SearchTermInfo> selected;
-  selected.reserve(terms.size());
-  for (const auto& term : terms) {
-    auto info_iter = lookup.find(term);
-    if (info_iter != lookup.end()) {
-      selected.push_back(info_iter->second);
-    }
-  }
-  return selected;
-}
-
-}  // namespace
 
 TopNOptimizationResult ApplySearchTopNOptimization(
     const query::Query& query, index::Index* current_index, storage::DocumentStore* current_doc_store,
@@ -1531,65 +1371,6 @@ size_t CacheStaleSampleSize(size_t result_count) {
   constexpr size_t kCacheStaleSampleDivisor = 10;
   const size_t proportional_samples = std::max(kCacheStaleMinSamples, result_count / kCacheStaleSampleDivisor);
   return std::min(result_count, std::min(kCacheStaleMaxSamples, proportional_samples));
-}
-
-namespace {
-
-SynonymTermGroup GenerateNormalizedTermWithSynonymsNgrams(std::string_view normalized,
-                                                          const query::SynonymDictionary* synonym_dict, int ngram_size,
-                                                          int kanji_ngram_size, bool cross_boundary_ngrams) {
-  SynonymTermGroup group;
-  auto synonyms = synonym_dict->Expand(std::string(normalized));
-
-  for (const auto& synonym : synonyms) {
-    auto ngrams = mygram::utils::GenerateQueryNgrams(synonym, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
-    mygram::utils::DeduplicateSorted(ngrams);
-    group.variants.push_back({std::move(ngrams), std::numeric_limits<size_t>::max(), 0, synonym, false});
-    group.normalized_terms.push_back(synonym);
-  }
-  return group;
-}
-
-std::vector<SynonymTermGroup> GenerateTermsWithSynonymsNgrams(const std::vector<std::string>& search_terms,
-                                                              const query::SynonymDictionary* synonym_dict,
-                                                              index::Index* current_index, int ngram_size,
-                                                              int kanji_ngram_size, bool cross_boundary_ngrams) {
-  std::vector<SynonymTermGroup> groups;
-  groups.reserve(search_terms.size());
-  for (const auto& term : search_terms) {
-    const std::string normalized = current_index->NormalizeText(term);
-    groups.push_back(GenerateNormalizedTermWithSynonymsNgrams(normalized, synonym_dict, ngram_size, kanji_ngram_size,
-                                                              cross_boundary_ngrams));
-  }
-  return groups;
-}
-
-void EstimateSynonymGroupPostingSizes(SynonymTermGroup& group, index::Index* current_index) {
-  EstimateTermInfoPostingSizes(group.variants, current_index);
-}
-
-SynonymTermGroup ExpandNormalizedTermWithSynonyms(std::string_view normalized,
-                                                  const query::SynonymDictionary* synonym_dict,
-                                                  index::Index* current_index, int ngram_size, int kanji_ngram_size,
-                                                  bool cross_boundary_ngrams) {
-  auto group = GenerateNormalizedTermWithSynonymsNgrams(normalized, synonym_dict, ngram_size, kanji_ngram_size,
-                                                        cross_boundary_ngrams);
-  EstimateSynonymGroupPostingSizes(group, current_index);
-  return group;
-}
-
-}  // namespace
-
-std::vector<SynonymTermGroup> ExpandTermsWithSynonyms(const std::vector<std::string>& search_terms,
-                                                      const query::SynonymDictionary* synonym_dict,
-                                                      index::Index* current_index, int ngram_size, int kanji_ngram_size,
-                                                      bool cross_boundary_ngrams) {
-  auto groups = GenerateTermsWithSynonymsNgrams(search_terms, synonym_dict, current_index, ngram_size, kanji_ngram_size,
-                                                cross_boundary_ngrams);
-  for (auto& group : groups) {
-    EstimateSynonymGroupPostingSizes(group, current_index);
-  }
-  return groups;
 }
 
 SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const query::QueryNode& ast,
