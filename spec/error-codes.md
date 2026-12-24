@@ -17,7 +17,7 @@ This file is normative for MygramDB's error-code surface. It describes what the 
 | 8000-8999 | Cache | 5 |
 | **Total** | | **129** |
 
-Of the 129 defined codes, 108 have at least one construction site in `src/` and 21 have none.
+A defined code with no construction site in `src/` is marked `unreferenced` in the registry; [Known divergences](#known-divergences) lists them all.
 
 The enumerator names below are C++ identifiers (`mygramdb::utils::ErrorCode`). No surface transmits the name — only the unsigned 16-bit number travels over TCP, HTTP, and the C ABI.
 
@@ -379,4 +379,4 @@ Factual observations about the current behaviour.
 
 - **No duplicate numeric values.** All 129 enumerators have distinct values. Three numbers inside allocated ranges are unassigned: 4009, 6009, and 6022.
 
-- **19 codes are defined but never constructed:** 10, 2022, 3002, 3003, 3004, 3011, 4001, 4005, 4006, 5006, 5007, 6002, 6003, 6004, 6005, 6006, 6008, 6024, 8000. All except 2022 and 6024 appear in `tests/utils/error_test.cpp`, which asserts their `ErrorCodeToString` text; none has a production construction site.
+- **Some codes are defined but never constructed:** 3, 10, 2022, 3002, 3003, 3004, 3011, 4001, 4005, 4006, 5006, 5007, 6002, 6003, 6004, 6005, 6006, 6008, 6024, 8000. All except 2022 and 6024 appear in `tests/utils/error_test.cpp`, which asserts their `ErrorCodeToString` text; none has a production construction site.
