@@ -293,6 +293,21 @@ mygramdb_add_split_gtests(cache_admission_test
     CacheAdmissionTest.ExpiredResidentIsReplacedAndCountedOnce
 )
 
+# Separate binary: it replaces the global operator new
+add_executable(cache_allocation_failure_test
+  cache_allocation_failure_test.cpp
+)
+
+target_link_libraries(cache_allocation_failure_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+gtest_discover_tests(cache_allocation_failure_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # InvalidationQueue test
 add_executable(invalidation_queue_test
   invalidation_queue_test.cpp

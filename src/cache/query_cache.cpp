@@ -11,6 +11,7 @@
 #include <iterator>
 
 #include "utils/constants.h"
+#include "utils/fd_guard.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::cache {
@@ -362,8 +363,10 @@ bool QueryCache::InsertPrepared(const CacheKey& key, PreparedPayload payload, co
     return false;
   }
 
-  // Entries evicted to make room fire their callbacks after mutex_ is released.
+  // Entries evicted to make room fire their callbacks after mutex_ is released, also when the insert fails:
+  // they are gone from cache_map_ and InvalidationManager must learn about them.
   std::vector<CacheEntryIdentity> evicted_entries;
+  const auto report_evicted = mygramdb::utils::ScopeGuard([&]() { FireEvictionCallback(evicted_entries); });
 
   {
     // Exclusive lock for write
@@ -382,11 +385,6 @@ bool QueryCache::InsertPrepared(const CacheKey& key, PreparedPayload payload, co
     // Evict entries if needed
     if (total_memory_bytes_ + entry_memory > max_memory_bytes_) {
       if (!EvictForSpace(entry_memory, &evicted_entries)) {
-        // Fire callbacks for whatever was evicted before we bailed out — those
-        // entries are gone from cache_map_ and InvalidationManager must learn
-        // about them regardless of whether the new insert succeeded.
-        lock.unlock();
-        FireEvictionCallback(evicted_entries);
         return false;
       }
     }
@@ -399,24 +397,22 @@ bool QueryCache::InsertPrepared(const CacheKey& key, PreparedPayload payload, co
     temp_entry.metadata.created_at = std::chrono::steady_clock::now();
     temp_entry.metadata.last_accessed = temp_entry.metadata.created_at;
     temp_entry.invalidated.store(false);
-    const std::string table_name = temp_entry.metadata.table;
 
-    // Insert into LRU list (front = most recent)
+    // The entry itself goes in last: one left behind by a failed allocation would be served without a registration.
+    auto unlist = mygramdb::utils::ScopeGuard([&]() { RemoveTableIndexEntryLocked(key, metadata.table); });
+    table_to_cache_keys_[metadata.table].insert(key);
+    // Front = most recent
     lru_list_.push_front(key);
-    auto lru_it = lru_list_.begin();
-
-    // Insert into cache map using emplace to avoid copy
-    cache_map_.emplace(key, std::make_pair(std::move(temp_entry), lru_it));
-    table_to_cache_keys_[table_name].insert(key);
+    auto unlink = mygramdb::utils::ScopeGuard([&]() { lru_list_.pop_front(); });
+    cache_map_.emplace(key, std::make_pair(std::move(temp_entry), lru_list_.begin()));
+    unlink.Release();
+    unlist.Release();
 
     // Update memory tracking
     total_memory_bytes_ += entry_memory;
     stats_.current_entries++;
     stats_.current_memory_bytes = total_memory_bytes_;
   }
-
-  // Callbacks take InvalidationManager::mutex_, so they fire after mutex_ is released.
-  FireEvictionCallback(evicted_entries);
 
   return true;
 }
@@ -584,6 +580,7 @@ size_t QueryCache::MemoryUsage() const {
 
 size_t QueryCache::EvictBatch(std::optional<CacheEntryIdentity> protected_identity) {
   std::vector<CacheEntryIdentity> evicted_entries;
+  const auto report_evicted = mygramdb::utils::ScopeGuard([&]() { FireEvictionCallback(evicted_entries); });
   {
     std::unique_lock lock(mutex_);
     size_t removed_count = 0;
@@ -613,7 +610,6 @@ size_t QueryCache::EvictBatch(std::optional<CacheEntryIdentity> protected_identi
     }
     stats_.current_memory_bytes = total_memory_bytes_;
   }
-  FireEvictionCallback(evicted_entries);
   return evicted_entries.size();
 }
 

@@ -1,0 +1,195 @@
+/**
+ * @file cache_allocation_failure_test.cpp
+ * @brief Running out of memory while a result is stored leaves the cache consistent
+ *
+ * Built as its own binary because it replaces the global operator new.
+ */
+
+#include <gtest/gtest.h>
+
+#include <cstddef>
+#include <cstdint>
+#include <cstdlib>
+#include <new>
+#include <optional>
+#include <string>
+#include <utility>
+#include <vector>
+
+#include "cache/cache_entry.h"
+#include "cache/cache_key.h"
+#include "cache/cache_manager.h"
+#include "cache/query_cache.h"
+#include "cache_test_fixtures.h"
+#include "config/config.h"
+
+namespace {
+
+/// Allocations this thread may still make before exactly one fails; negative never fails.
+thread_local int64_t t_allowance = -1;
+
+}  // namespace
+
+// NOLINTBEGIN(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+void* operator new(std::size_t size) {
+  if (t_allowance >= 0 && t_allowance-- == 0) {
+    throw std::bad_alloc();
+  }
+  void* memory = std::malloc(size == 0 ? 1 : size);
+  if (memory == nullptr) {
+    throw std::bad_alloc();
+  }
+  return memory;
+}
+
+void operator delete(void* memory) noexcept {
+  std::free(memory);
+}
+
+void operator delete(void* memory, std::size_t /*size*/) noexcept {
+  std::free(memory);
+}
+// NOLINTEND(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
+
+namespace mygramdb::cache {
+namespace {
+
+/// Runs @p action with its allocation number @p failing refused. Returns whether the action got that far.
+template <typename Action>
+bool RunWithFailingAllocation(int64_t failing, Action&& action) {
+  t_allowance = failing;
+  try {
+    action();
+  } catch (const std::bad_alloc&) {
+    // What it left behind is what the tests look at.
+  }
+  const bool reached = t_allowance < 0;
+  t_allowance = -1;
+  return reached;
+}
+
+CacheMetadata PostsMetadata(uint64_t generation) {
+  CacheMetadata metadata;
+  metadata.table = "posts";
+  metadata.ngrams = {"foo"};
+  metadata.entry_generation = generation;
+  return metadata;
+}
+
+}  // namespace
+
+TEST(CacheAllocationFailureTest, AStoredResultIsAlwaysInvalidatedByARowChange) {
+  config::CacheConfig config;
+  config.enabled = true;
+  config.max_memory_bytes = 1024 * 1024;
+  config.min_query_cost_ms = 0.0;
+  config.ttl_seconds = 0;
+  const auto query = CreateQuery("posts", "foobar");
+
+  int64_t failing = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    CacheManager manager(config, CreateTestNgramConfigs());
+    auto pending = manager.BeginInsert(query, {"foo", "oob", "oba", "bar"}, 3, 2, true);
+    ASSERT_TRUE(pending.has_value());
+    reached = RunWithFailingAllocation(failing,
+                                       [&] { manager.InsertIfPending(std::move(*pending), query, {1, 2, 3}, 10.0); });
+    pending.reset();
+
+    manager.Invalidate("posts", "", "foobar", false);
+    EXPECT_FALSE(manager.Lookup(query).has_value()) << "the result outlived its registration";
+  }
+  EXPECT_GT(failing, 10);
+}
+
+TEST(CacheAllocationFailureTest, AFailedInsertLeavesNoTraceAndCanBeRepeated) {
+  const CacheKey key = CacheKeyGenerator::Generate("repeated");
+  // An emptied cache keeps its hash table arrays, so "nothing left behind" is what a clean insert leaves.
+  size_t emptied_bytes = 0;
+  {
+    QueryCache cache(1024 * 1024, 0.0);
+    ASSERT_TRUE(cache.Insert(key, {1, 2, 3}, PostsMetadata(1), 10.0));
+    cache.ClearTable("posts");
+    emptied_bytes = cache.MemoryUsage();
+  }
+
+  int64_t failing = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    QueryCache cache(1024 * 1024, 0.0);
+    bool inserted = false;
+    reached =
+        RunWithFailingAllocation(failing, [&] { inserted = cache.Insert(key, {1, 2, 3}, PostsMetadata(1), 10.0); });
+    if (!inserted) {
+      const auto stats = cache.GetStatistics();
+      EXPECT_EQ(stats.current_entries, 0U);
+      EXPECT_EQ(stats.current_memory_bytes, 0U);
+      EXPECT_FALSE(cache.Lookup(key).has_value());
+      EXPECT_LE(cache.MemoryUsage(), emptied_bytes);
+      ASSERT_TRUE(cache.Insert(key, {1, 2, 3}, PostsMetadata(2), 10.0));
+    }
+    EXPECT_TRUE(cache.Lookup(key).has_value());
+    cache.ClearTable("posts");
+    EXPECT_EQ(cache.GetStatistics().current_entries, 0U);
+    EXPECT_EQ(cache.MemoryUsage(), emptied_bytes);
+  }
+  EXPECT_GT(failing, 5);
+}
+
+TEST(CacheAllocationFailureTest, EveryEvictedEntryIsReportedWhenTheInsertFails) {
+  constexpr size_t kBudget = 4096;
+  int64_t failing = 0;
+  size_t failures_after_eviction = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    QueryCache cache(kBudget, 0.0);
+    size_t reported = 0;
+    cache.SetEvictionCallback(
+        [&reported](const std::vector<CacheEntryIdentity>& entries) { reported += entries.size(); });
+    uint64_t stored = 0;
+    while (reported == 0) {
+      ++stored;
+      ASSERT_TRUE(
+          cache.Insert(CacheKeyGenerator::Generate(std::to_string(stored)), {1, 2, 3}, PostsMetadata(stored), 10.0));
+    }
+
+    // The cache is full now: some of the next inserts evict again, and each of them may fail.
+    for (int next = 0; next < 4; ++next) {
+      const uint64_t evicted_before = cache.GetStatistics().evictions;
+      const uint64_t generation = ++stored;
+      const CacheKey key = CacheKeyGenerator::Generate(std::to_string(generation));
+      bool inserted = false;
+      const bool failed = RunWithFailingAllocation(
+          failing, [&] { inserted = cache.Insert(key, {1, 2, 3}, PostsMetadata(generation), 10.0); });
+      reached = next == 0 ? failed : (reached || failed);
+      if (!inserted && cache.GetStatistics().evictions > evicted_before) {
+        ++failures_after_eviction;
+      }
+      EXPECT_EQ(reported, cache.GetStatistics().evictions) << "an evicted entry keeps its registration";
+    }
+  }
+  EXPECT_GT(failures_after_eviction, 0U) << "no insert failed after it had evicted";
+}
+
+TEST(CacheAllocationFailureTest, EveryEvictedEntryIsReportedWhenABatchFails) {
+  constexpr size_t kBatchSize = 8;
+  int64_t failing = 0;
+  size_t cut_short = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    QueryCache cache(1024 * 1024, 0.0, 0, true, kBatchSize);
+    size_t reported = 0;
+    cache.SetEvictionCallback(
+        [&reported](const std::vector<CacheEntryIdentity>& entries) { reported += entries.size(); });
+    for (uint64_t id = 1; id <= kBatchSize; ++id) {
+      ASSERT_TRUE(cache.Insert(CacheKeyGenerator::Generate(std::to_string(id)), {1, 2, 3}, PostsMetadata(id), 10.0));
+    }
+    reached = RunWithFailingAllocation(failing, [&] { cache.EvictBatch(std::nullopt); });
+    const uint64_t evicted = cache.GetStatistics().evictions;
+    EXPECT_EQ(reported, evicted) << "an evicted entry keeps its registration";
+    cut_short += evicted > 0 && evicted < kBatchSize ? 1 : 0;
+  }
+  EXPECT_GT(cut_short, 0U) << "no batch failed after its first eviction";
+}
+
+}  // namespace mygramdb::cache
