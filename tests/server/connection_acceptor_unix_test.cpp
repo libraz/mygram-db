@@ -9,15 +9,23 @@
 #include <sys/un.h>
 #include <unistd.h>
 
+#include <array>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
+#include <future>
+#include <mutex>
+#include <string>
 #include <thread>
+#include <vector>
 
+#include "fd_limit.h"
 #include "server/connection_acceptor.h"
 #include "server/server_types.h"
+#include "support/log_capture.h"
 
 namespace mygramdb::server {
 
@@ -247,6 +255,116 @@ TEST_F(ConnectionAcceptorUnixTest, SocketFileRemovedOnStop) {
 
   acceptor.Stop();
   EXPECT_FALSE(std::filesystem::exists(socket_path_));
+}
+
+TEST_F(ConnectionAcceptorUnixTest, StopLeavesTheSocketOfASuccessorIntact) {
+  ServerConfig config;
+  config.unix_socket_path = socket_path_;
+  config.max_connections = 100;
+
+  // The handler holds the accept thread, so Stop() has closed the listener but cannot finish.
+  std::promise<void> handler_entered;
+  std::promise<void> release_handler;
+  ConnectionAcceptor stopping(config);
+  stopping.SetReactorHandler([&](int fd) {
+    handler_entered.set_value();
+    release_handler.get_future().wait();
+    close(fd);
+    return true;
+  });
+  ASSERT_TRUE(stopping.Start().has_value());
+  ASSERT_TRUE(stopping.StartAccepting().has_value());
+  const int client = ConnectToUnixSocket(socket_path_);
+  ASSERT_GE(client, 0) << strerror(errno);
+  handler_entered.get_future().wait();
+  std::thread stopper([&stopping] { stopping.Stop(); });
+
+  bool listener_gone = false;
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (!listener_gone && std::chrono::steady_clock::now() < deadline) {
+    const int probe = ConnectToUnixSocket(socket_path_);
+    listener_gone = probe < 0;
+    if (probe >= 0) {
+      close(probe);
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  }
+
+  ConnectionAcceptor successor(config);
+  const auto started = successor.Start();
+  release_handler.set_value();
+  stopper.join();
+  close(client);
+
+  EXPECT_TRUE(listener_gone);
+  ASSERT_TRUE(started.has_value()) << started.error().to_string();
+  const int late_client = ConnectToUnixSocket(socket_path_);
+  EXPECT_GE(late_client, 0) << "the successor is unreachable: " << strerror(errno);
+  if (late_client >= 0) {
+    close(late_client);
+  }
+  successor.Stop();
+  EXPECT_FALSE(std::filesystem::exists(socket_path_));
+}
+
+TEST_F(ConnectionAcceptorUnixTest, AcceptsWaitingClientsAfterDescriptorExhaustion) {
+  mygramdb::testing::ScopedFdLimit limit;
+  mygramdb::testing::LogCapture capture;
+  ServerConfig config;
+  config.unix_socket_path = socket_path_;
+  config.max_connections = 10;
+  std::mutex held_mutex;
+  std::vector<int> held;
+  const auto held_count = [&]() {
+    std::lock_guard<std::mutex> lock(held_mutex);
+    return held.size();
+  };
+  ConnectionAcceptor acceptor(config);
+  acceptor.SetReactorHandler([&](int fd) {
+    std::lock_guard<std::mutex> lock(held_mutex);
+    held.push_back(fd);
+    return true;
+  });
+  ASSERT_TRUE(acceptor.Start().has_value());
+  ASSERT_TRUE(acceptor.StartAccepting().has_value());
+
+  // Two clients: a waiting accept() may already own a descriptor, which serves the first one.
+  const std::array<int, 2> clients = {socket(AF_UNIX, SOCK_STREAM, 0), socket(AF_UNIX, SOCK_STREAM, 0)};
+  ASSERT_GE(clients[0], 0);
+  ASSERT_GE(clients[1], 0);
+  const int lowest_free = ::dup(clients[0]);
+  ASSERT_GE(lowest_free, 0);
+  close(lowest_free);
+  struct sockaddr_un addr {};
+  addr.sun_family = AF_UNIX;
+  std::strncpy(addr.sun_path, socket_path_.c_str(), sizeof(addr.sun_path) - 1);
+  ASSERT_TRUE(limit.Set(static_cast<rlim_t>(lowest_free)));
+  int failed_connects = 0;
+  for (const int client : clients) {
+    // NOLINTNEXTLINE(cppcoreguidelines-pro-type-reinterpret-cast)
+    failed_connects += connect(client, reinterpret_cast<struct sockaddr*>(&addr), sizeof(addr)) == 0 ? 0 : 1;
+  }
+  std::this_thread::sleep_for(std::chrono::milliseconds(250));  // Two retries, 100 ms apart
+  const size_t held_at_limit = held_count();
+  ASSERT_TRUE(limit.Restore());
+  ASSERT_EQ(failed_connects, 0);
+  EXPECT_LT(held_at_limit, clients.size()) << "the limit did not stop accept()";
+
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (held_count() < clients.size() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+  }
+  EXPECT_EQ(held_count(), clients.size()) << "a waiting client was not accepted after the limit rose";
+  acceptor.Stop();
+  const std::string text = capture.Text();
+  EXPECT_NE(text.find("accept_fd_exhaustion"), std::string::npos) << text;
+  EXPECT_NE(text.find("accept_resumed"), std::string::npos) << text;
+  for (const int fd : clients) {
+    close(fd);
+  }
+  for (const int fd : held) {
+    close(fd);
+  }
 }
 
 TEST_F(ConnectionAcceptorUnixTest, SocketPermissionsAreRestricted) {

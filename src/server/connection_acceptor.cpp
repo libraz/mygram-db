@@ -336,6 +336,15 @@ void ConnectionAcceptor::Stop() {
   }
   stop_cv_.notify_all();
 
+  // Before the listener closes: from then on a successor may replace the file with its own.
+  if (!unix_socket_path_.empty()) {
+    unlink(unix_socket_path_.c_str());
+    mygram::utils::StructuredLog()
+        .Event("unix_socket_removed")
+        .Field(log_fields::kFieldFilepath, unix_socket_path_)
+        .Debug();
+  }
+
   // Close server socket to unblock accept(). Atomically swap the fd out so
   // the accept thread cannot re-use it after we close. Using exchange avoids
   // a load+store race where the accept thread observes the original fd
@@ -355,15 +364,8 @@ void ConnectionAcceptor::Stop() {
   // fire after restart).
   accept_thread_.reset();
 
-  // Remove unix socket file
-  if (!unix_socket_path_.empty()) {
-    unlink(unix_socket_path_.c_str());
-    mygram::utils::StructuredLog()
-        .Event("unix_socket_removed")
-        .Field(log_fields::kFieldFilepath, unix_socket_path_)
-        .Debug();
-    unix_socket_path_.clear();
-  }
+  // Cleared only here because the accept thread reads it.
+  unix_socket_path_.clear();
 
   // active_fds_ is cleared after join() to ensure no accept loop iteration
   // can insert new entries after this point. Do NOT close the fds here: they
