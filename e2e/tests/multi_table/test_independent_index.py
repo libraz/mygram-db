@@ -1,7 +1,5 @@
 """Test multiple table independent indexing."""
 
-import contextlib
-
 import pytest
 
 from lib.wait import wait_until_gte
@@ -43,11 +41,31 @@ class TestIndependentIndex:
         assert product_count == 0, f"Article content found in products index: {product_count}"
 
     def test_independent_counts(self, mysql, mygramdb, seed_data):
-        """Each table should maintain independent document counts."""
-        articles_count = mygramdb.count("testdb.articles", "test")
-        # Products may not be indexed, so just verify no crash
-        with contextlib.suppress(Exception):
-            mygramdb.count("testdb.products", "test")
+        """Each table counts only its own rows."""
+        marker = "independent_count_marker"
+        article = {
+            "title": "Count",
+            "content": marker,
+            "status": 1,
+            "category": "tech",
+            "enabled": 1,
+        }
+        product = {
+            "name": "Count",
+            "description": marker,
+            "status": 1,
+            "category": "tech",
+            "enabled": 1,
+        }
+        mysql.insert_rows("articles", [article, article])
+        mysql.insert_rows("products", [product])
 
-        # Verify articles has data
-        assert articles_count >= 0
+        for table, expected in (("testdb.articles", 2), ("testdb.products", 1)):
+            wait_until_gte(
+                lambda table=table: mygramdb.count(table, marker),
+                minimum=expected,
+                timeout=10,
+                interval=0.5,
+                description=f"{table} rows",
+            )
+            assert mygramdb.count(table, marker) == expected

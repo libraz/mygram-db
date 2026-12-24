@@ -37,18 +37,26 @@ class TestMySQLRestart:
             description="MySQL to restart",
         )
 
-        # Wait for MygramDB to reconnect
-        wait_until(
-            lambda: mygramdb.ping(),
-            timeout=60,
-            interval=2,
-            description="MygramDB to reconnect",
+        # The server answers throughout, so only a new row proves the reconnect.
+        marker = f"rstconn_{uuid.uuid4().hex[:8]}"
+        mysql.insert_rows(
+            "articles",
+            [
+                {
+                    "title": "After Restart",
+                    "content": f"Content with {marker}",
+                    "status": 1,
+                    "category": "tech",
+                    "enabled": 1,
+                }
+            ],
         )
-
-        # Verify MygramDB is functional after reconnect
-        info = mygramdb.info()
-        assert isinstance(info, dict)
-        assert len(info) > 0
+        wait_until(
+            lambda: mygramdb.count("testdb.articles", marker) == 1,
+            timeout=60,
+            interval=1,
+            description="a row written after the restart",
+        )
 
     def test_data_preserved_after_restart(self, mysql, mygramdb, seed_data):
         """Data should be preserved after MySQL restart."""

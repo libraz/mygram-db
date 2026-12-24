@@ -153,15 +153,7 @@ class TestConnectionStress:
                         break
 
                 sock.close()
-                # Count response blocks (rough estimate)
-                decoded = data.decode("utf-8", errors="ignore")
-                # Each INFO response contains multiple lines ending with \r\n
-                response_count = (
-                    decoded.count("total_documents")
-                    or decoded.count("doc_count")
-                    or decoded.count("uptime")
-                )
-                return idx, commands_sent, max(response_count, 1 if decoded else 0)
+                return idx, commands_sent, data.count(b"OK INFO")
             except Exception:
                 return idx, 0, 0
 
@@ -172,8 +164,8 @@ class TestConnectionStress:
 
         total_sent = sum(sent for _, sent, _ in results)
         total_responded = sum(resp for _, _, resp in results)
-        assert total_sent > 0, "No commands were sent"
-        assert total_responded > 0, "No responses received"
+        assert total_sent == 50 * 20
+        assert total_responded == total_sent
         wait_until(
             mygramdb.ping,
             timeout=15,
