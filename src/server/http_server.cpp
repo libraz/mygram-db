@@ -25,11 +25,6 @@
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
-// Fix for httplib missing NI_MAXHOST on some platforms
-#ifndef NI_MAXHOST
-#define NI_MAXHOST 1025
-#endif
-
 using json = nlohmann::json;
 
 namespace mygramdb::server {
