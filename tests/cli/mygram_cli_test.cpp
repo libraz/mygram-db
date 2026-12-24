@@ -208,7 +208,7 @@ TEST_F(CliConstantsTest, WaitReadyRetryableResponses) {
   }};
   for (const auto& test_case : cases) {
     SCOPED_TRACE(test_case.response);
-    EXPECT_EQ(MygramClient::IsWaitReadyRetryableResponse(test_case.response), test_case.expected);
+    EXPECT_EQ(IsWaitReadyRetryableResponse(test_case.response), test_case.expected);
   }
 }
 
@@ -226,7 +226,7 @@ TEST_F(CliConstantsTest, ConnectionFailureClassificationUsesErrorCodes) {
   }};
   for (const auto& [code, expected] : cases) {
     SCOPED_TRACE(static_cast<int>(code));
-    EXPECT_EQ(MygramClient::IsConnectionFailureCode(code), expected);
+    EXPECT_EQ(IsConnectionFailureCode(code), expected);
   }
 }
 
@@ -662,11 +662,11 @@ TEST_F(CliConstantsTest, WaitReadyNeedsOperatorDoesNotAffectSearchRetriesOrSnipp
 }
 
 TEST_F(CliConstantsTest, WaitReadyNeedsOperatorRequiresAnExactReasonLine) {
-  EXPECT_TRUE(MygramClient::IsWaitReadyRetryableResponse("OK INFO\r\nreadiness: not_ready\r\n" +
-                                                         std::string(kNeedsOperatorReasonLine) + " later\r\nEND"));
+  EXPECT_TRUE(IsWaitReadyRetryableResponse("OK INFO\r\nreadiness: not_ready\r\n" +
+                                           std::string(kNeedsOperatorReasonLine) + " later\r\nEND"));
   EXPECT_TRUE(
-      MygramClient::IsWaitReadyRetryableResponse("OK INFO\r\nreadiness: not_ready\r\n"
-                                                 "readiness_reason: Initial load failed and will be retried\r\nEND"));
+      IsWaitReadyRetryableResponse("OK INFO\r\nreadiness: not_ready\r\n"
+                                   "readiness_reason: Initial load failed and will be retried\r\nEND"));
 }
 
 TEST_F(CliConstantsTest, WaitReadySingleProbeFailsOnNotReadyInfo) {
@@ -904,7 +904,7 @@ class CliPrintResponseTest : public ::testing::Test {};
 
 TEST_F(CliPrintResponseTest, SearchResponseWithResults) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK RESULTS 42 101 102 103");
+  PrintResponse("OK RESULTS 42 101 102 103");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("42 results"), std::string::npos);
@@ -916,7 +916,7 @@ TEST_F(CliPrintResponseTest, SearchResponseWithResults) {
 
 TEST_F(CliPrintResponseTest, SearchResponseZeroResults) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK RESULTS 0");
+  PrintResponse("OK RESULTS 0");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("0 results"), std::string::npos);
@@ -925,7 +925,7 @@ TEST_F(CliPrintResponseTest, SearchResponseZeroResults) {
 
 TEST_F(CliPrintResponseTest, SearchResponseSingleResult) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK RESULTS 1 42");
+  PrintResponse("OK RESULTS 1 42");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("1 results"), std::string::npos);
@@ -935,7 +935,7 @@ TEST_F(CliPrintResponseTest, SearchResponseSingleResult) {
 
 TEST_F(CliPrintResponseTest, SearchResponseWithDebugInfo) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK RESULTS 5 1 2 3 4 5\r\n\r\n# DEBUG\r\ntime: 1ms");
+  PrintResponse("OK RESULTS 5 1 2 3 4 5\r\n\r\n# DEBUG\r\ntime: 1ms");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("5 results"), std::string::npos);
@@ -947,7 +947,7 @@ TEST_F(CliPrintResponseTest, SearchResponseWithDebugInfo) {
 
 TEST_F(CliPrintResponseTest, SearchResponseLargeCount) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK RESULTS 1000000 1 2 3 4 5 6 7 8 9 10");
+  PrintResponse("OK RESULTS 1000000 1 2 3 4 5 6 7 8 9 10");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("1000000 results"), std::string::npos);
@@ -956,7 +956,7 @@ TEST_F(CliPrintResponseTest, SearchResponseLargeCount) {
 
 TEST_F(CliPrintResponseTest, SearchResponseWithHighlights) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK RESULTS 2\r\npk1\thello <em>world</em>\r\npk2\tsecond snippet");
+  PrintResponse("OK RESULTS 2\r\npk1\thello <em>world</em>\r\npk2\tsecond snippet");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("2 results"), std::string::npos);
@@ -975,7 +975,7 @@ TEST_F(CliPrintResponseTest, SearchResponseWithHighlights) {
  */
 TEST_F(CliPrintResponseTest, SearchResponseDecodesQuotedPrimaryKeyWithSpace) {
   StdoutCapture capture;
-  MygramClient::PrintResponse(R"(OK RESULTS 2 "a b" plain)");
+  PrintResponse(R"(OK RESULTS 2 "a b" plain)");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("2 results"), std::string::npos);
@@ -986,7 +986,7 @@ TEST_F(CliPrintResponseTest, SearchResponseDecodesQuotedPrimaryKeyWithSpace) {
 
 TEST_F(CliPrintResponseTest, SearchResponseWithHighlightsDecodesQuotedPrimaryKey) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK RESULTS 1\r\n\"a b\"\thello <em>world</em>");
+  PrintResponse("OK RESULTS 1\r\n\"a b\"\thello <em>world</em>");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("1) a b"), std::string::npos);
@@ -999,7 +999,7 @@ TEST_F(CliPrintResponseTest, SearchResponseWithHighlightsDecodesQuotedPrimaryKey
 
 TEST_F(CliPrintResponseTest, CountResponse) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK COUNT 256");
+  PrintResponse("OK COUNT 256");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("(integer) 256"), std::string::npos);
@@ -1007,7 +1007,7 @@ TEST_F(CliPrintResponseTest, CountResponse) {
 
 TEST_F(CliPrintResponseTest, CountResponseZero) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK COUNT 0");
+  PrintResponse("OK COUNT 0");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("(integer) 0"), std::string::npos);
@@ -1015,7 +1015,7 @@ TEST_F(CliPrintResponseTest, CountResponseZero) {
 
 TEST_F(CliPrintResponseTest, CountResponseWithDebugInfo) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK COUNT 100\r\n\r\n# DEBUG\r\nindex_scan: 2ms");
+  PrintResponse("OK COUNT 100\r\n\r\n# DEBUG\r\nindex_scan: 2ms");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("(integer) 100"), std::string::npos);
@@ -1029,7 +1029,7 @@ TEST_F(CliPrintResponseTest, CountResponseWithDebugInfo) {
 
 TEST_F(CliPrintResponseTest, DocResponseStripsOkPrefix) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK DOC 42 title=hello author=world");
+  PrintResponse("OK DOC 42 title=hello author=world");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("DOC 42 title=hello author=world"), std::string::npos);
@@ -1038,7 +1038,7 @@ TEST_F(CliPrintResponseTest, DocResponseStripsOkPrefix) {
 
 TEST_F(CliPrintResponseTest, DocResponseUnescapesQuotedStringFilterValues) {
   StdoutCapture capture;
-  MygramClient::PrintResponse(R"(OK DOC 42 display_name="Alice Smith" label="a \"quoted\" path\\name")");
+  PrintResponse(R"(OK DOC 42 display_name="Alice Smith" label="a \"quoted\" path\\name")");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find(R"(DOC 42 display_name=Alice Smith label=a "quoted" path\name)"), std::string::npos);
@@ -1048,7 +1048,7 @@ TEST_F(CliPrintResponseTest, DocResponseUnescapesQuotedStringFilterValues) {
 
 TEST_F(CliPrintResponseTest, DocResponseUnescapesServerEscapeSequences) {
   StdoutCapture capture;
-  MygramClient::PrintResponse(R"(OK DOC 42 text="line1\nline2" tab="a\tb" carriage="a\rb" hex="A\x21B")");
+  PrintResponse(R"(OK DOC 42 text="line1\nline2" tab="a\tb" carriage="a\rb" hex="A\x21B")");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("text=line1\nline2"), std::string::npos);
@@ -1060,7 +1060,7 @@ TEST_F(CliPrintResponseTest, DocResponseUnescapesServerEscapeSequences) {
 
 TEST_F(CliPrintResponseTest, DocResponseShowsMalformedQuotedValueAsReceived) {
   StdoutCapture capture;
-  MygramClient::PrintResponse(R"(OK DOC 42 ok="a b" bad="x\xZZ")");
+  PrintResponse(R"(OK DOC 42 ok="a b" bad="x\xZZ")");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find(R"(ok=a b bad="x\xZZ")"), std::string::npos) << output;
@@ -1073,7 +1073,7 @@ TEST_F(CliPrintResponseTest, DocResponseShowsMalformedQuotedValueAsReceived) {
 
 TEST_F(CliPrintResponseTest, InfoResponseNormalizesAndStripsEnd) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK INFO\r\n\r\n# Server\r\nversion: 1.0\r\ntables: articles\r\nEND");
+  PrintResponse("OK INFO\r\n\r\n# Server\r\nversion: 1.0\r\ntables: articles\r\nEND");
   std::string output = capture.GetOutput();
 
   // No CRLF leaks into the visible output
@@ -1090,7 +1090,7 @@ TEST_F(CliPrintResponseTest, ReplicationStatusResponseNormalizesCrlf) {
   // This is the case that was completely broken in the old CLI: it searched
   // for literal "\\r\\n" / replaced with literal "\\n" — neither matched.
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK REPLICATION\r\nstatus: running\r\ncurrent_gtid: abc-def\r\nEND");
+  PrintResponse("OK REPLICATION\r\nstatus: running\r\ncurrent_gtid: abc-def\r\nEND");
   std::string output = capture.GetOutput();
 
   // No raw CR characters in output, no literal "\r\n", no "\\n"
@@ -1106,7 +1106,7 @@ TEST_F(CliPrintResponseTest, ReplicationStatusResponseNormalizesCrlf) {
 
 TEST_F(CliPrintResponseTest, ReplicationStoppedShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK REPLICATION_STOPPED");
+  PrintResponse("OK REPLICATION_STOPPED");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("Replication stopped successfully"), std::string::npos);
@@ -1114,7 +1114,7 @@ TEST_F(CliPrintResponseTest, ReplicationStoppedShortForm) {
 
 TEST_F(CliPrintResponseTest, ReplicationStartedShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK REPLICATION_STARTED");
+  PrintResponse("OK REPLICATION_STARTED");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("Replication started successfully"), std::string::npos);
@@ -1130,7 +1130,7 @@ TEST_F(CliPrintResponseTest, ReplicationStartedShortForm) {
 
 TEST_F(CliPrintResponseTest, CacheStatsResponseNormalizesAndStripsEnd) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK CACHE_STATS\r\n\r\n# Cache\r\nenabled: true\r\ntotal_queries: 100\r\nEND");
+  PrintResponse("OK CACHE_STATS\r\n\r\n# Cache\r\nenabled: true\r\ntotal_queries: 100\r\nEND");
   std::string output = capture.GetOutput();
 
   EXPECT_EQ(output.find('\r'), std::string::npos);
@@ -1142,7 +1142,7 @@ TEST_F(CliPrintResponseTest, CacheStatsResponseNormalizesAndStripsEnd) {
 
 TEST_F(CliPrintResponseTest, CacheClearedShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK CACHE_CLEARED");
+  PrintResponse("OK CACHE_CLEARED");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("CACHE_CLEARED"), std::string::npos);
@@ -1151,7 +1151,7 @@ TEST_F(CliPrintResponseTest, CacheClearedShortForm) {
 
 TEST_F(CliPrintResponseTest, CacheEnabledShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK CACHE_ENABLED");
+  PrintResponse("OK CACHE_ENABLED");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("CACHE_ENABLED"), std::string::npos);
@@ -1159,7 +1159,7 @@ TEST_F(CliPrintResponseTest, CacheEnabledShortForm) {
 
 TEST_F(CliPrintResponseTest, CacheDisabledShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK CACHE_DISABLED");
+  PrintResponse("OK CACHE_DISABLED");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("CACHE_DISABLED"), std::string::npos);
@@ -1167,7 +1167,7 @@ TEST_F(CliPrintResponseTest, CacheDisabledShortForm) {
 
 TEST_F(CliPrintResponseTest, FacetResponseShowsValueLines) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK FACET 2\r\nhello\t10\r\nworld\t5\r\n");
+  PrintResponse("OK FACET 2\r\nhello\t10\r\nworld\t5\r\n");
   std::string output = capture.GetOutput();
 
   EXPECT_EQ(output.find('\r'), std::string::npos);
@@ -1179,7 +1179,7 @@ TEST_F(CliPrintResponseTest, FacetResponseShowsValueLines) {
 
 TEST_F(CliPrintResponseTest, SyncStartedShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK SYNC STARTED table=foo");
+  PrintResponse("OK SYNC STARTED table=foo");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("SYNC STARTED"), std::string::npos);
@@ -1188,7 +1188,7 @@ TEST_F(CliPrintResponseTest, SyncStartedShortForm) {
 
 TEST_F(CliPrintResponseTest, SyncStatusMultiLineStripsStatusAndEnd) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK SYNC_STATUS\r\nstatus=IDLE\r\nactive_jobs=0\r\nEND");
+  PrintResponse("OK SYNC_STATUS\r\nstatus=IDLE\r\nactive_jobs=0\r\nEND");
   std::string output = capture.GetOutput();
 
   EXPECT_EQ(output.find('\r'), std::string::npos);
@@ -1200,7 +1200,7 @@ TEST_F(CliPrintResponseTest, SyncStatusMultiLineStripsStatusAndEnd) {
 
 TEST_F(CliPrintResponseTest, DumpStartedShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK DUMP_STARTED /tmp/dump.bin");
+  PrintResponse("OK DUMP_STARTED /tmp/dump.bin");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("DUMP_STARTED /tmp/dump.bin"), std::string::npos);
@@ -1208,7 +1208,7 @@ TEST_F(CliPrintResponseTest, DumpStartedShortForm) {
 
 TEST_F(CliPrintResponseTest, DumpInfoMultiLine) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK DUMP_INFO /tmp/dump.bin\r\nversion: 2\r\ntables: 5\r\nfile_size: 12345\r\nEND");
+  PrintResponse("OK DUMP_INFO /tmp/dump.bin\r\nversion: 2\r\ntables: 5\r\nfile_size: 12345\r\nEND");
   std::string output = capture.GetOutput();
 
   EXPECT_EQ(output.find('\r'), std::string::npos);
@@ -1220,7 +1220,7 @@ TEST_F(CliPrintResponseTest, DumpInfoMultiLine) {
 
 TEST_F(CliPrintResponseTest, OptimizedShortForm) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK OPTIMIZED terms=100 delta=5");
+  PrintResponse("OK OPTIMIZED terms=100 delta=5");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("OPTIMIZED terms=100"), std::string::npos);
@@ -1229,7 +1229,7 @@ TEST_F(CliPrintResponseTest, OptimizedShortForm) {
 
 TEST_F(CliPrintResponseTest, PlusOkSimpleOk) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("+OK Variable 'foo' set to 'bar'");
+  PrintResponse("+OK Variable 'foo' set to 'bar'");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("Variable 'foo' set to 'bar'"), std::string::npos);
@@ -1238,7 +1238,7 @@ TEST_F(CliPrintResponseTest, PlusOkSimpleOk) {
 
 TEST_F(CliPrintResponseTest, PlusOkBareOk) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("+OK");
+  PrintResponse("+OK");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("OK"), std::string::npos);
@@ -1247,7 +1247,7 @@ TEST_F(CliPrintResponseTest, PlusOkBareOk) {
 
 TEST_F(CliPrintResponseTest, PlusOkWithCrlfBody) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("+OK\r\nrow1\r\nrow2");
+  PrintResponse("+OK\r\nrow1\r\nrow2");
   std::string output = capture.GetOutput();
 
   EXPECT_EQ(output.find('\r'), std::string::npos);
@@ -1261,7 +1261,7 @@ TEST_F(CliPrintResponseTest, PlusOkWithCrlfBody) {
 
 TEST_F(CliPrintResponseTest, DebugOnResponse) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK DEBUG_ON");
+  PrintResponse("OK DEBUG_ON");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("Debug mode enabled"), std::string::npos);
@@ -1269,7 +1269,7 @@ TEST_F(CliPrintResponseTest, DebugOnResponse) {
 
 TEST_F(CliPrintResponseTest, DebugOffResponse) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK DEBUG_OFF");
+  PrintResponse("OK DEBUG_OFF");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("Debug mode disabled"), std::string::npos);
@@ -1277,7 +1277,7 @@ TEST_F(CliPrintResponseTest, DebugOffResponse) {
 
 TEST_F(CliPrintResponseTest, SaveResponse) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK SAVED /data/snapshot.bin");
+  PrintResponse("OK SAVED /data/snapshot.bin");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("Snapshot saved to: /data/snapshot.bin"), std::string::npos);
@@ -1285,7 +1285,7 @@ TEST_F(CliPrintResponseTest, SaveResponse) {
 
 TEST_F(CliPrintResponseTest, LoadResponse) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("OK LOADED /data/snapshot.bin");
+  PrintResponse("OK LOADED /data/snapshot.bin");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("Snapshot loaded from: /data/snapshot.bin"), std::string::npos);
@@ -1298,7 +1298,7 @@ TEST_F(CliPrintResponseTest, LoadResponse) {
 TEST_F(CliPrintResponseTest, ErrorResponse) {
   StdoutCapture stdout_capture;
   StderrCapture stderr_capture;
-  MygramClient::PrintResponse("ERROR Unknown command");
+  PrintResponse("ERROR Unknown command");
 
   EXPECT_TRUE(stdout_capture.GetOutput().empty());
   EXPECT_NE(stderr_capture.GetOutput().find("(error) Unknown command"), std::string::npos);
@@ -1307,7 +1307,7 @@ TEST_F(CliPrintResponseTest, ErrorResponse) {
 TEST_F(CliPrintResponseTest, ErrorResponseWithCode) {
   StdoutCapture stdout_capture;
   StderrCapture stderr_capture;
-  MygramClient::PrintResponse("ERROR 3001 Invalid query syntax");
+  PrintResponse("ERROR 3001 Invalid query syntax");
 
   EXPECT_TRUE(stdout_capture.GetOutput().empty());
   EXPECT_NE(stderr_capture.GetOutput().find("(error) 3001 Invalid query syntax"), std::string::npos);
@@ -1316,7 +1316,7 @@ TEST_F(CliPrintResponseTest, ErrorResponseWithCode) {
 TEST_F(CliPrintResponseTest, ClientErrorGoesToStderr) {
   StdoutCapture stdout_capture;
   StderrCapture stderr_capture;
-  MygramClient::PrintResponse("(error) SERVER_TIMEOUT: request timed out");
+  PrintResponse("(error) SERVER_TIMEOUT: request timed out");
 
   EXPECT_TRUE(stdout_capture.GetOutput().empty());
   EXPECT_NE(stderr_capture.GetOutput().find("SERVER_TIMEOUT"), std::string::npos);
@@ -1324,7 +1324,7 @@ TEST_F(CliPrintResponseTest, ClientErrorGoesToStderr) {
 
 TEST_F(CliPrintResponseTest, UnknownResponseFallbackNormalizesCrlf) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("SOMETHING UNEXPECTED\r\nWITH MULTIPLE LINES");
+  PrintResponse("SOMETHING UNEXPECTED\r\nWITH MULTIPLE LINES");
   std::string output = capture.GetOutput();
 
   EXPECT_NE(output.find("SOMETHING UNEXPECTED"), std::string::npos);
@@ -1334,7 +1334,7 @@ TEST_F(CliPrintResponseTest, UnknownResponseFallbackNormalizesCrlf) {
 
 TEST_F(CliPrintResponseTest, EmptyResponseDoesNotCrash) {
   StdoutCapture capture;
-  MygramClient::PrintResponse("");
+  PrintResponse("");
   std::string output = capture.GetOutput();
 
   EXPECT_EQ(output, "\n");
@@ -1347,24 +1347,24 @@ TEST_F(CliPrintResponseTest, EmptyResponseDoesNotCrash) {
 class CliSingleCommandExitStatusTest : public ::testing::Test {};
 
 TEST_F(CliSingleCommandExitStatusTest, SuccessResponsesExitZero) {
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("OK COUNT 1"), 0);
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("+OK Variable 'foo' set to 'bar'"), 0);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("OK COUNT 1"), 0);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("+OK Variable 'foo' set to 'bar'"), 0);
 }
 
 TEST_F(CliSingleCommandExitStatusTest, ServerErrorsExitNonZero) {
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("ERROR Unknown table"), 1);
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("ERROR SERVER_BUSY Server is too busy"), 1);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("ERROR Unknown table"), 1);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("ERROR SERVER_BUSY Server is too busy"), 1);
 }
 
 TEST_F(CliSingleCommandExitStatusTest, ClientErrorsExitNonZero) {
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("(error) Not connected"), 1);
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("(error) SERVER_DISCONNECTED: Server closed"), 1);
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("(error) SERVER_TIMEOUT: Server did not respond"), 1);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("(error) Not connected"), 1);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("(error) SERVER_DISCONNECTED: Server closed"), 1);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("(error) SERVER_TIMEOUT: Server did not respond"), 1);
 }
 
 TEST_F(CliSingleCommandExitStatusTest, PayloadContainingDisconnectWordsStillExitsZero) {
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("OK DOC 1 note=\"SERVER_DISCONNECTED\""), 0);
-  EXPECT_EQ(MygramClient::ExitCodeForSingleCommandResponse("OK RESULTS 1 SERVER_TIMEOUT"), 0);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("OK DOC 1 note=\"SERVER_DISCONNECTED\""), 0);
+  EXPECT_EQ(ExitCodeForSingleCommandResponse("OK RESULTS 1 SERVER_TIMEOUT"), 0);
 }
 
 TEST_F(CliSingleCommandExitStatusTest, DumpSaveWaitsForCompletion) {

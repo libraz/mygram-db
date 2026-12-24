@@ -473,7 +473,7 @@ Parsed by `src/cli/mygram-cli.cpp`. The first argument that is not a recognized 
 | `--connect-timeout` | MS | Connection timeout; must be a positive integer | `30000` |
 | `--retry` | N | Retry budget for refused connections and, with `--wait-ready`, for retryable command replies. Must be ≥ 0 | `0` |
 | `--retry-interval` | SEC | Seconds between retries; must be ≥ 0 | `3` |
-| `--wait-ready` | — | Retry connection failures, retryable command errors such as 6028 and 6029, and `INFO` replies that report `not_ready`. An `OK INFO` frame containing `readiness_reason: Initial load failed and needs operator action` ends the wait immediately with status 1. Defaults to 100 retries unless `--retry` is explicit (`src/cli/mygram-cli.cpp`) | off |
+| `--wait-ready` | — | Retry connection failures, retryable command errors such as 6028 and 6029, and `INFO` replies that report `not_ready`. An `OK INFO` frame containing `readiness_reason: Initial load failed and needs operator action` ends the wait immediately with status 1. Defaults to 100 retries unless `--retry` is explicit (`src/cli/mygram_cli_response.cpp`, `src/cli/mygram-cli.cpp`) | off |
 | `--version`, `-V` | — | Print client version and exit 0 | — |
 | `--help` | — | Print usage and exit 0 | — |
 

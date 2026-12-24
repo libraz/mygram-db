@@ -1,5 +1,6 @@
 add_executable(mygram-cli
   mygram-cli.cpp
+  mygram_cli_response.cpp
 )
 
 target_include_directories(mygram-cli PRIVATE ${CMAKE_SOURCE_DIR}/src)

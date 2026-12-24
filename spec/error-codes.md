@@ -310,7 +310,7 @@ Both HTTP overloads receive an `Error`; the ordinary overload chooses a status f
 
 ### CLI
 
-For a server-produced frame, `mygram-cli` strips the six-byte `ERROR ` prefix and prints the remainder to stderr, so the numeric code stays visible (`src/cli/mygram-cli.cpp`):
+For a server-produced frame, `mygram-cli` strips the six-byte `ERROR ` prefix and prints the remainder to stderr, so the numeric code stays visible (`src/cli/mygram_cli_response.cpp`):
 
 ```
 (error) <code> <message>
