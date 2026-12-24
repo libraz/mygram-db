@@ -10,6 +10,17 @@ cd "$SCRIPT_DIR"
 # stack that also defines a "mysql" service.
 COMPOSE_PROJECT="mygramdb-e2e"
 
+# When to pull the database images: always, missing or never. "missing" keeps
+# the local tags that other projects' containers were created from.
+IMAGE_PULL="${E2E_IMAGE_PULL:-always}"
+case "$IMAGE_PULL" in
+    always | missing | never) ;;
+    *)
+        echo "ERROR: E2E_IMAGE_PULL must be always, missing or never, not '$IMAGE_PULL'"
+        exit 1
+        ;;
+esac
+
 # Parse options
 PYTEST_ARGS=()
 TARGETS=()
@@ -146,10 +157,10 @@ for target in "${TARGETS[@]}"; do
     docker compose -p "$COMPOSE_PROJECT" -f "docker/docker-compose.yml" down -v 2>/dev/null || true
     docker compose -p "$COMPOSE_PROJECT" -f "docker/docker-compose.mariadb.yml" down -v 2>/dev/null || true
 
-    # Start database. Tags are series names, so pull to test the series' latest
-    # patch release rather than whatever a previous run left in the local cache.
+    # Start database. Tags are series names, so the default pulls to test the
+    # series' latest patch release rather than whatever the local cache holds.
     echo "Starting $flavor $version..."
-    docker compose -p "$COMPOSE_PROJECT" -f "$compose_file" up -d --pull always --wait --wait-timeout 120 2>&1
+    docker compose -p "$COMPOSE_PROJECT" -f "$compose_file" up -d --pull "$IMAGE_PULL" --wait --wait-timeout 120 2>&1
 
     if [[ $? -ne 0 ]]; then
         echo "FAIL: Could not start $flavor $version"

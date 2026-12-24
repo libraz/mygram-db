@@ -17,7 +17,7 @@ make e2e-test-load
 # Full database-version matrix
 make e2e-matrix
 
-# Selected matrix targets (image tags; each run pulls the tag first)
+# Selected matrix targets (image tags; each run pulls the tag first, see E2E_IMAGE_PULL)
 bash e2e/run-matrix.sh --only mysql:innovation,mariadb:12.3
 
 # Focused MariaDB replication check
@@ -131,6 +131,7 @@ The E2E runner starts a dedicated MySQL container and a native MygramDB process.
   | `MARIADB_MYGRAMDB_HTTP_PORT` | MariaDB | `18081` |
   | `MARIADB_MYGRAMDB_CONFIG` | MariaDB | `docker/mygramdb-test-mariadb.yaml` |
   | `MARIADB_PORT` | MariaDB | `13306` |
+- **Matrix images**: `run-matrix.sh` pulls every image tag before its leg, which moves a local tag to the latest patch release. `E2E_IMAGE_PULL=missing` pulls only tags that are not local, and `never` pulls none.
 - **Memory limits**: the E2E config sets MygramDB to 256MB hard limit / 200MB soft target
 - **MySQL**: 8.4, GTID enabled, binlog ROW format, utf8mb4
 
