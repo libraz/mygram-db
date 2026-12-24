@@ -44,6 +44,7 @@
 #include "fd_limit.h"
 #include "index/index.h"
 #include "mysql/binlog_reader_interface.h"
+#include "server/socket_utils.h"
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
 #include "support/deterministic_gate.h"
@@ -193,6 +194,8 @@ TEST_F(TcpServerLifecycleTest, CallbackFailureKeepsDispatchGatedAndAllowsRetry) 
   bool release_callback = false;
   std::atomic<bool> cache_was_available{false};
   std::optional<mygram::utils::Expected<void, mygram::utils::Error>> start_result;
+  // Start() runs on a second thread, where the growth would wait for the kernel.
+  socket_utils::GrowDescriptorTable(config_.max_connections);
   std::thread start_thread([&] {
     start_result = server_->Start([&](cache::CacheManager* cache_manager) {
       cache_was_available.store(cache_manager != nullptr, std::memory_order_release);
@@ -217,7 +220,8 @@ TEST_F(TcpServerLifecycleTest, CallbackFailureKeepsDispatchGatedAndAllowsRetry) 
     }
     gate_cv.notify_all();
     start_thread.join();
-    FAIL() << "TCP startup did not enter the pre-accept callback";
+    FAIL() << "TCP startup did not enter the pre-accept callback: "
+           << (start_result->has_value() ? "startup succeeded" : start_result->error().to_string());
     return;
   }
 

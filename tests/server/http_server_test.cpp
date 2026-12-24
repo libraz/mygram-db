@@ -21,6 +21,7 @@
 
 #include "config/config.h"
 #include "index/index.h"
+#include "server/socket_utils.h"
 #include "server/tcp_server.h"  // For TableContext definition
 #include "storage/document_store.h"
 #include "support/deterministic_gate.h"
@@ -233,6 +234,9 @@ TEST_F(HttpServerStartupTest, BindFailureReturnsPromptly) {
   const uint16_t occupied_port = ntohs(addr.sin_port);
   ASSERT_GT(occupied_port, 0);
   auto cfg = MakeConfig(occupied_port);
+
+  // Start() runs on a second thread, where the growth would wait for the kernel.
+  socket_utils::GrowDescriptorTable(cfg.max_connections);
 
   // Wrap Start() in a future so we can assert on completion time without
   // letting a deadlock hang the test process.
