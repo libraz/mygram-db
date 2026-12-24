@@ -79,11 +79,16 @@ Expected<void, Error> PeriodicWorker::Start(Task task, std::chrono::milliseconds
   }
   running_.store(true, std::memory_order_release);
 
-  StructuredLog()
-      .Event("periodic_worker_started")
-      .Field("name", name_)
-      .Field("interval_ms", static_cast<uint64_t>(interval.count()))
-      .Debug();
+  // Thrown from here, the caller would see a failed start of a worker that runs.
+  if (IsDebugLogEnabled()) {
+    LogOrDrop([&]() {
+      StructuredLog()
+          .Event("periodic_worker_started")
+          .Field("name", name_)
+          .Field("interval_ms", static_cast<uint64_t>(interval.count()))
+          .Debug();
+    });
+  }
   return {};
 }
 

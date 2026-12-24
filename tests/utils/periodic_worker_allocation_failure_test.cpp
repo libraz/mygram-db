@@ -24,11 +24,18 @@ namespace {
 /// While set, every allocation of this thread is refused.
 thread_local bool t_refuse = false;
 
+/// Allocations of this thread until one is refused; negative for none.
+thread_local int t_refuse_after = -1;
+
+bool Refuse() {
+  return t_refuse || (t_refuse_after >= 0 && t_refuse_after-- == 0);
+}
+
 }  // namespace
 
 // NOLINTBEGIN(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
 void* operator new(std::size_t size) {
-  void* memory = t_refuse ? nullptr : std::malloc(size == 0 ? 1 : size);
+  void* memory = Refuse() ? nullptr : std::malloc(size == 0 ? 1 : size);
   if (memory == nullptr) {
     throw std::bad_alloc();
   }
@@ -37,7 +44,7 @@ void* operator new(std::size_t size) {
 
 // Replaced too: AddressSanitizer brings its own, whose memory the delete below must not free.
 void* operator new(std::size_t size, const std::nothrow_t& /*tag*/) noexcept {
-  return t_refuse ? nullptr : std::malloc(size == 0 ? 1 : size);
+  return Refuse() ? nullptr : std::malloc(size == 0 ? 1 : size);
 }
 
 // Not inlined: GCC would see free() on a pointer from operator new and warn of a mismatch.
@@ -97,6 +104,22 @@ TEST(PeriodicWorkerAllocationFailureTest, StopNeedsNoMemory) {
     worker.Stop();
     t_refuse = false;
     EXPECT_FALSE(worker.IsRunning());
+  }
+}
+
+TEST(PeriodicWorkerAllocationFailureTest, StartReportsAWorkerThatRunsAsStarted) {
+  for (const auto level : {spdlog::level::info, spdlog::level::debug}) {
+    const mygramdb::testing::LogCapture log(level);
+    bool refused = true;
+    for (int made = 0; refused; ++made) {
+      SCOPED_TRACE(made);
+      PeriodicWorker worker("starved");
+      t_refuse_after = made;
+      const bool started = worker.Start([]() {}, kInterval).has_value();
+      refused = t_refuse_after < 0;
+      t_refuse_after = -1;
+      EXPECT_EQ(started, worker.IsRunning());
+    }
   }
 }
 
