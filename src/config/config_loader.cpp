@@ -119,6 +119,43 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ReadFileToString(cons
 
 namespace {
 
+/// Validates and parses a document of either format; document_text is its JSON text.
+mygram::utils::Expected<Config, mygram::utils::Error> BuildConfig(const std::string& path, const json& document,
+                                                                  const std::string& document_text,
+                                                                  const std::string& custom_schema,
+                                                                  bool validation_only) {
+  using mygram::utils::MakeUnexpected;
+
+  // ValidateConfigJson uses the embedded schema if custom_schema is empty.
+  auto validation_result = ValidateConfigJson(document_text, custom_schema);
+  if (!validation_result) {
+    return MakeUnexpected(validation_result.error());
+  }
+
+  auto config_result = internal::ParseConfigFromJson(document, !validation_only);
+  if (!config_result) {
+    return MakeUnexpected(config_result.error());
+  }
+  auto& config = *config_result;
+  config.source_path = std::filesystem::canonical(path).string();
+  config.custom_schema = custom_schema;
+  if (!custom_schema.empty()) {
+    config.source_document = std::make_shared<const std::string>(document_text);
+  }
+
+  if (!validation_only) {
+    mygram::utils::StructuredLog()
+        .Event("config_loaded")
+        .Field(server::log_fields::kFieldFilepath, path)
+        .Field("tables", static_cast<uint64_t>(config.tables.size()))
+        .Field("mysql_host", config.mysql.host)
+        .Field("mysql_port", static_cast<uint64_t>(config.mysql.port))
+        .Info();
+  }
+
+  return config;
+}
+
 mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::string& path,
                                                                      const std::string& custom_schema,
                                                                      bool validation_only) {
@@ -156,35 +193,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadJsonConfig(const std::
       return MakeUnexpected(MakeError(ErrorCode::kConfigJsonError, err_msg.str(), path));
     }
 
-    // Validate config
-    auto validation_result = ValidateConfigJson(config_str, custom_schema);
-    if (!validation_result) {
-      return MakeUnexpected(validation_result.error());
-    }
-
-    // Parse config from JSON object
-    auto config_result = internal::ParseConfigFromJson(config_json, !validation_only);
-    if (!config_result) {
-      return MakeUnexpected(config_result.error());
-    }
-    auto& config = *config_result;
-    config.source_path = std::filesystem::canonical(path).string();
-    config.custom_schema = custom_schema;
-    if (!custom_schema.empty()) {
-      config.source_document = std::make_shared<const std::string>(config_str);
-    }
-
-    if (!validation_only) {
-      mygram::utils::StructuredLog()
-          .Event("config_loaded")
-          .Field(server::log_fields::kFieldFilepath, path)
-          .Field("tables", static_cast<uint64_t>(config.tables.size()))
-          .Field("mysql_host", config.mysql.host)
-          .Field("mysql_port", static_cast<uint64_t>(config.mysql.port))
-          .Info();
-    }
-
-    return config;
+    return BuildConfig(path, config_json, config_str, custom_schema, validation_only);
   } catch (const std::exception& e) {
     return MakeUnexpected(MakeError(ErrorCode::kConfigParseError,
                                     std::string("Failed to load config from ") + path + ": " + e.what(), path));
@@ -209,35 +218,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::
     json json_root = internal::YamlToJson(yaml_root);
 
     std::string config_json_str = json_root.dump();
-    // ValidateConfigJson will use embedded schema if custom_schema is empty.
-    auto validation_result = ValidateConfigJson(config_json_str, custom_schema);
-    if (!validation_result) {
-      return MakeUnexpected(validation_result.error());
-    }
-
-    // Parse config from JSON object
-    auto config_result = internal::ParseConfigFromJson(json_root, !validation_only);
-    if (!config_result) {
-      return MakeUnexpected(config_result.error());
-    }
-    auto& config = *config_result;
-    config.source_path = std::filesystem::canonical(path).string();
-    config.custom_schema = custom_schema;
-    if (!custom_schema.empty()) {
-      config.source_document = std::make_shared<const std::string>(config_json_str);
-    }
-
-    if (!validation_only) {
-      mygram::utils::StructuredLog()
-          .Event("config_loaded")
-          .Field(server::log_fields::kFieldFilepath, path)
-          .Field("tables", static_cast<uint64_t>(config.tables.size()))
-          .Field("mysql_host", config.mysql.host)
-          .Field("mysql_port", static_cast<uint64_t>(config.mysql.port))
-          .Info();
-    }
-
-    return config;
+    return BuildConfig(path, json_root, config_json_str, custom_schema, validation_only);
   } catch (const YAML::Exception& e) {
     std::stringstream err_msg;
     err_msg << "YAML parse error in configuration file: " << path << "\n";
