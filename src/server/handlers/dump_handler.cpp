@@ -195,15 +195,25 @@ std::string DumpHandler::HandleDumpSave(const query::Query& query) {
     ctx_.dump_progress->Reset(DumpStatus::SAVING, filepath, ctx_.table_catalog->GetTables().size());
 
     // Start background worker thread.
-    // NOTE: flag_guard.Dismiss() is intentionally AFTER thread creation.
-    // If make_unique<thread> throws, the guard auto-resets the flag.
+    // NOTE: flag_guard.Dismiss() is intentionally AFTER thread creation: until
+    // then this function owns the flag and publishes a failed start.
     //
     // StartWorker() performs the worker_thread assignment under
     // DumpProgress::mutex so it cannot race with JoinWorker() (called
     // from TcpServer::Stop()) on the unique_ptr itself. JoinWorker()
     // above has already drained any prior worker, satisfying the
     // StartWorker pre-condition.
-    ctx_.dump_progress->StartWorker([this, filepath, operation_token]() { DumpSaveWorker(filepath, operation_token); });
+    try {
+      ctx_.dump_progress->StartWorker(
+          [this, filepath, operation_token]() { DumpSaveWorker(filepath, operation_token); });
+    } catch (const std::exception& e) {
+      // Published while both slots are held: with no worker to join, a later
+      // operation could otherwise have its status overwritten by this one.
+      const auto error = mygram::utils::MakeError(mygram::utils::ErrorCode::kStorageDumpWriteError,
+                                                  std::string("Dump save raised an exception: ") + e.what());
+      PublishSaveFailure(filepath, started_gtid, error);
+      return ResponseFormatter::FormatError("Dump save failed", error.code());
+    }
 
     // Thread created successfully — ownership of the dump_save_in_progress
     // flag transfers to the worker (DumpSaveWorker has its own RAII guard
@@ -262,17 +272,22 @@ bool DumpHandler::DumpSaveWorker(const std::string& filepath,
     return true;
   }
 
+  PublishSaveFailure(filepath, gtid, result.error());
+  return false;
+}
+
+void DumpHandler::PublishSaveFailure(const std::string& filepath, const std::string& gtid,
+                                     const mygram::utils::Error& error) {
   mygram::utils::StructuredLog()
       .Event("dump_save_failed")
       .Field("filepath", filepath)
       .Field("gtid", gtid)
-      .FieldError(result.error())
+      .FieldError(error)
       .Error();
   if (ctx_.dump_progress != nullptr) {
-    ctx_.dump_progress->Fail("Failed to save dump: " + result.error().message());
+    ctx_.dump_progress->Fail("Failed to save dump: " + error.message());
   }
   ctx_.stats.IncrementDumpFailureManual();
-  return false;
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::WriteSaveDump(const std::string& filepath,

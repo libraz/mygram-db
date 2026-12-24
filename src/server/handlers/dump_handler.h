@@ -66,6 +66,11 @@ class DumpHandler : public CommandHandler {
   bool DumpSaveWorker(const std::string& filepath, const std::shared_ptr<OperationCoordinator::Token>& operation_token);
 
   /**
+   * @brief Record a failed manual save in the log, DUMP STATUS and the failure counter
+   */
+  void PublishSaveFailure(const std::string& filepath, const std::string& gtid, const mygram::utils::Error& error);
+
+  /**
    * @brief Pause replication, write the dump and resume replication
    * @param filepath Path to save dump file
    * @param[out] gtid Position the dump is anchored at

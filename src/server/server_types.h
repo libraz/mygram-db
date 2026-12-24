@@ -268,6 +268,8 @@ enum class DumpStatus : uint8_t {
  * @brief Progress tracking for async dump operations
  */
 struct DumpProgress {
+  using WorkerThreadFactory = std::function<std::thread(std::function<void()>)>;
+
   struct Snapshot {
     DumpStatus status = DumpStatus::IDLE;
     std::string filepath;
@@ -294,6 +296,7 @@ struct DumpProgress {
   std::string error_message;                         // Error message (if failed)
   std::string last_result_filepath;                  // Last completed dump filepath
   std::unique_ptr<std::thread> worker_thread;        // Background worker thread
+  WorkerThreadFactory worker_thread_factory;         // Optional worker-thread factory, for tests
 
   /**
    * @brief Destructor - joins worker thread to prevent std::terminate
@@ -408,7 +411,8 @@ struct DumpProgress {
     std::lock_guard<std::mutex> lock(mutex);
     // Pre-condition: caller drained prior worker. Misuse should be loud.
     assert(!worker_thread || !worker_thread->joinable());
-    worker_thread = std::make_unique<std::thread>(std::move(work));
+    worker_thread = std::make_unique<std::thread>(worker_thread_factory ? worker_thread_factory(std::move(work))
+                                                                        : std::thread(std::move(work)));
   }
 
   /**

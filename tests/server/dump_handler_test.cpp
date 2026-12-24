@@ -3156,6 +3156,37 @@ TEST_F(DumpHandlerAsyncTest, LoadReportsAnExceptionAsAFailedDump) {
 #endif  // USE_MYSQL
 
 /**
+ * @brief A save whose worker thread cannot start is a failed save, and the next one runs
+ */
+TEST_F(DumpHandlerAsyncTest, FailedWorkerStartIsReportedAsFailedSave) {
+  OperationCoordinator coordinator;
+  handler_ctx_->operation_coordinator = &coordinator;
+  dump_progress_->worker_thread_factory = [](std::function<void()>) -> std::thread {
+    throw std::system_error(std::make_error_code(std::errc::resource_unavailable_try_again));
+  };
+
+  query::Query save;
+  save.type = query::QueryType::DUMP_SAVE;
+  save.filepath = "start_failure.dmp";
+  std::string response;
+  EXPECT_NO_THROW(response = handler_->Handle(save, conn_ctx_));
+  EXPECT_EQ(response, "ERROR 5012 Dump save failed");
+
+  const auto failed = dump_progress_->GetSnapshot();
+  EXPECT_EQ(failed.status, DumpStatus::FAILED);
+  EXPECT_EQ(failed.error_message.rfind("Failed to save dump: ", 0), 0U) << failed.error_message;
+  EXPECT_FALSE(dump_save_in_progress_.load());
+  EXPECT_EQ(stats_->GetDumpFailuresManual(), 1U);
+
+  dump_progress_->worker_thread_factory = {};
+  response = handler_->Handle(save, conn_ctx_);
+  EXPECT_EQ(response.rfind("OK DUMP_STARTED ", 0), 0U) << response;
+  dump_progress_->JoinWorker();
+  EXPECT_EQ(dump_progress_->GetSnapshot().status, DumpStatus::COMPLETED);
+  handler_ctx_->operation_coordinator = nullptr;
+}
+
+/**
  * @brief save_in_progress never reads false while the status still says SAVING.
  */
 TEST_F(DumpHandlerAsyncTest, StatusFlagsAgreeWithUnpublishedOutcome) {
