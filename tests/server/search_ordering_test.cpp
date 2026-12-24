@@ -112,6 +112,40 @@ TEST(SearchTopNOptimizationTest, SkipsWhenPrimaryKeyDocIdOrderIsUnknown) {
   EXPECT_FALSE(topn.applicable);
 }
 
+TEST(SearchTopNOptimizationTest, SlicesThePageWhenTextPrimaryKeysArriveInOrder) {
+  index::Index index(2);
+  storage::DocumentStore doc_store;
+
+  auto doc1 = doc_store.AddDocument("pk1", {}, "alpha");
+  auto doc2 = doc_store.AddDocument("pk2", {}, "alpha");
+  ASSERT_TRUE(doc1.has_value());
+  ASSERT_TRUE(doc2.has_value());
+  ASSERT_TRUE(doc_store.IsPrimaryKeyDocIdOrderValid());
+  index.AddDocument(*doc1, "alpha");
+  index.AddDocument(*doc2, "alpha");
+
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = "test";
+  query.search_text = "alpha";
+  query.limit = 1;
+
+  auto term_infos = GenerateTermInfos({query.search_text}, &index, 2, 0, false);
+  auto results = index.SearchAnd(term_infos[0].ngrams);
+
+  config::Config config;
+  config.memory.verify_text = "off";
+
+  auto topn = ApplySearchTopNOptimization(query, &index, &doc_store, &config, term_infos, {query.search_text},
+                                          /*semantics_reproducible_by_single_term_ngram_and=*/true,
+                                          /*cache_hit=*/false, "id", results);
+
+  EXPECT_TRUE(topn.applicable);
+  EXPECT_TRUE(topn.optimized);
+  EXPECT_EQ(topn.total_results, 2U);
+  EXPECT_EQ(results, (std::vector<storage::DocId>{*doc2}));
+}
+
 TEST(SearchTopNOptimizationTest, ExplicitSemanticsFlagPreservesPostFilteredResults) {
   index::Index index(2);
   storage::DocumentStore doc_store;
