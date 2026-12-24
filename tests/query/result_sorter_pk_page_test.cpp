@@ -154,6 +154,14 @@ uint64_t Cardinality(const RoaringBitmapPtr& bitmap) {
   return roaring_bitmap_get_cardinality(bitmap.get());
 }
 
+/// Both the documents in order and the exceptions make up at least @p percent of the store.
+void ExpectMixOfAtLeast(uint64_t percent, const Corpus& corpus) {
+  const uint64_t exceptions = Cardinality(corpus.exceptions);
+  const uint64_t in_order = corpus.store.Size() - exceptions;
+  EXPECT_GE(exceptions * 100, corpus.store.Size() * percent);
+  EXPECT_GE(in_order * 100, corpus.store.Size() * percent);
+}
+
 }  // namespace
 
 TEST(ResultSorterPrimaryKeyPageTest, NoExceptionsMatchesGenericSorter) {
@@ -170,7 +178,8 @@ TEST(ResultSorterPrimaryKeyPageTest, RareExceptionsMatchGenericSorter) {
 }
 
 TEST(ResultSorterPrimaryKeyPageTest, HalfExceptionsMatchGenericSorter) {
-  const Corpus corpus(3, 3000, 0.5, 0.7);
+  const Corpus corpus(3, 3000, 0.5, 0.7, false);
+  ExpectMixOfAtLeast(25, corpus);
   SweepPages(corpus);
 }
 
@@ -212,7 +221,11 @@ TEST(ResultSorterPrimaryKeyPageTest, OtherKeyShapesMatchGenericSorter) {
 TEST(ResultSorterPrimaryKeyPageTest, FullMatchSetAcrossSeedsMatchesGenericSorter) {
   for (uint32_t seed = 10; seed < 20; ++seed) {
     SCOPED_TRACE(seed);
-    const Corpus corpus(seed, 400, 0.2, 1.0);
+    const bool text_keys = seed % 2 == 0;
+    const Corpus corpus(seed, 400, 0.2, 1.0, text_keys);
+    if (!text_keys) {
+      ExpectMixOfAtLeast(5, corpus);
+    }
     SweepPages(corpus);
   }
 }
