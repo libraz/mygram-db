@@ -240,6 +240,32 @@ TEST(ConfigErrorHandlingTest, ConfigurationReadThroughAPipeLoads) {
 }
 
 /**
+ * @brief A directory is reported as an unreadable file, not as an empty one
+ */
+TEST(ConfigErrorHandlingTest, DirectoryIsNotReadableAsConfigurationOrSchema) {
+  const auto dir = std::filesystem::temp_directory_path() / "mygramdb_directory_config_test";
+  std::filesystem::remove_all(dir);
+  std::filesystem::create_directories(dir / "config.yaml");
+  std::filesystem::create_directories(dir / "schema.json");
+  const std::string valid = (dir / "valid.yaml").string();
+  std::ofstream(valid) << "mysql:\n  user: \"test\"\n  database: \"test\"\n"
+                       << "tables:\n  - name: \"docs\"\n    text_source:\n      column: \"body\"\n"
+                       << "replication:\n  enable: false\n";
+  ASSERT_TRUE(LoadConfig(valid));
+
+  const auto config = LoadConfig((dir / "config.yaml").string());
+  ASSERT_FALSE(config);
+  EXPECT_EQ(config.error().code(), mygram::utils::ErrorCode::kConfigFileNotFound) << config.error().to_string();
+  EXPECT_EQ(config.error().message().find("is empty"), std::string::npos) << config.error().message();
+
+  const auto schema = LoadConfig(valid, (dir / "schema.json").string());
+  ASSERT_FALSE(schema);
+  EXPECT_EQ(schema.error().code(), mygram::utils::ErrorCode::kConfigFileNotFound) << schema.error().to_string();
+
+  std::filesystem::remove_all(dir);
+}
+
+/**
  * @brief Validation against loaded --schema text refuses what the loader refuses
  */
 TEST(ConfigErrorHandlingTest, LoadConfigForValidationWithSchemaTextAppliesCustomSchema) {

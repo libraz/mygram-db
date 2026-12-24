@@ -5,14 +5,17 @@
 
 #include <yaml-cpp/yaml.h>
 
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <optional>
 #include <sstream>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 
 #include "config/config.h"
 #include "config/config_internal.h"
@@ -45,6 +48,21 @@ FileFormat DetectFileFormat(const std::string& path) {
   return FileFormat::kUnknown;
 }
 
+/// The whole text of an open file, or nullopt when it is a directory or a read fails part way.
+std::optional<std::string> ReadAll(std::ifstream& file, const std::string& path) {
+  std::error_code status_error;
+  if (std::filesystem::is_directory(path, status_error)) {
+    return std::nullopt;
+  }
+  std::string text;
+  std::array<char, 4096> chunk{};
+  do {
+    file.read(chunk.data(), chunk.size());
+    text.append(chunk.data(), static_cast<size_t>(file.gcount()));
+  } while (file);
+  return file.bad() ? std::nullopt : std::make_optional(std::move(text));
+}
+
 /// Read the operator --schema document; an empty path means the built-in schema only.
 mygram::utils::Expected<std::string, mygram::utils::Error> ReadCustomSchema(const std::string& schema_path) {
   if (schema_path.empty()) {
@@ -57,15 +75,18 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ReadCustomSchema(cons
         "Failed to open schema file: " + schema_path + "\n  Please verify that the file exists and is readable",
         schema_path));
   }
-  std::stringstream buffer;
-  buffer << file.rdbuf();
-  std::string schema = buffer.str();
-  auto usable = internal::CheckCustomSchema(schema);
+  auto schema = ReadAll(file, schema_path);
+  if (!schema) {
+    return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kConfigFileNotFound,
+        "Failed to read schema file: " + schema_path + "\n  Please verify that it is a readable file", schema_path));
+  }
+  auto usable = internal::CheckCustomSchema(*schema);
   if (!usable) {
     return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
         usable.error().code(), "Invalid schema file: " + schema_path + "\n  " + usable.error().message(), schema_path));
   }
-  return schema;
+  return std::move(*schema);
 }
 
 /// Read the configuration file; a missing, unreadable or empty one is an error.
@@ -95,12 +116,15 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ReadFileToString(cons
     }
     return MakeUnexpected(MakeError(ErrorCode::kConfigFileNotFound, "Failed to open file: " + path, path));
   }
-  std::stringstream buffer;
-  buffer << file.rdbuf();
+  auto content = ReadAll(file, path);
+  if (!content) {
+    return MakeUnexpected(
+        MakeError(ErrorCode::kConfigFileNotFound,
+                  "Failed to read configuration file: " + path + "\n  Please verify that it is a readable file", path));
+  }
 
   // Check if file is empty
-  std::string content = buffer.str();
-  if (content.empty()) {
+  if (content->empty()) {
     std::stringstream err_msg;
     err_msg << "Configuration file is empty: " << path << "\n";
     err_msg << "  Please provide a valid configuration file.\n";
@@ -108,7 +132,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> ReadFileToString(cons
     return MakeUnexpected(MakeError(ErrorCode::kConfigParseError, err_msg.str(), path));
   }
 
-  return content;
+  return std::move(*content);
 }
 
 /// Validates and parses a document of either format; document_text is its JSON text.
