@@ -556,26 +556,6 @@ bool Connection::IsConnected() const {
   return mysql_thread_id(mysql_) != 0;
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> Connection::Ping() {
-  using mygram::utils::Error;
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
-  if (mysql_ == nullptr) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLDisconnected, "Not connected"));
-  }
-
-  int result = mysql_ping(mysql_);
-  if (result != 0) {
-    std::string error = GetMySQLErrorMessage();
-    mygram::utils::StructuredLog().Event("mysql_warning").Field("operation", "ping").Field("error", error).Warn();
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLDisconnected, error));
-  }
-
-  return {};
-}
-
 mygram::utils::Expected<void, mygram::utils::Error> Connection::Reconnect(bool silent) {
   if (!silent) {
     mygram::utils::StructuredLog()

@@ -238,12 +238,6 @@ class Connection {
   [[nodiscard]] bool IsConnected() const;
 
   /**
-   * @brief Ping MySQL server to check if connection is still alive
-   * @return Expected<void, Error> - success or ping error
-   */
-  mygram::utils::Expected<void, mygram::utils::Error> Ping();
-
-  /**
    * @brief Reconnect to MySQL server
    * @param silent If true, skip info-level logging (use for expected reconnects like timeouts)
    * @return Expected<void, Error> - success or reconnection error

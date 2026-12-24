@@ -26,7 +26,6 @@ class MockConnection {
   MOCK_METHOD(bool, Connect, (), ());
   MOCK_METHOD(void, Disconnect, (), ());
   MOCK_METHOD(bool, IsConnected, (), (const));
-  MOCK_METHOD(bool, Ping, (), ());
   MOCK_METHOD(bool, Reconnect, (), ());
   MOCK_METHOD(bool, IsGTIDModeEnabled, (), ());
   MOCK_METHOD(MYSQL*, GetHandle, (), ());
