@@ -6,6 +6,8 @@
 #include <gtest/gtest.h>
 
 #include <string>
+#include <utility>
+#include <vector>
 
 #include "query/query_parser.h"
 
@@ -311,6 +313,30 @@ TEST(QueryParserTest, Bug27_SetCommandMultiple) {
   EXPECT_EQ(query->variable_assignments[0].second, "value1");
   EXPECT_EQ(query->variable_assignments[1].first, "var2");
   EXPECT_EQ(query->variable_assignments[1].second, "value2");
+}
+
+/**
+ * @test Only a comma outside quotes separates assignments
+ */
+TEST(QueryParserTest, SetKeepsACommaInsideAQuotedValue) {
+  using Assignments = std::vector<std::pair<std::string, std::string>>;
+  const std::vector<std::pair<std::string, Assignments>> cases = {
+      {R"(SET x = "a,")", {{"x", "a,"}}},
+      {"SET x = 'a,'", {{"x", "a,"}}},
+      {R"(SET x = ",")", {{"x", ","}}},
+      {R"(SET x = "a,", y = 2)", {{"x", "a,"}, {"y", "2"}}},
+      {R"(SET x = "a", y = "b,")", {{"x", "a"}, {"y", "b,"}}},
+      {R"(SET "x=a,")", {{"x", "a,"}}},
+      {"SET x = a, y = 2", {{"x", "a"}, {"y", "2"}}},
+      {"SET x=a, y=2", {{"x", "a"}, {"y", "2"}}},
+      {"SET x = a,", {{"x", "a"}}},
+  };
+  for (const auto& [command, expected] : cases) {
+    QueryParser parser;
+    const auto query = parser.Parse(command);
+    ASSERT_TRUE(query.has_value()) << command << ": " << query.error().message();
+    EXPECT_EQ(query->variable_assignments, expected) << command;
+  }
 }
 
 /**

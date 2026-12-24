@@ -433,8 +433,9 @@ mygram::utils::Expected<Query, mygram::utils::Error> QueryParser::Parse(std::str
         pos += 3;
       }
 
-      // Handle comma at end of value (e.g., "value1," -> "value1" with more to come)
-      bool has_trailing_comma = !value.empty() && value.back() == ',';
+      // Handle comma at end of value (e.g., value1, -> value1 with more to come). The value came from the
+      // last token read; a comma inside its quotes belongs to it.
+      bool has_trailing_comma = !IsQuotedToken(pos - 1) && !value.empty() && value.back() == ',';
       if (has_trailing_comma) {
         value.pop_back();  // Remove trailing comma
       }
