@@ -43,7 +43,7 @@ require_bool() {
 }
 
 require_number() {
-    if ! printf '%s\n' "$2" | grep -Eq '^-?[0-9]+([.][0-9]+)?$'; then
+    if ! printf '%s\n' "$2" | grep -Eq '^-?[0-9]+([.][0-9]+)?([eE][+-]?[0-9]+)?$'; then
         echo "ERROR: $1 must be a number" >&2
         exit 1
     fi

@@ -108,6 +108,22 @@ def test_rejected_numeric_and_boolean_values_stop_before_writing(tmp_path: Path)
     assert not (tmp_path / "config.yaml").exists()
 
 
+@pytest.mark.parametrize("value", ["1.2", "-1", "1e-3", "1E+2", "2.5e1"])
+def test_every_number_the_configuration_accepts_passes(tmp_path: Path, value: str) -> None:
+    result = run_entrypoint(tmp_path, MYSQL_PASSWORD="placeholder", BM25_K1=value)
+
+    assert result.returncode == 0, result.stderr
+    assert f"k1: {value}\n" in (tmp_path / "config.yaml").read_text()
+
+
+@pytest.mark.parametrize("value", ["1e", "e3", "1.e3", "0x10", "1e3 2"])
+def test_other_text_is_refused_as_a_number(tmp_path: Path, value: str) -> None:
+    result = run_entrypoint(tmp_path, MYSQL_PASSWORD="placeholder", BM25_K1=value)
+
+    assert result.returncode != 0
+    assert "BM25_K1 must be a number" in result.stderr
+
+
 SUMMARY = "MySQL: repl_user@mysql:3306/mydb"
 CHECK_OUTPUT = "output of the configuration check"
 
