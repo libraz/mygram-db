@@ -285,17 +285,32 @@ Every row in this table is implemented in `src/server/http_server.cpp`.
 
 ## GET /info
 
-Server, memory, index, per-table and cache statistics. No parameters. Success `200`, `application/json` (`src/server/http_server.cpp`).
+Server, command, memory, index, per-table, replication and cache statistics. No parameters. Success `200`, `application/json` (`src/server/http_server.cpp`).
 
-Statistics are read from the shared TCP `ServerStats` when one was injected, otherwise from the HTTP-local instance (`src/server/http_server.h`). Memory accounting comes from a snapshot cache shared with `/metrics`, rebuilt at most once a second, so two reads inside that window report identical numbers (`StatisticsSnapshotCache`, `src/server/statistics_service.h`). The TCP `INFO` command reports the corresponding server, memory, index and cache figures under the same rule; its replication details are credential-conditional (`src/server/handlers/admin_handler.cpp`, `src/server/response_formatter.cpp`). The HTTP `/info` response contains no replication fields (`src/server/http_server.cpp`).
+Statistics are read from the shared TCP `ServerStats` when one was injected, otherwise from the HTTP-local instance (`src/server/http_server.h`). Memory accounting comes from a snapshot cache shared with `/metrics`, rebuilt at most once a second, so two reads inside that window report identical numbers (`StatisticsSnapshotCache`, `src/server/statistics_service.h`). Every field of the TCP `INFO` reply has a counterpart here, under the same name except for the following:
+
+- The `cache_` and `replication_` prefixes become the `cache` and `replication` objects.
+- `used_memory_peak_bytes` and `used_memory_peak_human` are `memory.peak_memory_bytes` and `memory.peak_memory_human`, and `cache_rejections` is `cache.rejection_count`.
+- `tables` is an object keyed by table name instead of a list of names.
+
+`replication` is present only in `USE_MYSQL` builds, and only when the request carries accepted admin credentials or no `api.admin_token` is configured (`src/server/http_server.cpp`). This is the rule `INFO` applies to its `# Replication` section. The route itself needs no token: a request without credentials, or with wrong ones, gets the rest of the body.
 
 ```json
 {
   "server": "MygramDB",
   "version": "1.2.3",
   "uptime_seconds": 3600,
+  "data_initialized": true,
+  "readiness": "ready",
   "total_requests": 1024,
   "total_commands_processed": 1000,
+  "total_connections_received": 40,
+  "connected_clients": 3,
+  "text_normalization_failures": 0,
+  "cmd_search": 900, "cmd_count": 50, "cmd_get": 30, "cmd_info": 10,
+  "cmd_save": 0, "cmd_load": 0,
+  "cmd_replication_status": 2, "cmd_replication_stop": 0, "cmd_replication_start": 0,
+  "cmd_config": 1, "cmd_other": 7, "cmd_unknown": 0,
   "memory": {
     "used_memory_bytes": 104857600,
     "used_memory_human": "100.00 MB",
@@ -303,6 +318,7 @@ Statistics are read from the shared TCP `ServerStats` when one was injected, oth
     "peak_memory_human": "120.00 MB",
     "used_memory_index": "60.00 MB",
     "used_memory_documents": "40.00 MB",
+    "memory_fragmentation_ratio": 1.2,
     "total_system_memory": 17179869184,
     "total_system_memory_human": "16.00 GB",
     "available_system_memory": 8589934592,
@@ -320,7 +336,8 @@ Statistics are read from the shared TCP `ServerStats` when one was injected, oth
     "total_postings": 40000,
     "avg_postings_per_term": 8.0,
     "delta_encoded_lists": 4000,
-    "roaring_bitmap_lists": 1000
+    "roaring_bitmap_lists": 1000,
+    "optimization_status": "idle"
   },
   "tables": {
     "app.articles": {
@@ -331,6 +348,17 @@ Statistics are read from the shared TCP `ServerStats` when one was injected, oth
       "memory_bytes": 104857600,
       "memory_human": "100.00 MB"
     }
+  },
+  "replication": {
+    "status": "running",
+    "gtid": "uuid:1-100",
+    "events": 1234,
+    "inserts_applied": 800, "inserts_skipped": 0,
+    "updates_applied": 300, "updates_added": 10, "updates_removed": 5,
+    "updates_modified": 285, "updates_skipped": 0,
+    "deletes_applied": 100, "deletes_skipped": 0,
+    "ddl_executed": 1,
+    "events_skipped_other_tables": 33
   },
   "cache": {
     "enabled": true,
@@ -346,14 +374,21 @@ Statistics are read from the shared TCP `ServerStats` when one was injected, oth
     "rejection_count": 0, "rejection_oversize": 0,
     "rejection_memory_budget": 0, "rejection_duplicate": 0,
     "stale_entry_removals": 0, "decompression_failures": 0, "stale_lru_entries": 0,
+    "forced_clears": 0,
     "invalidations_immediate": 2, "invalidations_deferred": 0, "invalidations_batches": 1,
-    "avg_hit_latency_ms": 0.12, "avg_miss_latency_ms": 3.4, "total_time_saved_ms": 32.8
+    "avg_hit_latency_ms": 0.12, "avg_miss_latency_ms": 3.4, "total_time_saved_ms": 32.8,
+    "max_memory_bytes": 33554432, "max_memory_human": "32.0MB",
+    "min_query_cost_ms": 10.0, "ttl_seconds": 3600, "compression_enabled": true
   }
 }
 ```
 
 Conditional fields:
 
+- `readiness_reason` appears only when `readiness` is `"not_ready"`, and carries the string `GET /health/ready` puts in `reason` (`src/server/readiness.cpp`).
+- The `cmd_*` counters are always present, including at 0, where `INFO` leaves out a counter that is 0 (`src/server/http_server.cpp`).
+- `memory.memory_fragmentation_ratio` appears only when the tables hold memory (`src/server/statistics_service.cpp`).
+- `replication.gtid` and `replication.events` are absent when no binlog reader is configured; `replication.status` is then `"disabled"`, otherwise `"running"` or `"stopped"` (`src/server/http_server.cpp`).
 - The system-memory block (`total_system_memory` … `system_memory_usage_ratio`) appears only when `GetSystemMemoryInfo()` succeeds; `system_memory_usage_ratio` additionally requires a non-zero total (`src/server/http_server.cpp`).
 - The process block (`process_rss*`) appears only when `GetProcessMemoryInfo()` succeeds (`src/server/http_server.cpp`).
 - `index.avg_postings_per_term` appears only when `total_terms > 0` (`src/server/http_server.cpp`).
@@ -828,8 +863,8 @@ Both surfaces order a result page through `search_pipeline::SortAndPaginateResul
 
 | # | Aspect | TCP behaviour | HTTP behaviour |
 |---|---|---|---|
-| 45 | Overall readiness | `INFO` reports `readiness: ready` or `readiness: not_ready` from the shared verdict. An unready reply includes `readiness_reason: <reason>` (`src/server/handlers/admin_handler.cpp`, `src/server/response_formatter.cpp`) | `/health/ready` and `/health/detail` report the same reason in `reason` when unready. `/health/detail` also reports per-component state |
-| 46 | Replication state in the overall report | `INFO`'s `replication_status` line is the reader's raw `IsRunning()`, so a dump pause or a SYNC reads as `stopped` (`src/server/response_formatter.cpp`) | `/health/detail` reports the availability classification, which names `paused_for_dump` and `paused_for_sync` separately from `disconnected` |
+| 45 | Overall readiness | `INFO` reports `readiness: ready` or `readiness: not_ready` from the shared verdict. An unready reply includes `readiness_reason: <reason>` (`src/server/handlers/admin_handler.cpp`, `src/server/response_formatter.cpp`) | `/info` reports the same `readiness` and `readiness_reason`. `/health/ready` and `/health/detail` report the same reason in `reason` when unready. `/health/detail` also reports per-component state |
+| 46 | Replication state in the overall report | `INFO`'s `replication_status` line is the reader's raw `IsRunning()`, so a dump pause or a SYNC reads as `stopped` (`src/server/response_formatter.cpp`) | `/info` reports the same value in `replication.status`. `/health/detail` reports the availability classification, which names `paused_for_dump` and `paused_for_sync` separately from `disconnected` |
 
 ### TCP commands with no HTTP route
 

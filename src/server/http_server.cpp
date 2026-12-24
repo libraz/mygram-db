@@ -1704,7 +1704,7 @@ void HttpServer::HandleGet(const httplib::Request& req, httplib::Response& res) 
   SendJson(res, kHttpOk, response);
 }
 
-void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& res) {
+void HttpServer::HandleInfo(const httplib::Request& req, httplib::Response& res) {
   // Increment request counter on the effective stats instance
   RecordRequest();
   RecordCommand(query::QueryType::INFO);
@@ -1719,10 +1719,24 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
   response["version"] = ::mygramdb::Version::String();
   response["uptime_seconds"] = effective_stats.GetUptimeSeconds();
 
+  // The verdict TCP INFO and the health routes report
+  const ReadinessVerdict verdict = EvaluateReadiness(CurrentReadinessInputs());
+  response["data_initialized"] = verdict.data_initialized;
+  response["readiness"] = verdict.ready ? "ready" : "not_ready";
+  if (!verdict.ready) {
+    response["readiness_reason"] = verdict.reason;
+  }
+
   // Statistics (from TCP server if available)
   auto srv_stats = effective_stats.GetStatistics();
   response["total_requests"] = srv_stats.total_requests;
   response["total_commands_processed"] = srv_stats.total_commands_processed;
+  response["total_connections_received"] = srv_stats.total_connections_received;
+  response["connected_clients"] = srv_stats.active_connections;
+  response["text_normalization_failures"] = mygram::utils::GetTextNormalizationFailureCount();
+  for (const auto& field : kCommandCounterFields) {
+    response[std::string(field.name)] = srv_stats.*field.value;
+  }
 
   // TCP INFO, /info and /metrics share one bounded snapshot because memory
   // accounting traverses retained document/index data and is expensive.
@@ -1758,6 +1772,9 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
   memory_obj["peak_memory_human"] = mygram::utils::FormatBytes(peak_memory);
   memory_obj["used_memory_index"] = mygram::utils::FormatBytes(aggregated_metrics.total_index_memory);
   memory_obj["used_memory_documents"] = mygram::utils::FormatBytes(aggregated_metrics.total_doc_memory);
+  if (const auto ratio = StatisticsService::MemoryFragmentationRatio(aggregated_metrics, peak_memory)) {
+    memory_obj["memory_fragmentation_ratio"] = *ratio;
+  }
 
   // System memory information
   auto sys_info = mygram::utils::GetSystemMemoryInfo();
@@ -1799,10 +1816,39 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
   }
   index_obj["delta_encoded_lists"] = aggregated_metrics.total_delta_encoded;
   index_obj["roaring_bitmap_lists"] = aggregated_metrics.total_roaring_bitmap;
+  index_obj["optimization_status"] = StatisticsService::OptimizationStatus(aggregated_metrics);
   response["index"] = index_obj;
 
   // Per-table breakdown
   response["tables"] = tables_obj;
+
+#ifdef USE_MYSQL
+  // Withheld without credentials, like the Replication section of TCP INFO.
+  if (AdminCredentialsAccepted(req)) {
+    json replication_obj;
+    if (binlog_reader_ != nullptr) {
+      replication_obj["status"] = binlog_reader_->IsRunning() ? "running" : "stopped";
+      replication_obj["gtid"] = binlog_reader_->GetCurrentGTID();
+      replication_obj["events"] = binlog_reader_->GetProcessedEvents();
+    } else {
+      replication_obj["status"] = "disabled";
+    }
+    replication_obj["inserts_applied"] = srv_stats.repl_inserts_applied;
+    replication_obj["inserts_skipped"] = srv_stats.repl_inserts_skipped;
+    replication_obj["updates_applied"] = srv_stats.repl_updates_applied;
+    replication_obj["updates_added"] = srv_stats.repl_updates_added;
+    replication_obj["updates_removed"] = srv_stats.repl_updates_removed;
+    replication_obj["updates_modified"] = srv_stats.repl_updates_modified;
+    replication_obj["updates_skipped"] = srv_stats.repl_updates_skipped;
+    replication_obj["deletes_applied"] = srv_stats.repl_deletes_applied;
+    replication_obj["deletes_skipped"] = srv_stats.repl_deletes_skipped;
+    replication_obj["ddl_executed"] = srv_stats.repl_ddl_executed;
+    replication_obj["events_skipped_other_tables"] = srv_stats.repl_events_skipped_other_tables;
+    response["replication"] = replication_obj;
+  }
+#else
+  (void)req;
+#endif
 
   // Cache statistics
   json cache_obj;
@@ -1832,12 +1878,18 @@ void HttpServer::HandleInfo(const httplib::Request& /*req*/, httplib::Response& 
     cache_obj["stale_entry_removals"] = cache_stats.stale_entry_removals;
     cache_obj["decompression_failures"] = cache_stats.decompression_failures;
     cache_obj["stale_lru_entries"] = cache_stats.stale_lru_entries;
+    cache_obj["forced_clears"] = cache_stats.forced_clears;
     cache_obj["invalidations_immediate"] = cache_stats.invalidations_immediate;
     cache_obj["invalidations_deferred"] = cache_stats.invalidations_deferred;
     cache_obj["invalidations_batches"] = cache_stats.invalidations_batches;
     cache_obj["avg_hit_latency_ms"] = cache_stats.AverageCacheHitLatency();
     cache_obj["avg_miss_latency_ms"] = cache_stats.AverageCacheMissLatency();
     cache_obj["total_time_saved_ms"] = cache_stats.TotalTimeSaved();
+    cache_obj["max_memory_bytes"] = cache_stats.max_memory_bytes;
+    cache_obj["max_memory_human"] = mygram::utils::FormatBytes(cache_stats.max_memory_bytes);
+    cache_obj["min_query_cost_ms"] = cache_stats.min_query_cost_ms;
+    cache_obj["ttl_seconds"] = cache_stats.ttl_seconds;
+    cache_obj["compression_enabled"] = cache_stats.compression_enabled;
   } else {
     cache_obj["enabled"] = false;
   }

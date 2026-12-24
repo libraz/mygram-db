@@ -506,41 +506,10 @@ std::string ResponseFormatter::FormatInfoResponse(const AggregatedMetrics& metri
 
   // Command counters
   oss << "# Commandstats\r\n";
-  if (cmd_stats.cmd_search > 0) {
-    oss << "cmd_search: " << cmd_stats.cmd_search << "\r\n";
-  }
-  if (cmd_stats.cmd_count > 0) {
-    oss << "cmd_count: " << cmd_stats.cmd_count << "\r\n";
-  }
-  if (cmd_stats.cmd_get > 0) {
-    oss << "cmd_get: " << cmd_stats.cmd_get << "\r\n";
-  }
-  if (cmd_stats.cmd_info > 0) {
-    oss << "cmd_info: " << cmd_stats.cmd_info << "\r\n";
-  }
-  if (cmd_stats.cmd_save > 0) {
-    oss << "cmd_save: " << cmd_stats.cmd_save << "\r\n";
-  }
-  if (cmd_stats.cmd_load > 0) {
-    oss << "cmd_load: " << cmd_stats.cmd_load << "\r\n";
-  }
-  if (cmd_stats.cmd_replication_status > 0) {
-    oss << "cmd_replication_status: " << cmd_stats.cmd_replication_status << "\r\n";
-  }
-  if (cmd_stats.cmd_replication_stop > 0) {
-    oss << "cmd_replication_stop: " << cmd_stats.cmd_replication_stop << "\r\n";
-  }
-  if (cmd_stats.cmd_replication_start > 0) {
-    oss << "cmd_replication_start: " << cmd_stats.cmd_replication_start << "\r\n";
-  }
-  if (cmd_stats.cmd_config > 0) {
-    oss << "cmd_config: " << cmd_stats.cmd_config << "\r\n";
-  }
-  if (cmd_stats.cmd_other > 0) {
-    oss << "cmd_other: " << cmd_stats.cmd_other << "\r\n";
-  }
-  if (cmd_stats.cmd_unknown > 0) {
-    oss << "cmd_unknown: " << cmd_stats.cmd_unknown << "\r\n";
+  for (const auto& field : kCommandCounterFields) {
+    if (const uint64_t count = cmd_stats.*field.value; count > 0) {
+      oss << field.name << ": " << count << "\r\n";
+    }
   }
   oss << "\r\n";
 
@@ -554,10 +523,8 @@ std::string ResponseFormatter::FormatInfoResponse(const AggregatedMetrics& metri
   oss << "used_memory_documents: " << mygram::utils::FormatBytes(metrics.total_doc_memory) << "\r\n";
 
   // Memory fragmentation estimate
-  if (metrics.total_memory > 0) {
-    size_t peak = stats.GetPeakMemoryUsage();
-    double fragmentation = peak > 0 ? static_cast<double>(peak) / static_cast<double>(metrics.total_memory) : 1.0;
-    oss << "memory_fragmentation_ratio: " << std::fixed << std::setprecision(2) << fragmentation << "\r\n";
+  if (const auto ratio = StatisticsService::MemoryFragmentationRatio(metrics, stats.GetPeakMemoryUsage())) {
+    oss << "memory_fragmentation_ratio: " << std::fixed << std::setprecision(2) << *ratio << "\r\n";
   }
 
   // System memory information
@@ -598,11 +565,7 @@ std::string ResponseFormatter::FormatInfoResponse(const AggregatedMetrics& metri
   oss << "roaring_bitmap_lists: " << metrics.total_roaring_bitmap << "\r\n";
 
   // Optimization status
-  if (metrics.any_table_optimizing) {
-    oss << "optimization_status: in_progress\r\n";
-  } else {
-    oss << "optimization_status: idle\r\n";
-  }
+  oss << "optimization_status: " << StatisticsService::OptimizationStatus(metrics) << "\r\n";
   oss << "\r\n";
 
   // Tables
@@ -792,41 +755,11 @@ std::string ResponseFormatter::FormatPrometheusMetrics(
   // Command counters by type
   oss << "# HELP mygramdb_command_total Total number of commands executed by type\n";
   oss << "# TYPE mygramdb_command_total counter\n";
-  if (cmd_stats.cmd_search > 0) {
-    oss << "mygramdb_command_total{command=\"search\"} " << cmd_stats.cmd_search << "\n";
-  }
-  if (cmd_stats.cmd_count > 0) {
-    oss << "mygramdb_command_total{command=\"count\"} " << cmd_stats.cmd_count << "\n";
-  }
-  if (cmd_stats.cmd_get > 0) {
-    oss << "mygramdb_command_total{command=\"get\"} " << cmd_stats.cmd_get << "\n";
-  }
-  if (cmd_stats.cmd_info > 0) {
-    oss << "mygramdb_command_total{command=\"info\"} " << cmd_stats.cmd_info << "\n";
-  }
-  if (cmd_stats.cmd_save > 0) {
-    oss << "mygramdb_command_total{command=\"save\"} " << cmd_stats.cmd_save << "\n";
-  }
-  if (cmd_stats.cmd_load > 0) {
-    oss << "mygramdb_command_total{command=\"load\"} " << cmd_stats.cmd_load << "\n";
-  }
-  if (cmd_stats.cmd_replication_status > 0) {
-    oss << "mygramdb_command_total{command=\"replication_status\"} " << cmd_stats.cmd_replication_status << "\n";
-  }
-  if (cmd_stats.cmd_replication_stop > 0) {
-    oss << "mygramdb_command_total{command=\"replication_stop\"} " << cmd_stats.cmd_replication_stop << "\n";
-  }
-  if (cmd_stats.cmd_replication_start > 0) {
-    oss << "mygramdb_command_total{command=\"replication_start\"} " << cmd_stats.cmd_replication_start << "\n";
-  }
-  if (cmd_stats.cmd_config > 0) {
-    oss << "mygramdb_command_total{command=\"config\"} " << cmd_stats.cmd_config << "\n";
-  }
-  if (cmd_stats.cmd_other > 0) {
-    oss << "mygramdb_command_total{command=\"other\"} " << cmd_stats.cmd_other << "\n";
-  }
-  if (cmd_stats.cmd_unknown > 0) {
-    oss << "mygramdb_command_total{command=\"unknown\"} " << cmd_stats.cmd_unknown << "\n";
+  constexpr std::string_view kCounterPrefix = "cmd_";
+  for (const auto& field : kCommandCounterFields) {
+    if (const uint64_t count = cmd_stats.*field.value; count > 0) {
+      oss << "mygramdb_command_total{command=\"" << field.name.substr(kCounterPrefix.size()) << "\"} " << count << "\n";
+    }
   }
   oss << "\n";
 
@@ -845,12 +778,10 @@ std::string ResponseFormatter::FormatPrometheusMetrics(
   oss << "\n";
 
   // Memory fragmentation ratio
-  if (metrics.total_memory > 0) {
-    size_t peak = stats.GetPeakMemoryUsage();
-    double fragmentation = peak > 0 ? static_cast<double>(peak) / static_cast<double>(metrics.total_memory) : 1.0;
+  if (const auto ratio = StatisticsService::MemoryFragmentationRatio(metrics, stats.GetPeakMemoryUsage())) {
     oss << "# HELP mygramdb_memory_fragmentation_ratio Memory fragmentation ratio\n";
     oss << "# TYPE mygramdb_memory_fragmentation_ratio gauge\n";
-    oss << "mygramdb_memory_fragmentation_ratio " << std::fixed << std::setprecision(2) << fragmentation << "\n";
+    oss << "mygramdb_memory_fragmentation_ratio " << std::fixed << std::setprecision(2) << *ratio << "\n";
     oss << "\n";
   }
 

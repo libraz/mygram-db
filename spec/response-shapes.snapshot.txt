@@ -800,10 +800,12 @@
 <     "accounted_memory_human": "<INT>",
 <     "avg_hit_latency_ms": <DURATION_MS>,
 <     "avg_miss_latency_ms": <DURATION_MS>,
+<     "compression_enabled": true,
 <     "current_entries": <INT>,
 <     "decompression_failures": <INT>,
 <     "enabled": true,
 <     "evictions": <INT>,
+<     "forced_clears": 0,
 <     "hit_rate": <FLOAT>,
 <     "hits": <INT>,
 <     "invalidation_index_memory_bytes": <INT>,
@@ -811,8 +813,11 @@
 <     "invalidations_batches": <INT>,
 <     "invalidations_deferred": <INT>,
 <     "invalidations_immediate": <INT>,
+<     "max_memory_bytes": 33554432,
+<     "max_memory_human": "32.0MB",
 <     "memory_bytes": <INT>,
 <     "memory_human": "<BYTES_HUMAN>",
+<     "min_query_cost_ms": 10.0,
 <     "misses": <INT>,
 <     "misses_invalidated": <INT>,
 <     "misses_not_found": <INT>,
@@ -825,11 +830,27 @@
 <     "stale_lru_entries": <INT>,
 <     "total_queries": <INT>,
 <     "total_time_saved_ms": <DURATION_MS>,
-<     "ttl_expirations": <INT>
+<     "ttl_expirations": <INT>,
+<     "ttl_seconds": 3600
 <   },
+<   "cmd_config": <INT>,
+<   "cmd_count": <INT>,
+<   "cmd_get": <INT>,
+<   "cmd_info": <INT>,
+<   "cmd_load": <INT>,
+<   "cmd_other": <INT>,
+<   "cmd_replication_start": <INT>,
+<   "cmd_replication_status": <INT>,
+<   "cmd_replication_stop": <INT>,
+<   "cmd_save": <INT>,
+<   "cmd_search": <INT>,
+<   "cmd_unknown": <INT>,
+<   "connected_clients": <INT>,
+<   "data_initialized": true,
 <   "index": {
 <     "avg_postings_per_term": 1.620253164556962,
 <     "delta_encoded_lists": 79,
+<     "optimization_status": "idle",
 <     "roaring_bitmap_lists": 0,
 <     "total_documents": 6,
 <     "total_postings": 128,
@@ -838,6 +859,7 @@
 <   "memory": {
 <     "available_system_memory": <INT>,
 <     "available_system_memory_human": "<BYTES_HUMAN>",
+<     "memory_fragmentation_ratio": <FLOAT>,
 <     "memory_health": "<ENUM>",
 <     "peak_memory_bytes": <INT>,
 <     "peak_memory_human": "<BYTES_HUMAN>",
@@ -853,6 +875,7 @@
 <     "used_memory_human": "<BYTES_HUMAN>",
 <     "used_memory_index": "<BYTES_HUMAN>"
 <   },
+<   "readiness": "ready",
 <   "server": "MygramDB",
 <   "tables": {
 <     "app.articles": {
@@ -864,7 +887,9 @@
 <       "terms": 79
 <     }
 <   },
+<   "text_normalization_failures": 0,
 <   "total_commands_processed": <INT>,
+<   "total_connections_received": <INT>,
 <   "total_requests": <INT>,
 <   "uptime_seconds": <INT>,
 <   "version": "<VERSION>"

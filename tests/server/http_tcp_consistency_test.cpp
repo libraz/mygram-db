@@ -2066,6 +2066,154 @@ TEST_F(HttpTcpConsistencyTest, InfoFiguresComeFromOneSharedSnapshot) {
   sharing_server.Stop();
 }
 
+// Every figure TCP INFO reports is in /info as well, so a field added to one
+// surface cannot be missing from the other.
+TEST_F(HttpTcpConsistencyTest, EveryInfoFieldIsReportedOverHttp) {
+  config::Config config = *config_;
+  config.cache.enabled = true;
+  ServerConfig tcp_cfg;
+  tcp_cfg.host = "127.0.0.1";
+  tcp_cfg.port = 0;
+  tcp_cfg.allow_cidrs = {"127.0.0.1/32"};
+  tcp_cfg.admin_token = config.api.admin_token;
+#ifdef USE_MYSQL
+  mysql::IBinlogReader* reader = &binlog_reader_;
+  TcpServer tcp_server(tcp_cfg, table_contexts_, "./dumps", &config, &binlog_reader_);
+#else
+  mysql::IBinlogReader* reader = nullptr;
+  TcpServer tcp_server(tcp_cfg, table_contexts_, "./dumps", &config);
+#endif
+  ASSERT_TRUE(tcp_server.Start());
+  HttpServerConfig http_cfg;
+  http_cfg.bind = "127.0.0.1";
+  http_cfg.port = testing::FindAvailableLoopbackPort();
+  ASSERT_GT(http_cfg.port, 0);
+  http_cfg.allow_cidrs = {"127.0.0.1/32"};
+  HttpServer http_server(http_cfg, table_contexts_, &config, reader);
+  tcp_server.AttachTo(http_server);
+  ASSERT_TRUE(http_server.Start());
+
+  // INFO leaves out a command that never ran and the reason of a ready server.
+  for (const auto type :
+       {query::QueryType::SEARCH, query::QueryType::COUNT, query::QueryType::GET, query::QueryType::SAVE,
+        query::QueryType::LOAD, query::QueryType::REPLICATION_STATUS, query::QueryType::REPLICATION_STOP,
+        query::QueryType::REPLICATION_START, query::QueryType::CONFIG_SHOW, query::QueryType::UNKNOWN}) {
+    tcp_server.GetMutableStats()->IncrementCommand(type);
+  }
+  tcp_server.GetDumpLoadInProgressFlag()->store(true);
+
+  client::ClientConfig client_config;
+  client_config.host = "127.0.0.1";
+  client_config.port = tcp_server.GetPort();
+  client::MygramClient tcp_client(client_config);
+  ASSERT_TRUE(tcp_client.Connect());
+  ASSERT_TRUE(tcp_client.SendCommand("AUTH maintenance-secret"));
+  const auto tcp_info = tcp_client.SendCommand("INFO");
+  ASSERT_TRUE(tcp_info);
+
+  httplib::Client client("127.0.0.1", http_cfg.port);
+  auto http_info = client.Get("/info", httplib::Headers{{"Authorization", "Bearer maintenance-secret"}});
+  ASSERT_TRUE(http_info);
+  ASSERT_EQ(http_info->status, 200) << http_info->body;
+  const json body = json::parse(http_info->body);
+
+  // The only names that differ; clients already read each of them from /info.
+  const std::map<std::string, std::string> renamed = {
+      // /info says "peak_memory" where INFO keeps the "used_memory" prefix.
+      {"used_memory_peak_bytes", "/memory/peak_memory_bytes"},
+      // The readable form follows its byte count.
+      {"used_memory_peak_human", "/memory/peak_memory_human"},
+      // "rejection_count" is the total of the "rejection_*" keys beside it.
+      {"cache_rejections", "/cache/rejection_count"},
+  };
+  const auto is_reported = [&](const std::string& key) {
+    if (const auto alias = renamed.find(key); alias != renamed.end()) {
+      return body.contains(json::json_pointer(alias->second));
+    }
+    for (const std::string group : {"cache", "replication"}) {
+      if (key.rfind(group + "_", 0) == 0) {
+        return body.contains(json::json_pointer("/" + group + "/" + key.substr(group.size() + 1)));
+      }
+    }
+    return body.contains(key) || body["memory"].contains(key) || body["index"].contains(key);
+  };
+  std::istringstream lines(*tcp_info);
+  std::string line;
+  size_t fields = 0;
+  std::vector<std::string> command_fields;
+  while (std::getline(lines, line)) {
+    const auto colon = line.find(": ");
+    if (colon == std::string::npos) {
+      continue;
+    }
+    ++fields;
+    const std::string key = line.substr(0, colon);
+    EXPECT_TRUE(is_reported(key)) << "/info lacks " << line;
+    if (key.rfind("cmd_", 0) == 0) {
+      command_fields.push_back(key);
+    }
+  }
+  EXPECT_GT(fields, 70U) << *tcp_info;
+  // INFO prints the counters in this order.
+  const std::vector<std::string> expected_commands = {"cmd_search",
+                                                      "cmd_count",
+                                                      "cmd_get",
+                                                      "cmd_info",
+                                                      "cmd_save",
+                                                      "cmd_load",
+                                                      "cmd_replication_status",
+                                                      "cmd_replication_stop",
+                                                      "cmd_replication_start",
+                                                      "cmd_config",
+                                                      "cmd_other",
+                                                      "cmd_unknown"};
+  EXPECT_EQ(command_fields, expected_commands);
+
+  tcp_server.GetDumpLoadInProgressFlag()->store(false);
+  http_server.Stop();
+  EXPECT_TRUE(tcp_server.Stop());
+}
+
+#ifdef USE_MYSQL
+// /info needs no token, so it withholds what TCP INFO withholds before AUTH.
+TEST_F(HttpTcpConsistencyTest, InfoReplicationFiguresFollowTheTcpCredentialRule) {
+  constexpr size_t kReplicationFields = 14;
+  const auto get_info = [&](const config::Config& config, const httplib::Headers& headers) {
+    HttpServerConfig http_cfg;
+    http_cfg.bind = "127.0.0.1";
+    http_cfg.port = testing::FindAvailableLoopbackPort();
+    http_cfg.allow_cidrs = {"127.0.0.1/32"};
+    HttpServer server(http_cfg, table_contexts_, &config, &binlog_reader_);
+    EXPECT_TRUE(server.Start());
+    httplib::Client client("127.0.0.1", http_cfg.port);
+    auto response = client.Get("/info", headers);
+    EXPECT_TRUE(response);
+    server.Stop();
+    return response ? response->body : std::string("{}");
+  };
+
+  for (const httplib::Headers& refused :
+       {httplib::Headers{}, httplib::Headers{{"Authorization", "Bearer wrong-token"}}}) {
+    const std::string text = get_info(*config_, refused);
+    EXPECT_FALSE(json::parse(text).contains("replication")) << text;
+    EXPECT_EQ(text.find("uuid:1-42"), std::string::npos) << text;
+  }
+
+  const json accepted = json::parse(get_info(*config_, {{"Authorization", "Bearer maintenance-secret"}}));
+  ASSERT_TRUE(accepted.contains("replication")) << accepted;
+  EXPECT_EQ(accepted["replication"].size(), kReplicationFields) << accepted;
+  EXPECT_EQ(accepted["replication"]["status"], "running");
+  EXPECT_EQ(accepted["replication"]["gtid"], "uuid:1-42");
+  EXPECT_EQ(accepted["replication"]["events"], 4321);
+
+  config::Config open_config = *config_;
+  open_config.api.admin_token.clear();
+  const json open = json::parse(get_info(open_config, {}));
+  ASSERT_TRUE(open.contains("replication")) << open;
+  EXPECT_EQ(open["replication"].size(), kReplicationFields) << open;
+}
+#endif
+
 // Row 12: `mode:"boolean"` goes through the TCP parser, so the checks it applies
 // to a search expression run on HTTP too and report the same code.
 TEST_F(HttpTcpConsistencyTest, BooleanExpressionValidationMatchesAcrossSurfaces) {

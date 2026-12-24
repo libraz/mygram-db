@@ -5,11 +5,13 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
 #include <memory>
+#include <string_view>
 
 #include "query/query_parser.h"
 
@@ -85,6 +87,28 @@ struct Statistics {
   uint64_t requests_denied_connection_limit_tcp = 0;
   uint64_t requests_denied_pool_full_tcp = 0;
 };
+
+/// A per-command counter and the name every surface reports it under.
+struct CommandCounterField {
+  std::string_view name;
+  uint64_t Statistics::*value;
+};
+
+/// The per-command counters, in the order INFO prints them.
+inline constexpr std::array<CommandCounterField, 12> kCommandCounterFields = {{
+    {"cmd_search", &Statistics::cmd_search},
+    {"cmd_count", &Statistics::cmd_count},
+    {"cmd_get", &Statistics::cmd_get},
+    {"cmd_info", &Statistics::cmd_info},
+    {"cmd_save", &Statistics::cmd_save},
+    {"cmd_load", &Statistics::cmd_load},
+    {"cmd_replication_status", &Statistics::cmd_replication_status},
+    {"cmd_replication_stop", &Statistics::cmd_replication_stop},
+    {"cmd_replication_start", &Statistics::cmd_replication_start},
+    {"cmd_config", &Statistics::cmd_config},
+    {"cmd_other", &Statistics::cmd_other},
+    {"cmd_unknown", &Statistics::cmd_unknown},
+}};
 
 /**
  * @brief Thread-safe server statistics tracker

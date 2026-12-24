@@ -10,6 +10,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 #include "index/index.h"
@@ -98,6 +99,12 @@ class StatisticsService {
    * @param metrics Pre-computed aggregated metrics
    */
   static void UpdateServerStatistics(ServerStats& stats, const AggregatedMetrics& metrics);
+
+  /// Peak over current memory; empty when the tables hold no memory.
+  static std::optional<double> MemoryFragmentationRatio(const AggregatedMetrics& metrics, size_t peak_memory);
+
+  /// "in_progress" while any table is being optimized, otherwise "idle".
+  static std::string_view OptimizationStatus(const AggregatedMetrics& metrics);
 };
 
 /**
