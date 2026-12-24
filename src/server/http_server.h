@@ -525,10 +525,8 @@ class HttpServer {
   /**
    * @brief Resolution result for a request-bound table context.
    *
-   * Carries the (already-validated) `TableContext*` and an HTTP status code
-   * describing the failure mode. On success the pointer is non-null and
-   * `status` is 200; on failure the pointer is null, `status` carries the
-   * intended HTTP code, and `message` is the user-facing reason.
+   * On success `table_ctx` is non-null and `error` is empty; on failure
+   * `table_ctx` is null and `error` says why.
    */
   struct TableContextLookup {
     TableContext* table_ctx = nullptr;          ///< Non-null on success.
@@ -545,15 +543,14 @@ class HttpServer {
    * would otherwise resolve. No character set is imposed on the name, as on TCP. In order:
    *   1. `config::RequiresQualifiedTableReferences` — reject a bare name when
    *      the configuration spans two or more databases.
-   *   3. `ResolveTableKey` — resolve a possibly bare identity to its canonical
+   *   2. `ResolveTableKey` — resolve a possibly bare identity to its canonical
    *      qualified key.
-   *   4. `table_contexts_.find` — ensure the table exists.
-   *   5. Non-null `index` and `doc_store` — defensive against partially
+   *   3. `table_contexts_.find` — ensure the table exists.
+   *   4. Non-null `index` and `doc_store` — defensive against partially
    *      initialised contexts.
    *
    * @param table_name URL-extracted table identity (qualified or bare).
-   * @return `TableContextLookup` whose `table_ctx` is non-null on success and
-   *         whose `status` / `message` describe the error otherwise.
+   * @return The table context and canonical key, or the error to answer with.
    */
   TableContextLookup ResolveHttpTableContext(const std::string& table_name);
 

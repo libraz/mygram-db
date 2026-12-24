@@ -60,8 +60,7 @@ TcpServer::TcpServer(ServerConfig config, std::unordered_map<std::string, TableC
       table_contexts_(std::move(table_contexts)),
       binlog_reader_(binlog_reader) {
   config_.parsed_allow_cidrs = mygram::utils::ParseAllowCidrs(config_.allow_cidrs);
-  // NOTE: Component initialization moved to Start() method
-  // This allows for better error handling and resource cleanup
+  // Components are built in Start(), which can report a failure.
 }
 
 TcpServer::~TcpServer() {
@@ -170,10 +169,8 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
   // Create rate limiter (if configured). RequestDispatcher enforces the
   // token bucket per peer IP for every TCP command frame.
   //
-  // Held as shared_ptr so HttpServer can co-own the same instance via
-  // A client's quota MUST apply across
-  // protocols. Two independent limiters give the client effectively 2x the
-  // configured limit, which silently defeats DoS protection.
+  // Shared with HttpServer through AttachTo(): one quota must cover both
+  // protocols, or a client gets twice the configured limit.
   if (full_config_ != nullptr) {
     rate_limiter_ = std::make_shared<RateLimiter>(static_cast<size_t>(full_config_->api.rate_limiting.capacity),
                                                   static_cast<size_t>(full_config_->api.rate_limiting.refill_rate),
@@ -189,8 +186,7 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
   }
 
 #ifdef USE_MYSQL
-  // Create SYNC operation manager (if MySQL enabled) - needed before ServerLifecycleManager
-  // Note: Must be created before lifecycle manager because SyncHandler needs it
+  // Created before the lifecycle manager because SyncHandler needs it.
   sync_manager_ = std::make_unique<SyncOperationManager>(table_contexts_, full_config_, binlog_reader_,
                                                          &replication_pause_counter_, nullptr, &operation_coordinator_);
   sync_manager_->SetCompletionCallback(initial_data_.mark_table_initialized);
@@ -284,11 +280,9 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
     }
   }
 
-  // Reactor I/O model: create the IoReactor up front. This is the only I/O
-  // path; the legacy blocking one-thread-per-connection model was removed in
-  // Step 4. On platforms with no supported event multiplexer (neither epoll
-  // nor kqueue), IoReactor::Start() returns kNetworkReactorUnsupported and
-  // we propagate that error up — there is no fallback.
+  // The reactor is the only I/O path. On a platform with neither epoll nor
+  // kqueue, IoReactor::Start() returns kNetworkReactorUnsupported and startup
+  // fails; there is no fallback.
   ReactorConfig rcfg;
   if (config_.max_write_queue_bytes > 0) {
     rcfg.max_write_queue_bytes = static_cast<size_t>(config_.max_write_queue_bytes);
@@ -322,8 +316,7 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
   }
   mygram::utils::StructuredLog().Event("reactor_mode_enabled").Field("backend", reactor_->BackendName()).Info();
 
-  // Install the acceptor reactor handler.
-  //
+  // Hand each accepted fd to the reactor.
   {
     IoReactor* reactor_ptr = reactor_.get();
     RequestDispatcher* dispatcher_ptr = dispatcher_.get();
