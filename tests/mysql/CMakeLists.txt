@@ -725,7 +725,7 @@ if(USE_MYSQL AND MYSQL_FOUND)
   gtest_discover_tests(binlog_reader_start_test
     DISCOVERY_MODE POST_BUILD
     DISCOVERY_TIMEOUT 30
-    PROPERTIES LABELS "SLOW"
+    PROPERTIES LABELS "SLOW" TIMEOUT 120
   )
 
   # Column type support table (no MySQL connection required)

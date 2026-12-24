@@ -208,6 +208,24 @@ TEST_F(BinlogReaderStartTest, AStartWhoseStreamIsRefusedCanBeRepeated) {
   EXPECT_FALSE(reader_->IsRunning());
 }
 
+TEST_F(BinlogReaderStartTest, AStreamThatOpensAfterTheTimeoutKeepsTheReasonOfTheFailedStart) {
+  // Start() waits 30 s. The 11 bytes of the answer take 33 s, each within the 5 s the connection waits for data.
+  auto slow = AnsweringSession();
+  slow.trickled = "SET @source_binlog_checksum";
+  slow.trickle_interval = seconds(3);
+  // The main connection, then the metadata and the binlog connection of the start.
+  FakeMysqlServer source({AnsweringSession(), AnsweringSession(), slow});
+  ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
+
+  const auto started = reader_->Start();
+
+  EXPECT_TRUE(Received(source, FakeMysqlServer::kBinlogDump)) << "the stream did not open";
+  ASSERT_FALSE(started);
+  EXPECT_EQ(started.error().message(), "Timed out opening initial binlog stream");
+  EXPECT_EQ(reader_->GetLastError(), "Timed out opening initial binlog stream");
+  EXPECT_FALSE(reader_->IsRunning());
+}
+
 TEST_F(BinlogReaderStartTest, AReaderSurvivesASourceLostRepeatedlyAfterTheLogin) {
   // Every login is accepted; the source is then lost at a different statement of the session setup.
   const auto lost_stream = SessionLostAt(FakeMysqlServer::kBinlogDump);

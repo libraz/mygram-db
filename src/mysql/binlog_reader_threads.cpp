@@ -368,8 +368,14 @@ void BinlogReader::ReaderThreadFunc() {
     auto publish_initial_stream_state = [this](StreamStartupState state) {
       {
         std::lock_guard<std::mutex> lock(stream_startup_mutex_);
-        if (stream_startup_state_ != StreamStartupState::kPending) {
+        // Start() gives up under this lock; a stream that opens later must not erase the reason.
+        if (stream_startup_state_ != StreamStartupState::kPending || should_stop_) {
           return;
+        }
+        if (state == StreamStartupState::kOpened) {
+          // The open stream overcomes whatever ended the previous run. Clearing before
+          // publishing keeps an error raised by this run's first events.
+          SetLastError(mygram::utils::Error{});
         }
         stream_startup_state_ = state;
       }
@@ -455,9 +461,6 @@ void BinlogReader::ReaderThreadFunc() {
 
       if (initial_stream_open_pending) {
         initial_stream_open_pending = false;
-        // The open stream overcomes whatever ended the previous run. Clearing before
-        // publishing keeps an error raised by this run's first events.
-        SetLastError(mygram::utils::Error{});
         publish_initial_stream_state(StreamStartupState::kOpened);
       } else if (auto error = GetLastErrorObject(); error.is_error()) {
         recovering_error = std::move(error);

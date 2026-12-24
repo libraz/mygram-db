@@ -281,10 +281,11 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
                stream_startup_state_ == StreamStartupState::kFailed;
       });
       if (!signalled) {
-        SetLastError(MakeError(ErrorCode::kMySQLBinlogError, "Timed out opening initial binlog stream"));
+        const Error timed_out = MakeError(ErrorCode::kMySQLBinlogError, "Timed out opening initial binlog stream");
+        SetLastError(timed_out);
         should_stop_.store(true, std::memory_order_release);
         WakeQueueWaiters();
-        return MakeUnexpected(GetLastErrorObject());
+        return MakeUnexpected(timed_out);
       }
       if (stream_startup_state_ == StreamStartupState::kFailed) {
         should_stop_.store(true, std::memory_order_release);

@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <mutex>
 #include <optional>
@@ -46,11 +47,13 @@ class FakeMysqlServer {
 
   /// How one accepted connection treats statements containing `match`.
   struct Session {
-    std::string match;                 ///< Empty = no statement is treated specially
-    uint16_t error_code = 0;           ///< Error to answer with; 0 = close the socket instead of answering
-    std::vector<Answer> answers = {};  ///< Result sets for other statements; the first match wins
-    std::string unanswered = {};       ///< Statements containing this are received and never answered
-    uint16_t login_error = 0;          ///< Error to answer the login with; 0 = accept it
+    std::string match;                              ///< Empty = no statement is treated specially
+    uint16_t error_code = 0;                        ///< Error to answer with; 0 = close the socket instead of answering
+    std::vector<Answer> answers = {};               ///< Result sets for other statements; the first match wins
+    std::string unanswered = {};                    ///< Statements containing this are received and never answered
+    uint16_t login_error = 0;                       ///< Error to answer the login with; 0 = accept it
+    std::string trickled = {};                      ///< Statements containing this get their OK one byte at a time
+    std::chrono::milliseconds trickle_interval{0};  ///< Pause before each of those bytes
   };
 
   /// Connections beyond the end of @p sessions behave like the last one.
@@ -144,13 +147,29 @@ class FakeMysqlServer {
     return payload.empty() || ReadExact(fd, payload.data(), payload.size());
   }
 
-  static void WritePacket(int fd, const std::string& payload, uint8_t sequence) {
+  void TrickleOk(int fd, std::chrono::milliseconds interval) const {
+    const std::string packet = Packet(OkPayload(), 1);
+    for (const char byte : packet) {
+      const auto due = std::chrono::steady_clock::now() + interval;
+      while (!stop_.load() && std::chrono::steady_clock::now() < due) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(kPollMs));
+      }
+      Send(fd, std::string(1, byte));
+    }
+  }
+
+  static std::string Packet(const std::string& payload, uint8_t sequence) {
     std::string packet;
     packet.push_back(static_cast<char>(payload.size() & 0xFF));
     packet.push_back(static_cast<char>((payload.size() >> 8) & 0xFF));
     packet.push_back(static_cast<char>((payload.size() >> 16) & 0xFF));
     packet.push_back(static_cast<char>(sequence));
-    packet += payload;
+    return packet + payload;
+  }
+
+  static void WritePacket(int fd, const std::string& payload, uint8_t sequence) { Send(fd, Packet(payload, sequence)); }
+
+  static void Send(int fd, const std::string& packet) {
 #ifdef MSG_NOSIGNAL
     constexpr int kFlags = MSG_NOSIGNAL;
 #else
@@ -274,6 +293,10 @@ class FakeMysqlServer {
           statements_.push_back(statement);
         }
         if (!session.unanswered.empty() && statement.find(session.unanswered) != std::string::npos) {
+          continue;
+        }
+        if (!session.trickled.empty() && statement.find(session.trickled) != std::string::npos) {
+          TrickleOk(client, session.trickle_interval);
           continue;
         }
         if (!session.match.empty() && statement.find(session.match) != std::string::npos) {
