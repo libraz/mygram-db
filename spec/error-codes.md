@@ -220,16 +220,16 @@ Client codes are produced inside the client library and `mygram-cli`; they never
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 7000 | `kClientNotConnected` | Not connected | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp`, `src/cli/mygram-cli.cpp` |
-| 7001 | `kClientConnectionFailed` | Connection failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7002 | `kClientSendFailed` | Send failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7003 | `kClientReceiveFailed` | Receive failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7004 | `kClientInvalidResponse` | Invalid response | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_response.cpp`, `src/client/mygramclient.cpp` |
-| 7005 | `kClientTimeout` | Timeout | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7006 | `kClientAlreadyConnected` | Already connected | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp` |
+| 7000 | `kClientNotConnected` | Not connected | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp`, `src/cli/mygram-cli.cpp` |
+| 7001 | `kClientConnectionFailed` | Connection failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp` |
+| 7002 | `kClientSendFailed` | Send failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp` |
+| 7003 | `kClientReceiveFailed` | Receive failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp` |
+| 7004 | `kClientInvalidResponse` | Invalid response | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_response.cpp`, `src/client/mygramclient_connection.cpp` |
+| 7005 | `kClientTimeout` | Timeout | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp`, `src/client/mygramclient.cpp` |
+| 7006 | `kClientAlreadyConnected` | Already connected | `C++ SDK`, `C ABI` | `src/client/mygramclient_connection.cpp` |
 | 7007 | `kClientCommandFailed` | Command failed | `C ABI` — allocation and command-dispatch failures inside the C wrapper | `src/client/mygramclient_c.cpp` |
-| 7008 | `kClientConnectionClosed` | Connection closed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7009 | `kClientInvalidArgument` | Invalid argument | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp`, `src/client/mygramclient_c.cpp` |
+| 7008 | `kClientConnectionClosed` | Connection closed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp` |
+| 7009 | `kClientInvalidArgument` | Invalid argument | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp`, `src/client/mygramclient_connection.cpp`, `src/client/mygramclient_c.cpp` |
 | 7010 | `kClientServerError` | Server error | `C++ SDK`, `C ABI`, `CLI` — assigned when a server `ERROR` frame omits a numeric code (`ParseServerErrorResponse`), and when `DUMP SAVE` completion polling reads a `DUMP STATUS` of `FAILED` (`src/client/mygramclient.cpp`) | `src/client/mygramclient_response.cpp`, `src/client/mygramclient.cpp` |
 | 7011 | `kClientProtocolError` | Protocol error | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7012 | `kClientExpressionParseError` | Expression parse error | `C++ SDK` only — the C ABI expression functions are free functions with no client handle, so they return `-1` and a `diagnostic` string, and the code itself is not reachable through `mygramclient_get_last_error_code()` | `src/client/search_expression.cpp` |

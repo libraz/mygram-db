@@ -853,7 +853,7 @@ TEST_F(MygramClientTest, SearchCountGetAndFacetAcceptDatabaseQualifiedTableName)
 /**
  * @brief Connect() reaches a server bound to an IPv6 address (or a hostname
  * resolving only to an AAAA record). getaddrinfo resolves with AF_UNSPEC and
- * every candidate address is tried in turn (see Connect(), mygramclient.cpp).
+ * every candidate address is tried in turn (see Connect(), mygramclient_connection.cpp).
  */
 TEST_F(MygramClientTest, ConnectsToIpv6Loopback) {
   server::ServerConfig ipv6_server_config;
