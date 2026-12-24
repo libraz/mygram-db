@@ -10,7 +10,6 @@
 #include <cerrno>
 #include <cstring>
 #include <ctime>
-#include <filesystem>
 #include <limits>
 #include <sstream>
 #include <streambuf>
@@ -416,45 +415,9 @@ Expected<void, Error> WriteDumpV2(
   const auto& temp_filepath = writer.GetTempPath();
 
   try {
-    // Ensure parent directory exists
-    std::filesystem::path file_path(filepath);
-    std::filesystem::path parent_dir = file_path.parent_path();
-
-    if (!parent_dir.empty() && !std::filesystem::exists(parent_dir)) {
-      std::error_code error_code;
-      if (!std::filesystem::create_directories(parent_dir, error_code)) {
-        LogStorageError("create_directory", parent_dir.string(), error_code.message());
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
-    }
-
-    // SECURITY: Validate dump directory is not a symlink
-    if (!parent_dir.empty() && std::filesystem::exists(parent_dir)) {
-      if (std::filesystem::is_symlink(parent_dir)) {
-        StructuredLog()
-            .Event("storage_security_error")
-            .Field("type", "symlink_directory")
-            .Field("filepath", parent_dir.string())
-            .Error();
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-      }
-    }
-
-    // SECURITY: Check if final path is a symlink
-    std::error_code error_code;
-    if (std::filesystem::is_symlink(filepath, error_code)) {
-      StructuredLog().Event("storage_security_error").Field("type", "symlink_file").Field("filepath", filepath).Error();
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
-    }
-
-    // Remove any existing temp file
-    std::filesystem::remove(temp_filepath, error_code);
-
-    // SECURITY: The temp is created O_EXCL | O_NOFOLLOW with mode 600 and verified owned by this user
-    auto created_temp = writer.CreateDumpTempFile();
+    auto created_temp = dump_internal::OpenDumpTempFile(writer, filepath);
     if (!created_temp) {
-      LogStorageError("create_temp_file", temp_filepath, created_temp.error().message());
-      return MakeUnexpected(MakeError(ErrorCode::kStorageDumpWriteError, "Write operation failed"));
+      return MakeUnexpected(created_temp.error());
     }
     const int file_descriptor = *created_temp;
     FDGuard fd_guard(file_descriptor);
