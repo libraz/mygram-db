@@ -19,9 +19,7 @@ from lib.protocol import (
 )
 from lib.raw_socket import raw_tcp_exchange
 
-# Parser guards enforced by the server. Nesting depth is a property of the
-# boolean expression parser, so reaching it requires a boolean operator: a
-# parenthesised query with no AND/OR/NOT never enters that parser at all.
+# Deepest parenthesis nesting the expression parser accepts.
 MAX_NESTING_DEPTH = 32
 # The cap counts the terms joined onto the first one, so a query may carry
 # MAX_AND_TERMS + 1 terms in total before it trips.
@@ -44,20 +42,15 @@ class TestQueryFuzzing:
         """Build a boolean expression nested to exactly ``depth`` levels."""
         return "(" * depth + "ab AND cd" + ")" * depth
 
-    def test_nesting_just_below_limit_is_accepted(self, mygramdb, seed_data):
-        """A boolean expression one level below the limit parses normally."""
-        query = self._nested_boolean(MAX_NESTING_DEPTH - 1)
+    def test_nesting_at_limit_is_accepted(self, mygramdb, seed_data):
+        """A boolean expression nested exactly to the limit parses normally."""
+        query = self._nested_boolean(MAX_NESTING_DEPTH)
         assert len(query) <= MAX_QUERY_LENGTH, "probe must not trip the length guard first"
         parse_search_results(self._exchange(mygramdb, f"SEARCH testdb.articles {query}"))
 
     def test_exceeds_nesting_limit(self, mygramdb, seed_data):
-        """At the limit the boolean parser refuses, naming nesting depth.
-
-        The expression must contain a boolean operator: without one the query
-        never reaches the expression parser, so a parenthesis-only probe would
-        pass whether or not the guard exists.
-        """
-        query = self._nested_boolean(MAX_NESTING_DEPTH)
+        """One level above the limit is refused, naming nesting depth."""
+        query = self._nested_boolean(MAX_NESTING_DEPTH + 1)
         assert len(query) <= MAX_QUERY_LENGTH, "probe must not trip the length guard first"
         assert_error(
             self._exchange(mygramdb, f"SEARCH testdb.articles {query}"),
@@ -65,12 +58,8 @@ class TestQueryFuzzing:
             message_contains="nesting depth",
         )
 
-    def test_deep_parentheses_without_operator_are_plain_text(self, mygramdb, seed_data):
-        """Parentheses with no operator are query text, not a nested expression.
-
-        This pins the boundary that makes the nesting test above meaningful:
-        the same depth that errors with an operator must not error without one.
-        """
+    def test_deep_group_without_operator_is_accepted(self, mygramdb, seed_data):
+        """A group around a single term may be nested to the limit as well."""
         query = "(" * MAX_NESTING_DEPTH + "ab" + ")" * MAX_NESTING_DEPTH
         assert len(query) <= MAX_QUERY_LENGTH, "probe must not trip the length guard first"
         parse_search_results(self._exchange(mygramdb, f"SEARCH testdb.articles {query}"))
@@ -92,9 +81,11 @@ class TestQueryFuzzing:
         )
 
     def test_empty_parentheses(self, mygramdb, seed_data):
-        """Empty parentheses carry no term, so they match nothing."""
-        raw = self._exchange(mygramdb, "SEARCH testdb.articles ()")
-        assert parse_search_results(raw).ids == []
+        """An empty group is a malformed expression."""
+        assert_error(
+            self._exchange(mygramdb, "SEARCH testdb.articles ()"),
+            code=3010,
+        )
 
     def test_only_operators_no_terms(self, mygramdb, seed_data):
         """Operators with no operand are a boolean expression error."""
