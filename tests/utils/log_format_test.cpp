@@ -17,6 +17,7 @@
 #include <fstream>
 #include <memory>
 #include <mutex>
+#include <new>
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <regex>
@@ -635,6 +636,48 @@ TEST_F(LogHoldTest, FullHoldWritesItsLinesAndLetsLaterOnesThrough) {
   spdlog::info("formatted");
   ASSERT_EQ(sink_->records.size(), ScopedLogHold::kMaxLines + 2);
   EXPECT_EQ(json::parse(sink_->records.back().line)["message"], "formatted");
+}
+
+/// Fails like a file on a full disk or a formatter without memory.
+class FailingSink : public spdlog::sinks::base_sink<std::mutex> {
+ public:
+  explicit FailingSink(bool out_of_memory) : out_of_memory_(out_of_memory) {}
+  size_t attempts = 0;
+
+ protected:
+  void sink_it_(const spdlog::details::log_msg& /*msg*/) override {
+    ++attempts;
+    if (out_of_memory_) {
+      throw std::bad_alloc();
+    }
+    throw spdlog::spdlog_ex("no space left");
+  }
+  void flush_() override { throw spdlog::spdlog_ex("no space left"); }
+
+ private:
+  bool out_of_memory_;
+};
+
+TEST(LogHoldFailureTest, SinkThatCannotWriteLosesItsLinesOnly) {
+  for (const bool out_of_memory : {false, true}) {
+    for (const bool set_format : {false, true}) {
+      SCOPED_TRACE(testing::Message() << "out_of_memory=" << out_of_memory << " set_format=" << set_format);
+      const auto failing = std::make_shared<FailingSink>(out_of_memory);
+      const auto working = std::make_shared<RecordingSink>();
+      const mygramdb::testing::ScopedDefaultLogger scope(
+          std::make_shared<spdlog::logger>("failing", spdlog::sinks_init_list{failing, working}));
+      {
+        ScopedLogHold hold;
+        LogOneOfEach();
+        if (set_format) {
+          EXPECT_NO_THROW(LogManager::Instance().SetFormat(LogFormat::JSON));
+        }
+      }
+      EXPECT_EQ(failing->attempts, 2U);
+      EXPECT_EQ(working->records.size(), 2U);
+      EXPECT_EQ(spdlog::default_logger()->sinks().size(), 2U);
+    }
+  }
 }
 
 TEST_P(LogFormatTest, HeldLinesReachTheSinkInstalledByStartup) {

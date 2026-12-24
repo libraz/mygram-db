@@ -88,6 +88,7 @@ class LogManager::HoldingSink final : public spdlog::sinks::base_sink<std::mutex
   explicit HoldingSink(std::vector<spdlog::sink_ptr> targets) : targets_(std::move(targets)) {}
 
   const std::vector<spdlog::sink_ptr>& Targets() const { return targets_; }
+  std::vector<spdlog::sink_ptr> TakeTargets() { return std::move(targets_); }
 
   /// Writes the lines as if @p logger had logged them, so that they carry its name.
   void WriteTo(const spdlog::logger& logger) {
@@ -110,12 +111,20 @@ class LogManager::HoldingSink final : public spdlog::sinks::base_sink<std::mutex
   void flush_() override {}
 
  private:
+  /// Drops a line that cannot be written, as a logger does: a full disk must not end the start.
+  static void TryWrite(spdlog::sinks::sink& sink, const spdlog::details::log_msg& line) {
+    try {
+      sink.log(line);
+      sink.flush();
+    } catch (...) {
+    }
+  }
+
   void WriteLocked(const std::vector<spdlog::sink_ptr>& sinks) {
     for (const auto& sink : sinks) {
       for (const auto& line : lines_) {
-        sink->log(line);
+        TryWrite(*sink, line);
       }
-      sink->flush();
     }
     lines_.clear();
   }
@@ -197,8 +206,9 @@ void LogManager::ReleaseHeld() {
   }
 }
 
+// Runs in a destructor, so nothing here may throw: the sinks are moved, not copied.
 void LogManager::ReleaseHeldLocked() {
-  held_logger_->sinks() = holding_sink_->Targets();
+  held_logger_->sinks() = holding_sink_->TakeTargets();
   holding_sink_->WriteTo(*spdlog::default_logger());
   holding_sink_.reset();
   held_logger_.reset();

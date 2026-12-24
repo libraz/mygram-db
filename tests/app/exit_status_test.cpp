@@ -280,6 +280,13 @@ TEST_F(ProcessExitStatus, FailedServerStartExitsWithTheStatusOfItsStage) {
   EXPECT_EQ(log_file.status, 1);
   EXPECT_NE(log_file.log.find("logging_config_failed"), std::string::npos) << log_file.log;
 
+  // Every write to the log file fails there. The start goes on to the missing synonym file.
+  if (::access("/dev/full", W_OK) == 0) {
+    const auto full_disk =
+        RunProcess({"-c", WriteConfig(Path("dumps"), MissingSynonyms(), "logging:\n  file: /dev/full\n")});
+    EXPECT_EQ(full_disk.status, 78);
+  }
+
   const auto dump_dir = RunProcess({"-c", WriteConfig(under_file)});
   EXPECT_EQ(dump_dir.status, 1);
   EXPECT_NE(dump_dir.log.find("dump_directory_verification_failed"), std::string::npos) << dump_dir.log;
