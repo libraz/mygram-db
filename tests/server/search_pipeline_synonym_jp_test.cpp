@@ -43,7 +43,6 @@ constexpr const char* kHalfKanaDatabase =
     "\xef\xbe\x83\xef\xbe\x9e\xef\xbd\xb0\xef\xbe\x80\xef\xbe\x8d\xef\xbe\x9e\xef\xbd\xb0\xef\xbd\xbd";  // ﾃﾞｰﾀﾍﾞｰｽ
 constexpr const char* kTokyo = "\xe6\x9d\xb1\xe4\xba\xac";                                               // 東京
 constexpr const char* kTokyoTo = "\xe6\x9d\xb1\xe4\xba\xac\xe9\x83\xbd";                                 // 東京都
-constexpr const char* kOsaka = "\xe5\xa4\xa7\xe9\x98\xaa";                                               // 大阪
 // Doc text helpers
 const std::string kDocTokyoTo =
     "\xe6\x9d\xb1\xe4\xba\xac\xe9\x83\xbd\xe7\x9f\xa5\xe4\xba\x8b\xe9\x81\xb8\xe6\x8c\x99";  // 東京都知事選挙
