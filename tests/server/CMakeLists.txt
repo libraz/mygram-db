@@ -952,6 +952,7 @@ add_executable(search_pipeline_test
   search_cache_test.cpp
   search_ordering_test.cpp
   search_terms_test.cpp
+  search_execution_test.cpp
 )
 
 target_link_libraries(search_pipeline_test
