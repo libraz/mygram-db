@@ -647,6 +647,9 @@ class OptimizeShutdownTest : public HttpTcpConsistencyTest {
                        "application/json");
   }
 
+  static constexpr const char* kCancelledMessage =
+      "Optimization of 'app.articles' was cancelled: server is shutting down";
+
   std::atomic<int> batches_{0};
   std::promise<void> held_;
   std::promise<void> release_;
@@ -665,6 +668,35 @@ TEST_F(OptimizeShutdownTest, TcpRefusesNewOperationsWhileTheHttpServerStops) {
 
   ReleaseBatch();
   EXPECT_TRUE(stopped.get());
+}
+
+TEST_F(OptimizeShutdownTest, HttpOptimizeEndsAfterTheCurrentBatch) {
+  auto running = std::async(std::launch::async, [this] { return OptimizeOverHttp(); });
+  ASSERT_EQ(held_.get_future().wait_for(kWaitLimit), std::future_status::ready);
+  auto stopped = BeginShutdown();
+  EXPECT_TRUE(WaitUntilOperationsAreRefused());
+  ReleaseBatch();
+
+  const auto response = running.get();
+  EXPECT_TRUE(stopped.get());
+  ASSERT_TRUE(response) << httplib::to_string(response.error());
+  EXPECT_EQ(response->status, 503) << response->body;
+  const auto body = json::parse(response->body);
+  EXPECT_EQ(body.value("error_code", 0), static_cast<int>(mygram::utils::ErrorCode::kServerShuttingDown));
+  EXPECT_EQ(body.value("error", ""), kCancelledMessage);
+  EXPECT_EQ(batches_.load(), 1);
+}
+
+TEST_F(OptimizeShutdownTest, TcpOptimizeEndsAfterTheCurrentBatch) {
+  auto running = std::async(std::launch::async, [this] { return OptimizeOverTcp(); });
+  ASSERT_EQ(held_.get_future().wait_for(kWaitLimit), std::future_status::ready);
+  auto stopped = BeginShutdown();
+  EXPECT_TRUE(WaitUntilOperationsAreRefused());
+  ReleaseBatch();
+
+  EXPECT_EQ(running.get(), std::string("ERROR 6027 ") + kCancelledMessage);
+  EXPECT_TRUE(stopped.get());
+  EXPECT_EQ(batches_.load(), 1);
 }
 
 TEST_F(HttpTcpConsistencyTest, HttpOptimizePassesARefusalThroughForAnUnknownTable) {

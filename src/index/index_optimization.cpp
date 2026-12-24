@@ -146,7 +146,7 @@ void Index::Optimize(uint64_t total_docs) {
       .Info();
 }
 
-bool Index::OptimizeInBatches(uint64_t total_docs, size_t batch_size) {
+bool Index::OptimizeInBatches(uint64_t total_docs, size_t batch_size, const std::function<bool()>& cancelled) {
   // Check if already optimizing
   bool expected = false;
   if (!is_optimizing_.compare_exchange_strong(expected, true)) {
@@ -211,6 +211,15 @@ bool Index::OptimizeInBatches(uint64_t total_docs, size_t batch_size) {
 
   // Process in batches to allow periodic updates
   for (size_t i = 0; i < total_terms; i += batch_size) {
+    if (cancelled && cancelled()) {
+      mygram::utils::StructuredLog()
+          .Event("index_batch_optimization_cancelled")
+          .Field("processed", static_cast<uint64_t>(i))
+          .Field("total", static_cast<uint64_t>(total_terms))
+          .Info();
+      return false;
+    }
+
     size_t batch_end = std::min(i + batch_size, total_terms);
 
     // Step 1a: Take snapshot of posting list VERSIONS for this batch (brief shared_lock)

@@ -250,9 +250,12 @@ class Index {
    * @brief Optimize posting lists in batches (thread-safe, minimal memory overhead)
    * @param total_docs Total document count
    * @param batch_size Number of terms to optimize per batch
-   * @return true if optimization started, false if already in progress
+   * @param cancelled Optional callback, asked before each batch, that ends the run there. Every term stays
+   *                  searchable: the published batches are optimized, the others are untouched.
+   * @return false if an optimization is already in progress or @p cancelled ended this one
    */
-  bool OptimizeInBatches(uint64_t total_docs, size_t batch_size = kDefaultOptimizeBatchSize);
+  bool OptimizeInBatches(uint64_t total_docs, size_t batch_size = kDefaultOptimizeBatchSize,
+                         const std::function<bool()>& cancelled = {});
 
   /**
    * @brief Check if optimization is currently running

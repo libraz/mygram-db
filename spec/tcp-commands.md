@@ -1139,6 +1139,11 @@ OK OPTIMIZED tables=<n> terms=<n> delta=<n> roaring=<n> memory=<human>\r\n
 Failure to optimize a table → `ERROR 5 Failed to optimize table: <name>`
 (`src/server/handlers/debug_handler.cpp`). Memory gates are described in §10.2.
 
+A server shutdown ends a running `OPTIMIZE` after the batch of terms in progress: the command
+answers `ERROR 6027 Optimization of '<table>' was cancelled: server is shutting down`. The batches
+already finished stay optimized, the remaining terms keep their previous form, and search results
+are the same in both (`src/server/handlers/debug_handler.cpp`).
+
 ### 10.7 `DEBUG ON` / `DEBUG OFF`
 
 Missing mode → `ERROR 3000 DEBUG requires ON or OFF`; a mode other than `ON`/`OFF` →
@@ -1403,7 +1408,7 @@ ERROR <numeric-code> <message>
 | 6007 | `kNetworkInvalidRequest` | request frame larger than the 1 MiB read cap |
 | 6019 | `kNetworkReactorModifyFailed` | backpressure interest update rejected by the event multiplexer |
 | 6026 | `kServerInitMissingDependency` | configuration or variable manager unavailable |
-| 6027 | `kServerShuttingDown` | `SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START` or `REPLICATION STOP` requested after shutdown has been initiated |
+| 6027 | `kServerShuttingDown` | `SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START` or `REPLICATION STOP` requested after shutdown has been initiated; also a `DUMP LOAD` or `OPTIMIZE` that shutdown cancelled while it ran |
 | 6028 | `kServerLoading` | request during `DUMP LOAD` |
 | 6029 | `kServerNotReady` | Read of a synchronizing table or a configured table without initial data. Also an incomplete initial load for `DUMP SAVE`, a missing GTID, or replication stopped where running replication is required |
 | 6030 | `kServerBusy` | rate limit; frame-queue overflow; thread-pool saturation; conflicts with `DUMP SAVE`/`DUMP LOAD`/`OPTIMIZE`; `REPLICATION STOP` while any `SYNC` is in flight; memory gates |

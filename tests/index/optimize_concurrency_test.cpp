@@ -13,7 +13,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <map>
 #include <set>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -859,6 +861,60 @@ TEST_F(OptimizeConcurrencyTest, BatchOptimizationPreservesTermIdentityAcrossBatc
   EXPECT_TRUE(test_index->SearchAnd({"zq"}).empty()) << "an erased term must not be republished";
   EXPECT_EQ(test_index->SearchAnd({"sh"}), before["sh"]);
   EXPECT_EQ(test_index->SearchAnd({"ar"}), before["ar"]);
+}
+
+/// A run that ends between two batches leaves every term with the documents it had, and usable.
+TEST_F(OptimizeConcurrencyTest, CancellationBetweenBatchesKeepsEveryTermSearchable) {
+  constexpr DocId kDocs = 3000;
+  constexpr size_t kBatchSize = 8;
+  const auto text_of = [](DocId doc_id) { return "shared " + std::to_string(doc_id); };
+  std::set<std::string> terms;
+  Index test_index(2, 1);
+  for (DocId doc_id = 1; doc_id <= kDocs; ++doc_id) {
+    const std::string text = text_of(doc_id);
+    test_index.AddDocument(doc_id, text);
+    for (size_t i = 0; i + 1 < text.size(); ++i) {
+      terms.insert(text.substr(i, 2));
+    }
+  }
+  const auto search_all = [&] {
+    std::map<std::string, std::vector<DocId>> found;
+    for (const auto& term : terms) {
+      found[term] = test_index.SearchAnd({term});
+    }
+    return found;
+  };
+  const auto before = search_all();
+  ASSERT_EQ(before.at("sh").size(), kDocs);
+  const auto statistics = test_index.GetStatistics();
+  ASSERT_GT(statistics.total_terms, 2 * kBatchSize);
+
+  int published = 0;
+  SetBeforeBatchOptimizationPublishHook(test_index, [&] { ++published; });
+  EXPECT_FALSE(test_index.OptimizeInBatches(kDocs, kBatchSize, [&] { return published == 2; }));
+
+  EXPECT_EQ(published, 2);
+  EXPECT_FALSE(test_index.IsOptimizing());
+  EXPECT_EQ(search_all(), before);
+  EXPECT_EQ(test_index.GetStatistics().total_terms, statistics.total_terms);
+
+  // Both the optimized and the untouched terms take later writes.
+  test_index.AddDocument(kDocs + 1, text_of(1));
+  test_index.RemoveDocument(2, text_of(2));
+  auto expected = before;
+  for (auto& [term, documents] : expected) {
+    if (text_of(2).find(term) != std::string::npos) {
+      documents.erase(std::find(documents.begin(), documents.end(), DocId{2}));
+    }
+    if (text_of(1).find(term) != std::string::npos) {
+      documents.push_back(kDocs + 1);
+    }
+  }
+  EXPECT_EQ(search_all(), expected);
+
+  // A later run is admitted and completes.
+  EXPECT_TRUE(test_index.OptimizeInBatches(kDocs, kBatchSize));
+  EXPECT_EQ(search_all(), expected);
 }
 
 }  // namespace mygramdb::index
