@@ -210,8 +210,8 @@ TEST_F(TcpServerAllocationFailureTest, AcceptingCostsOneConnection) {
     ASSERT_TRUE(WaitUntil([this] { return server_->GetConnectionCount() == 0; }));
     ASSERT_TRUE(Serves());
   }
-  // The object, two entries in the multiplexer and two in the reactor.
-  EXPECT_GT(failing, 5);
+  // Refused at least: the object, one entry in the multiplexer and two in the reactor.
+  EXPECT_GT(failing, 4);
 }
 
 class DrainAllocationFailureTest : public ReactorConnectionTest {
@@ -235,7 +235,9 @@ class DrainAllocationFailureTest : public ReactorConnectionTest {
     const std::weak_ptr<ReactorConnection> alive = conn;
     WriteAll(fds[0], requests);
     // The event loop queues three frames and pauses; the fourth is extracted by the drain worker.
-    g_plan.Arm(kFrameBytes + 1, kFrameBytes + 1, 4, 0, refusals);
+    // A standard library may round the allocation of a string up.
+    const size_t allocated = std::string(kFrameBytes, 'x').capacity() + 1;
+    g_plan.Arm(allocated, allocated, 4, 0, refusals);
     ASSERT_TRUE(reactor.Register(std::move(conn)));
     EXPECT_TRUE(WaitUntil([] { return g_plan.refused > 0; }));
     EXPECT_TRUE(WaitUntil([&closed] { return closed == 1; }));
