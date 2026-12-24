@@ -2,6 +2,7 @@
 
 add_executable(query_parser_test
   query_parser_test.cpp
+  query_parser_highlight_test.cpp
 )
 
 target_link_libraries(query_parser_test
