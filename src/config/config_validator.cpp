@@ -66,12 +66,13 @@ class FirstErrorCollector : public nlohmann::json_schema::error_handler {
  public:
   struct Violation {
     json::json_pointer pointer;
+    json instance;
     std::string message;
   };
 
-  void error(const json::json_pointer& pointer, const json& /*instance*/, const std::string& message) override {
+  void error(const json::json_pointer& pointer, const json& instance, const std::string& message) override {
     if (!first_.has_value()) {
-      first_ = Violation{pointer, message};
+      first_ = Violation{pointer, instance, message};
     }
   }
 
@@ -80,6 +81,50 @@ class FirstErrorCollector : public nlohmann::json_schema::error_handler {
  private:
   std::optional<Violation> first_;
 };
+
+/// The schema of the value at `pointer`, or nullptr where only a combined or conditional schema describes it.
+const json* SchemaAt(const json& root, const json::json_pointer& pointer) {
+  if (pointer.empty()) {
+    return &root;
+  }
+  const json* parent = SchemaAt(root, pointer.parent_pointer());
+  if (parent == nullptr || !parent->is_object()) {
+    return nullptr;
+  }
+  if (const auto properties = parent->find("properties"); properties != parent->end() && properties->is_object()) {
+    if (const auto property = properties->find(pointer.back()); property != properties->end()) {
+      return &*property;
+    }
+  }
+  const auto items = parent->find("items");
+  return items == parent->end() ? nullptr : &*items;
+}
+
+/// "  Allowed values: a, b\n" when the violation is a value outside an enum or the absence of one, else "".
+std::string AllowedValuesLine(const json& schema, const FirstErrorCollector::Violation& violation) {
+  constexpr std::string_view kMissingPrefix = "required property '";
+
+  auto pointer = violation.pointer;
+  const std::string& message = violation.message;
+  if (message.compare(0, kMissingPrefix.size(), kMissingPrefix) == 0) {
+    const size_t name_end = message.rfind("' not found in object");
+    if (name_end == std::string::npos) {
+      return "";
+    }
+    pointer.push_back(message.substr(kMissingPrefix.size(), name_end - kMissingPrefix.size()));
+  } else if (message != "instance not found in required enum") {
+    return "";
+  }
+  const json* violated = SchemaAt(schema, pointer);
+  if (violated == nullptr || !violated->is_object() || !violated->contains("enum")) {
+    return "";
+  }
+  std::string values;
+  for (const auto& value : (*violated)["enum"]) {
+    values += (values.empty() ? "" : ", ") + (value.is_string() ? value.get<std::string>() : value.dump());
+  }
+  return "  Allowed values: " + values + "\n";
+}
 
 mygram::utils::Expected<nlohmann::json_schema::json_validator, mygram::utils::Error> CompileCustomSchema(
     const std::string& custom_schema) {
@@ -426,26 +471,35 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateConfigJson(const std
   try {
     json config_json = json::parse(config_json_str);
 
-    auto validate_with = [&](const json_validator& validator,
+    auto validate_with = [&](const json_validator& validator, const json& schema,
                              const std::string& schema_name) -> mygram::utils::Expected<void, Error> {
+      std::string violation;
+      std::string allowed_values;
       try {
-        validator.validate(config_json);
+        internal::FirstErrorCollector errors;
+        validator.validate(config_json, errors);
+        if (!errors.first().has_value()) {
+          return {};
+        }
+        const auto& first = *errors.first();
+        violation = "At " + first.pointer.to_string() + " of " + first.instance.dump() + " - " + first.message + "\n";
+        allowed_values = internal::AllowedValuesLine(schema, first);
       } catch (const std::exception& e) {
-        std::stringstream err_msg;
-        err_msg << "Configuration validation failed (" << schema_name << "):\n";
-        err_msg << "  " << e.what() << "\n\n";
-        err_msg << "  Common configuration issues:\n";
-        err_msg << "    - Missing required schema fields (such as tables); startup also requires effective mysql.user "
-                   "and mysql.database values\n";
-        err_msg << "    - Invalid data types (string instead of number, etc.)\n";
-        err_msg << "    - Invalid enum values (check allowed values)\n";
-        err_msg << "    - Table configuration missing 'name' or 'text_source'\n";
-        err_msg << "    - Invalid filter operators or types\n\n";
-        err_msg << "  Please check your configuration against the schema.\n";
-        err_msg << "  Example config: examples/config.yaml";
-        return MakeUnexpected(MakeError(ErrorCode::kConfigValidationError, err_msg.str()));
+        violation = e.what();
       }
-      return {};
+      std::stringstream err_msg;
+      err_msg << "Configuration validation failed (" << schema_name << "):\n";
+      err_msg << "  " << violation << "\n" << allowed_values << "\n";
+      err_msg << "  Common configuration issues:\n";
+      err_msg << "    - Missing required schema fields (such as tables); startup also requires effective mysql.user "
+                 "and mysql.database values\n";
+      err_msg << "    - Invalid data types (string instead of number, etc.)\n";
+      err_msg << "    - Invalid enum values (check allowed values)\n";
+      err_msg << "    - Table configuration missing 'name' or 'text_source'\n";
+      err_msg << "    - Invalid filter operators or types\n\n";
+      err_msg << "  Please check your configuration against the schema.\n";
+      err_msg << "  Example config: examples/config.yaml";
+      return MakeUnexpected(MakeError(ErrorCode::kConfigValidationError, err_msg.str()));
     };
 
     // A custom schema adds deployment-specific constraints; it must never
@@ -453,7 +507,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateConfigJson(const std
     // fields, or additionalProperties checks understood by the executable.
     json_validator built_in_validator;
     built_in_validator.set_root_schema(internal::BuiltInSchema());
-    auto built_in_result = validate_with(built_in_validator, "built-in schema");
+    auto built_in_result = validate_with(built_in_validator, internal::BuiltInSchema(), "built-in schema");
     if (!built_in_result) {
       return MakeUnexpected(built_in_result.error());
     }
@@ -462,7 +516,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateConfigJson(const std
       if (!custom_validator) {
         return MakeUnexpected(custom_validator.error());
       }
-      auto custom_result = validate_with(*custom_validator, "custom schema");
+      auto custom_result = validate_with(*custom_validator, json::parse(schema_json_str), "custom schema");
       if (!custom_result) {
         return MakeUnexpected(custom_result.error());
       }

@@ -266,6 +266,46 @@ TEST(ConfigErrorHandlingTest, DirectoryIsNotReadableAsConfigurationOrSchema) {
 }
 
 /**
+ * @brief The operator, who loads through the schema, sees every supported filter type
+ */
+TEST(ConfigErrorHandlingTest, UnsupportedAndMissingFilterTypeListEveryTypeWhenLoaded) {
+  for (const std::string filter : {"filters: [{name: a, type: uuid}]", "filters: [{name: a}]",
+                                   "required_filters: [{name: a, type: uuid, op: '=', value: 1}]",
+                                   "required_filters: [{name: a, op: '=', value: 1}]"}) {
+    SCOPED_TRACE(filter);
+    const std::string path = CreateTempYamlConfig(
+        "mysql: {user: t, database: t}\nreplication: {enable: false}\ntables:\n  - name: docs\n"
+        "    text_source: {column: body}\n    " +
+        filter + "\n");
+    const auto result = LoadConfig(path);
+    std::filesystem::remove(path);
+    ASSERT_FALSE(result);
+    for (const char* type : {"mediumint_unsigned", "boolean", "tinyint_unsigned"}) {
+      EXPECT_NE(result.error().message().find(type), std::string::npos) << type;
+    }
+  }
+}
+
+/**
+ * @brief An enum of a custom schema is listed too, and other violations list nothing
+ */
+TEST(ConfigErrorHandlingTest, AllowedValuesFollowTheViolatedSchema) {
+  const std::string config =
+      R"({"mysql": {"user": "t", "database": "t"}, "logging": {"level": "debug"},
+          "tables": [{"name": "docs", "text_source": {"column": "body"}}]})";
+  const auto by_enum = ValidateConfigJson(
+      config, R"({"properties": {"logging": {"properties": {"level": {"enum": ["info", "warn"]}}}}})");
+  ASSERT_FALSE(by_enum);
+  EXPECT_NE(by_enum.error().message().find("instance not found in required enum\n\n  Allowed values: info, warn\n"),
+            std::string::npos)
+      << by_enum.error().message();
+
+  const auto by_missing = ValidateConfigJson(config, R"({"required": ["cache"]})");
+  ASSERT_FALSE(by_missing);
+  EXPECT_EQ(by_missing.error().message().find("Allowed values"), std::string::npos) << by_missing.error().message();
+}
+
+/**
  * @brief Validation against loaded --schema text refuses what the loader refuses
  */
 TEST(ConfigErrorHandlingTest, LoadConfigForValidationWithSchemaTextAppliesCustomSchema) {
