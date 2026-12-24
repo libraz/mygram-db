@@ -156,7 +156,7 @@ class VerifyTextAllTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
     if (std::filesystem::exists(test_dump_dir_)) {
       std::filesystem::remove_all(test_dump_dir_);
@@ -346,7 +346,7 @@ class VerifyTextAsciiTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
   }
 
@@ -437,7 +437,7 @@ class VerifyTextOffTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
   }
 
@@ -514,7 +514,7 @@ class VerifyTextDumpConsistencyTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
     if (std::filesystem::exists(test_dump_dir_)) {
       std::filesystem::remove_all(test_dump_dir_);

@@ -86,7 +86,7 @@ class CacheCountIntegrationTest : public ::testing::Test {
 
   void TearDown() override {
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
   }
 

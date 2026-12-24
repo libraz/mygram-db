@@ -123,7 +123,7 @@ TEST(TcpServerMultiTableTest, MultiTableSearch) {
   EXPECT_TRUE(response3.find("ERROR 4007 Table not found") == 0) << response3;
 
   close(sock);
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 /**
@@ -206,7 +206,7 @@ TEST(TcpServerMultiTableTest, MultiTableCount) {
   EXPECT_TRUE(response2.find("OK COUNT 2") == 0);
 
   close(sock);
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 /**
@@ -301,7 +301,7 @@ TEST(TcpServerMultiTableTest, MultiTableGet) {
   EXPECT_TRUE(response3.find("ERROR") == 0);
 
   close(sock);
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 /**
@@ -377,7 +377,7 @@ TEST(TcpServerMultiTableTest, MultiTableInfo) {
               response.find("tables: table_b,table_a") != std::string::npos);
 
   close(sock);
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 /**
@@ -478,7 +478,7 @@ TEST(TcpServerMultiTableTest, TableIsolation) {
   EXPECT_TRUE(response4.find("OK RESULTS 0") == 0);
 
   close(sock);
-  server.Stop();
+  EXPECT_TRUE(server.Stop());
 }
 
 #ifdef USE_MYSQL

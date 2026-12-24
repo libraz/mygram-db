@@ -95,7 +95,7 @@ class EndToEndTest : public ::testing::Test {
   }
 
   void TearDown() override {
-    server_->Stop();
+    EXPECT_TRUE(server_->Stop());
     std::this_thread::sleep_for(std::chrono::milliseconds(100));
   }
 

@@ -419,7 +419,8 @@ TEST_F(GtidSnapshotIntegrationTest, MultipleSnapshotsWithDifferentGtids) {
     for (int j = 0; j < 10; ++j) {
       int doc_id = static_cast<int>(i * 10 + j + 1);
       table_ctx_->index->AddDocument(doc_id, "doc " + std::to_string(doc_id));
-      table_ctx_->doc_store->AddDocument(std::to_string(doc_id), {{"content", "doc " + std::to_string(doc_id)}});
+      EXPECT_TRUE(
+          table_ctx_->doc_store->AddDocument(std::to_string(doc_id), {{"content", "doc " + std::to_string(doc_id)}}));
     }
 
     // Create snapshot
@@ -490,7 +491,7 @@ TEST_F(GtidSnapshotIntegrationTest, GtidWithWhitespaceHandling) {
 
     // Add a test document
     table_ctx_->index->AddDocument(static_cast<int>(i + 1), "test doc");
-    table_ctx_->doc_store->AddDocument(std::to_string(i + 1), {{"content", "test doc"}});
+    EXPECT_TRUE(table_ctx_->doc_store->AddDocument(std::to_string(i + 1), {{"content", "test doc"}}));
 
     // Create snapshot with GTID containing whitespace
     std::string path = CreateSnapshotWithGtid(gtid_with_whitespace);
