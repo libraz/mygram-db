@@ -87,27 +87,11 @@ target_link_libraries(query_cache_test PRIVATE
   GTest::gtest_main
 )
 
-# Register once and label only the exact TTL, LRU, and concurrency cases.
-mygramdb_add_split_gtests(query_cache_test
-  SOURCE query_cache_test.cpp
-  RESOURCE_LOCK cache_state
-  SLOW_TIMEOUT 30
-  CONCURRENCY_TESTS
-    QueryCacheTest.ConcurrentAccess
-    QueryCacheTest.ConcurrentLookupAndErase
-    QueryCacheTest.LockUpgradeRaceCondition
-    QueryCacheTest.ConcurrentLookupsNoMetadataCorruption
-    QueryCacheTest.ConcurrentQueryCountAccuracy
-    QueryCacheTest.ABAProofLockUpgrade
-    QueryCacheTest.ConcurrentLookupEvictionABA
-    QueryCacheTest.Bug0070_ConcurrentLookupsNoLockUpgrade
-    QueryCacheTest.ConcurrentSetMinQueryCostAndSetTtlWithLookupInsert
-  SLOW_TESTS
-    QueryCacheTest.ConcurrentLookupAndErase
-    QueryCacheTest.ConcurrentLookupsNoMetadataCorruption
-    QueryCacheTest.ConcurrentLookupEvictionABA
-    QueryCacheTest.Bug0070_ConcurrentLookupsNoLockUpgrade
-    QueryCacheTest.ConcurrentSetMinQueryCostAndSetTtlWithLookupInsert
+# RESOURCE_LOCK: Prevent parallel execution to avoid cache state conflicts
+gtest_discover_tests(query_cache_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK cache_state
 )
 
 # Entry time to live
@@ -187,6 +171,29 @@ gtest_discover_tests(query_cache_statistics_test
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
   PROPERTIES RESOURCE_LOCK cache_state
+)
+
+# Concurrent lookups, inserts and removals
+add_executable(query_cache_concurrency_test
+  query_cache_concurrency_test.cpp
+)
+
+target_link_libraries(query_cache_concurrency_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+mygramdb_add_split_gtests(query_cache_concurrency_test
+  SOURCE query_cache_concurrency_test.cpp
+  RESOURCE_LOCK cache_state
+  SLOW_TIMEOUT 30
+  ALL_CONCURRENCY
+  SLOW_TESTS
+    QueryCacheTest.ConcurrentLookupAndErase
+    QueryCacheTest.ConcurrentLookupsNoMetadataCorruption
+    QueryCacheTest.ConcurrentLookupEvictionABA
+    QueryCacheTest.Bug0070_ConcurrentLookupsNoLockUpgrade
+    QueryCacheTest.ConcurrentSetMinQueryCostAndSetTtlWithLookupInsert
 )
 
 # CacheManager test
