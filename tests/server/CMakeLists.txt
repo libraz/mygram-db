@@ -50,6 +50,7 @@ add_executable(response_formatter_test
   response_formatter_test.cpp
   response_formatter_get_test.cpp
   prometheus_formatter_test.cpp
+  info_formatter_test.cpp
 )
 
 target_link_libraries(response_formatter_test
