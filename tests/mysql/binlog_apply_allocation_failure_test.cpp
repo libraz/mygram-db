@@ -113,6 +113,7 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 
 #ifdef USE_MYSQL
 
+#include <spdlog/sinks/callback_sink.h>
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
@@ -123,6 +124,7 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 #include <memory>
 #include <mutex>
 #include <stdexcept>
+#include <string_view>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -134,6 +136,7 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 #include "mysql/binlog_event_processor.h"
 #include "mysql/connection.h"
 #include "query/query_normalizer.h"
+#include "replication_source_session.h"
 #include "server/mock_binlog_reader.h"
 #include "server/sync_operation_manager.h"
 #include "support/cache_insert.h"
@@ -1177,6 +1180,102 @@ TEST_F(WorkerFailureAllocationTest, AMessageThatCannotBeCopiedStillStopsTheWorke
   }
   EXPECT_LT(copies, kMaxCopies);
   EXPECT_GT(copies, 2);
+}
+
+/**
+ * @brief Stopping a started reader needs no memory: both threads end and are joined
+ */
+class ReaderStopAllocationFailureTest : public BinlogReaderFixture {
+ protected:
+  void SetUp() override {
+    BinlogReaderFixture::SetUp();
+    source_ = std::make_unique<mygramdb::mysql::testing::FakeMysqlServer>(
+        std::vector{mygramdb::mysql::testing::ReplicationSourceSession()});
+    connection_config_.host = "127.0.0.1";
+    connection_config_.port = source_->port();
+    connection_config_.user = "test";
+    connection_config_.database = "app";
+    started_connection_ = std::make_unique<Connection>(connection_config_);
+    ASSERT_TRUE(started_connection_->Connect("test"));
+    table_config_.database = "app";
+    table_config_.required_filters.clear();
+    table_config_.filters.clear();
+    reader_config_.start_gtid = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-5";
+    reader_ = std::make_unique<BinlogReader>(*started_connection_, index_, doc_store_, table_config_,
+                                             config::MysqlConfig{}, reader_config_);
+    const auto started = reader_->Start();
+    ASSERT_TRUE(started) << started.error().message();
+  }
+
+  void TearDown() override {
+    EndMemoryGone();
+    BinlogReaderFixture::TearDown();
+  }
+
+  std::unique_ptr<mygramdb::mysql::testing::FakeMysqlServer> source_;
+  std::unique_ptr<Connection> started_connection_;
+};
+
+TEST_F(ReaderStopAllocationFailureTest, StoppingAReaderNeedsNoMemory) {
+  bool threw = false;
+  BeginMemoryGone();
+  try {
+    reader_->Stop();
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  EndMemoryGone();
+  EXPECT_FALSE(threw);
+  EXPECT_FALSE(reader_->IsRunning());
+}
+
+TEST_F(ReaderStopAllocationFailureTest, DestroyingAReaderNeedsNoMemory) {
+  BeginMemoryGone();
+  reader_.reset();
+  EndMemoryGone();
+}
+
+/// Memory runs out for Start() while it waits for the stream to open: all it still builds is its log line.
+TEST_F(ReaderStopAllocationFailureTest, AStreamThatOpenedIsKeptWithoutItsLogLine) {
+  reader_->Stop();
+  const char* const starting_thread = &t_thread_mark;
+  bool waiting = false;
+  bool line_written = false;
+  auto& sinks = spdlog::default_logger()->sinks();
+  sinks.push_back(std::make_shared<spdlog::sinks::callback_sink_mt>([&](const spdlog::details::log_msg& line) {
+    const std::string_view text(line.payload.data(), line.payload.size());
+    if (text.find("binlog_replication_start") != std::string_view::npos) {
+      waiting = true;
+      g_failing_thread = starting_thread;
+      g_memory_stays_exhausted = true;
+    }
+    line_written = line_written || text.find("binlog_reader_started") != std::string_view::npos;
+  }));
+  const auto started = reader_->Start();
+  EndMemoryGone();
+  const bool running = reader_->IsRunning();
+  reader_->Stop();
+  sinks.pop_back();
+  EXPECT_TRUE(waiting);
+  EXPECT_FALSE(line_written);
+  EXPECT_TRUE(started);
+  EXPECT_TRUE(running);
+}
+
+/// SYNC puts a reader back to its position after a failure that may have been for memory.
+TEST_F(BinlogReaderFixture, APositionIsSetWithoutItsLogLine) {
+  const std::string position = "ffffffff-0000-0000-0000-000000000001:1-5";
+  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-9");
+  bool threw = false;
+  BeginMemoryGone();
+  try {
+    reader_->SetCurrentGTID(position);
+  } catch (const std::bad_alloc&) {
+    threw = true;
+  }
+  EndMemoryGone();
+  EXPECT_FALSE(threw);
+  EXPECT_EQ(reader_->GetCurrentGTID(), position);
 }
 
 }  // namespace

@@ -25,6 +25,7 @@
 #include "mysql/mysql_binlog_stream.h"
 #include "server/server_types.h"  // For TableContext definition
 #include "utils/fd_guard.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 #include "utils/writer_turn_mutex.h"
 
@@ -296,13 +297,15 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
       }
     }
 
-    mygram::utils::StructuredLog()
-        .Event("binlog_reader_started")
-        .Field("host", connection_.GetConfig().host)
-        .Field("port", static_cast<uint64_t>(connection_.GetConfig().port))
-        .Field("gtid", GetCurrentGTID())
-        .Field("server_id", static_cast<int64_t>(config_.server_id))
-        .Info();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("binlog_reader_started")
+          .Field("host", connection_.GetConfig().host)
+          .Field("port", static_cast<uint64_t>(connection_.GetConfig().port))
+          .Field("gtid", GetCurrentGTID())
+          .Field("server_id", static_cast<int64_t>(config_.server_id))
+          .Info();
+    });
     starting_.store(false, std::memory_order_release);
     release_on_failure.Release();
     return {};
@@ -328,7 +331,7 @@ void BinlogReader::Stop() {
     return;
   }
 
-  mygram::utils::StructuredLog().Event("binlog_reader_stopping").Info();
+  mygram::utils::LogOrDrop([&] { mygram::utils::StructuredLog().Event("binlog_reader_stopping").Info(); });
   should_stop_.store(true, std::memory_order_release);
 
   // Wake up worker thread
@@ -350,10 +353,12 @@ void BinlogReader::Stop() {
   active_threads_.store(0, std::memory_order_release);
   should_stop_.store(false, std::memory_order_relaxed);  // Reset for next Start()
   processing_failure_reconnect_requested_.store(ProcessingFailureKind::kNone, std::memory_order_relaxed);
-  mygram::utils::StructuredLog()
-      .Event("binlog_reader_stopped")
-      .Field("events_processed", static_cast<int64_t>(processed_events_.load()))
-      .Info();
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog()
+        .Event("binlog_reader_stopped")
+        .Field("events_processed", static_cast<int64_t>(processed_events_.load()))
+        .Info();
+  });
 }
 
 void BinlogReader::JoinThreadsAndReleaseConnections() {
@@ -389,7 +394,7 @@ void BinlogReader::SetCurrentGTID(const std::string& gtid) {
   schema_incompatible_.store(false, std::memory_order_release);
   SetLastError(mygram::utils::Error{});
   last_applied_unix_time_.store(internal::UnixSecondsNow(), std::memory_order_release);
-  mygram::utils::StructuredLog().Event("binlog_gtid_set").Field("gtid", gtid).Info();
+  mygram::utils::LogOrDrop([&] { mygram::utils::StructuredLog().Event("binlog_gtid_set").Field("gtid", gtid).Info(); });
 }
 
 std::optional<ReplayObstacle> BinlogReader::ReplayObstacleForSync(const std::string& table) const {
