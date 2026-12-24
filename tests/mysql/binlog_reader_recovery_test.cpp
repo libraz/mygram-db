@@ -542,6 +542,31 @@ TEST_F(BinlogReaderObstacleTest, AnUnreadableQueryBlocksOnlyAfterASecondRunStops
   EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kRepeatLimit);
 }
 
+/// The table id would be read from beyond the frame, which only a sanitizer build reports.
+TEST_F(BinlogReaderObstacleTest, ARowsEventWithoutABodyIsAParseFailure) {
+  StartReaderThread(std::make_unique<ScriptedStream>(
+                        BinlogFetchResult::Status::kNoData,
+                        std::vector<Frame>{GtidFrame(51), EmptyEvent(mybinlog::EventType::kWriteRowsEvent)}),
+                    1, 1);
+  EXPECT_TRUE(WaitUntil([this]() { return !reader_->GetLastError().empty(); }));
+  StopReaderThread();
+
+  EXPECT_EQ(reader_->GetCurrentGTID(), Gtid("1-50"));
+}
+
+TEST_F(BinlogReaderObstacleTest, ARowsEventTooShortToNameItsTableAffectsEveryTable) {
+  const Frame event = EmptyEvent(mybinlog::EventType::kWriteRowsEvent);
+  const auto table =
+      ReaderAccess::MonitoredRowsEventTable(*reader_, event.data(), mygram::constants::kBinlogEventHeaderLen);
+  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), std::nullopt, table.value_or(""));
+
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError);
+  EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value()) << "a second run may deliver it intact";
+  ReaderAccess::ReplayObstacles(*reader_).BeginRun(Gtid("1-50"));
+  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), std::nullopt, table.value_or(""));
+  EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kRepeatLimit);
+}
+
 TEST_F(BinlogReaderObstacleTest, RepeatLimitKeepsAnUndecodableCause) {
   ReaderAccess::SetLastError(*reader_,
                              mygram::utils::MakeError(ErrorCode::kMySQLUndecodableBinlogEvent, "malformed GTID"));

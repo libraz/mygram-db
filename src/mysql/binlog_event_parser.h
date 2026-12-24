@@ -210,6 +210,14 @@ class BinlogEventParser {
   static bool IsMariaDBGtidTransactionOpen(uint8_t flags);
 
   /**
+   * @brief Table id a rows event refers to, or nullopt when the event ends before it.
+   *
+   * @param buffer Event from its common header on; may be null
+   * @param length Bytes of the event
+   */
+  static std::optional<uint64_t> RowsEventTableId(const unsigned char* buffer, unsigned long length);
+
+  /**
    * @brief Whether a row event is the final event for its SQL statement.
    *
    * MariaDB standalone non-transactional groups have no XID/COMMIT event, so

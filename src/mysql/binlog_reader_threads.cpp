@@ -62,15 +62,6 @@ bool IsRowsEventType(mybinlog::EventType event_type) {
   }
 }
 
-uint64_t ExtractRowsEventTableId(const unsigned char* buffer) {
-  uint64_t table_id = 0;
-  const unsigned char* post_header = buffer + mygram::constants::kBinlogEventHeaderLen;
-  for (int i = 0; i < 6; ++i) {
-    table_id |= static_cast<uint64_t>(post_header[i]) << (i * 8);
-  }
-  return table_id;
-}
-
 BinlogReader::PositionEventAction BinlogReader::ObservePositionEvent(mybinlog::EventType event_type,
                                                                      const unsigned char* event_buffer,
                                                                      unsigned long event_length) {
@@ -759,9 +750,11 @@ void BinlogReader::ReaderThreadFunc() {
           // transaction's eventual COMMIT for GTID progress, but do not parse or
           // apply the row image. Non-target tables in the same replay interval
           // continue through the normal path.
-          if (IsRowsEventType(event_type) && event_length >= mygram::constants::kBinlogEventHeaderLen + 6 &&
-              schema_cache_.IsSuppressed(ExtractRowsEventTableId(event_buffer))) {
-            continue;
+          if (IsRowsEventType(event_type)) {
+            const auto table_id = BinlogEventParser::RowsEventTableId(event_buffer, event_length);
+            if (table_id.has_value() && schema_cache_.IsSuppressed(*table_id)) {
+              continue;
+            }
           }
         }
 
@@ -886,7 +879,7 @@ void BinlogReader::ReaderThreadFunc() {
               .Field("reader_gtid", position_state_.received_gtid())
               .Field("current_gtid", GetCurrentGTID())
               .Error();
-          reader_failure_table = MonitoredRowsEventTable(event_buffer).value_or("");
+          reader_failure_table = MonitoredRowsEventTable(event_buffer, event_length).value_or("");
           request_processing_failure_reconnect(ProcessingFailureKind::kDeterministic);
           break;
         } else {
@@ -1006,15 +999,21 @@ bool BinlogReader::IsMonitoredRowsEventParseFailure(mybinlog::EventType event_ty
   if (!IsRowsEventType(event_type)) {
     return false;
   }
-  if (buffer == nullptr || length < mygram::constants::kBinlogEventHeaderLen + 6) {
+  // An event too short to name its table may belong to a monitored one.
+  if (!BinlogEventParser::RowsEventTableId(buffer, length).has_value()) {
     return true;
   }
 
-  return MonitoredRowsEventTable(buffer).has_value();
+  return MonitoredRowsEventTable(buffer, length).has_value();
 }
 
-std::optional<std::string> BinlogReader::MonitoredRowsEventTable(const unsigned char* buffer) const {
-  const TableMetadata* metadata = schema_cache_.table_maps().Get(ExtractRowsEventTableId(buffer));
+std::optional<std::string> BinlogReader::MonitoredRowsEventTable(const unsigned char* buffer,
+                                                                 unsigned long length) const {
+  const auto table_id = BinlogEventParser::RowsEventTableId(buffer, length);
+  if (!table_id.has_value()) {
+    return std::nullopt;
+  }
+  const TableMetadata* metadata = schema_cache_.table_maps().Get(*table_id);
   if (metadata == nullptr) {
     return std::nullopt;
   }

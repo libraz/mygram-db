@@ -67,6 +67,10 @@ struct BinlogReaderTestAccess {
     return reader.IsMonitoredRowsEventParseFailure(std::forward<Args>(args)...);
   }
   template <typename... Args>
+  static decltype(auto) MonitoredRowsEventTable(BinlogReader& reader, Args&&... args) {
+    return reader.MonitoredRowsEventTable(std::forward<Args>(args)...);
+  }
+  template <typename... Args>
   static decltype(auto) ObserveConfiguredTableDdl(BinlogReader& reader, Args&&... args) {
     return reader.ObserveConfiguredTableDdl(std::forward<Args>(args)...);
   }

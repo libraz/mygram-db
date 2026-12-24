@@ -704,8 +704,9 @@ class BinlogReader final : public IBinlogReader {
   mygram::utils::Expected<bool, mygram::utils::Error> ShouldSuppressTableReplay(const std::string& table_name,
                                                                                 const std::string& event_gtid) const;
 
-  /** Configured table a rows event belongs to, or nullopt when it is not monitored. */
-  [[nodiscard]] std::optional<std::string> MonitoredRowsEventTable(const unsigned char* buffer) const;
+  /** Configured table a rows event belongs to, or nullopt when it is not monitored or too short to name one. */
+  [[nodiscard]] std::optional<std::string> MonitoredRowsEventTable(const unsigned char* buffer,
+                                                                   unsigned long length) const;
 
   /** Whether an empty parse result means a monitored row event failed to decode. */
   [[nodiscard]] bool IsMonitoredRowsEventParseFailure(mybinlog::EventType event_type, const unsigned char* buffer,

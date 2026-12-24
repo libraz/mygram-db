@@ -287,6 +287,23 @@ TEST_F(BinlogReaderFixture, EmptyParseForSameTableDifferentDatabaseIsSkipped) {
                                                               event.data(), event.size()));
 }
 
+TEST_F(BinlogReaderFixture, ARowsEventCutBeforeItsTableIdNamesNoTable) {
+  constexpr size_t kTableIdEnd = mygram::constants::kBinlogEventHeaderLen + 6;
+  TableMetadata metadata;
+  metadata.table_id = 7;
+  metadata.database_name = "app";
+  metadata.table_name = table_config_.name;
+  ReaderAccess::SchemaCache(*reader_).RecordTableMap(metadata);
+  // What follows a cut event in the receive buffer looks like the id of the configured table.
+  std::vector<unsigned char> buffer(kTableIdEnd, 0);
+  buffer[4] = static_cast<unsigned char>(mybinlog::EventType::kWriteRowsEvent);
+  buffer[mygram::constants::kBinlogEventHeaderLen] = 7;
+
+  EXPECT_TRUE(ReaderAccess::MonitoredRowsEventTable(*reader_, buffer.data(), kTableIdEnd).has_value());
+  EXPECT_EQ(ReaderAccess::MonitoredRowsEventTable(*reader_, buffer.data(), kTableIdEnd - 1), std::nullopt);
+  EXPECT_EQ(ReaderAccess::MonitoredRowsEventTable(*reader_, nullptr, kTableIdEnd), std::nullopt);
+}
+
 TEST_F(BinlogReaderFixture, EmptyParseForMalformedRowsEventIsFailure) {
   std::vector<unsigned char> event(mygram::constants::kBinlogEventHeaderLen, 0);
   event[4] = static_cast<unsigned char>(mybinlog::EventType::kWriteRowsEvent);

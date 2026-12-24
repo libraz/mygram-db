@@ -67,20 +67,6 @@ struct RowsEventContext {
 };
 
 /**
- * @brief Extract table_id from binlog event post-header
- * @param buffer Event buffer (must point to beginning of event)
- * @return Table ID (6-byte little-endian value)
- */
-inline uint64_t ExtractTableId(const unsigned char* buffer) {
-  const unsigned char* post_header = buffer + mygram::constants::kBinlogEventHeaderLen;  // Skip common header
-  uint64_t table_id = 0;
-  for (int i = 0; i < 6; i++) {
-    table_id |= static_cast<uint64_t>(post_header[i]) << (i * 8);
-  }
-  return table_id;
-}
-
-/**
  * @brief Initialize RowsEventContext with common data for ROWS events
  *
  * Extracts table metadata, configuration, text column settings, and
@@ -103,8 +89,8 @@ std::optional<RowsEventContext> InitRowsEventContext(
     bool names_case_insensitive) {
   RowsEventContext ctx;
 
-  constexpr auto kRowsEventTableIdEnd = mygram::constants::kBinlogEventHeaderLen + 6;
-  if (buffer == nullptr || length < kRowsEventTableIdEnd) {
+  const auto table_id = BinlogEventParser::RowsEventTableId(buffer, length);
+  if (!table_id.has_value()) {
     mygram::utils::StructuredLog()
         .Event("binlog_error")
         .Field("type", "rows_event_truncated_before_table_id")
@@ -114,8 +100,7 @@ std::optional<RowsEventContext> InitRowsEventContext(
     return std::nullopt;
   }
 
-  // Extract table_id from post-header
-  ctx.table_id = ExtractTableId(buffer);
+  ctx.table_id = *table_id;
 
   // Get table metadata from cache
   ctx.table_meta = table_metadata_cache.Get(ctx.table_id);
@@ -727,6 +712,19 @@ bool BinlogEventParser::IsMariaDBGtidTransactionOpen(uint8_t flags) {
   mybinlog::MariaDbGtidEvent event;
   event.flags = flags;
   return !event.standalone();
+}
+
+std::optional<uint64_t> BinlogEventParser::RowsEventTableId(const unsigned char* buffer, unsigned long length) {
+  constexpr size_t kTableIdSize = 6;
+  if (buffer == nullptr || length < mygram::constants::kBinlogEventHeaderLen + kTableIdSize) {
+    return std::nullopt;
+  }
+  const unsigned char* post_header = buffer + mygram::constants::kBinlogEventHeaderLen;
+  uint64_t table_id = 0;
+  for (size_t i = 0; i < kTableIdSize; ++i) {
+    table_id |= static_cast<uint64_t>(post_header[i]) << (i * 8);
+  }
+  return table_id;
 }
 
 bool BinlogEventParser::IsRowsStatementEnd(const unsigned char* buffer, unsigned long length) {
