@@ -25,6 +25,7 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
 
 add_library(mygramdb_config STATIC
   config.cpp
+  config_mysql.cpp
   config_network.cpp
   config_yaml.cpp
   config_loader.cpp

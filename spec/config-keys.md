@@ -24,24 +24,24 @@ Runtime mutation is available through the variable surface. The mutable set is a
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
 |---|---|---|---|---|---|
 | `mysql.host` | string | any | `127.0.0.1` | startup-only | `src/config/config-schema.json` |
-| `mysql.port` | integer | 1–65535 | `3306` | startup-only | `src/config/config-schema.json`, env path `src/config/config.cpp` |
-| `mysql.user` | string | minLength 1; must be non-empty after environment override | (none — required from file or environment) | startup-only | `src/config/config.cpp` |
+| `mysql.port` | integer | 1–65535 | `3306` | startup-only | `src/config/config-schema.json`, env path `src/config/config_mysql.cpp` |
+| `mysql.user` | string | minLength 1; must be non-empty after environment override | (none — required from file or environment) | startup-only | `src/config/config_mysql.cpp` |
 | `mysql.password` | string | any | `""` | startup-only | `src/config/config-schema.json` |
-| `mysql.database` | string | minLength 1, no NUL; must be a quotable SQL identifier | (none — required) | startup-only | `src/config/config.cpp`, `src/utils/sql_utils.cpp` |
-| `mysql.use_gtid` | boolean | `true` only | `true` | startup-only · unread | `src/config/config.cpp` |
-| `mysql.binlog_format` | string | `ROW` only | `ROW` | startup-only · unread | `src/config/config.cpp` |
-| `mysql.binlog_row_image` | string | `FULL` only | `FULL` | startup-only · unread | `src/config/config.cpp` |
+| `mysql.database` | string | minLength 1, no NUL; must be a quotable SQL identifier | (none — required) | startup-only | `src/config/config_mysql.cpp`, `src/utils/sql_utils.cpp` |
+| `mysql.use_gtid` | boolean | `true` only | `true` | startup-only · unread | `src/config/config_mysql.cpp` |
+| `mysql.binlog_format` | string | `ROW` only | `ROW` | startup-only · unread | `src/config/config_mysql.cpp` |
+| `mysql.binlog_row_image` | string | `FULL` only | `FULL` | startup-only · unread | `src/config/config_mysql.cpp` |
 | `mysql.connect_timeout_ms` | integer | 100–60000 | `3000` | startup-only | `src/config/config-schema.json` |
 | `mysql.read_timeout_ms` | integer | 1000–86400000 | `3600000` | startup-only | `src/config/config-schema.json` |
 | `mysql.write_timeout_ms` | integer | 1000–86400000 | `3600000` | startup-only | `src/config/config-schema.json` |
 | `mysql.session_timeout_sec` | integer | 60–86400 | `3600` | startup-only | `src/config/config-schema.json` |
 | `mysql.ssl_enable` | boolean | — | `false` | startup-only | `src/config/config-schema.json` |
-| `mysql.ssl_ca` | string | no `..` component, no NUL; required when `ssl_enable` and `ssl_verify_server_cert` are both true | `""` | startup-only | `src/config/config.cpp` |
-| `mysql.ssl_cert` | string | no `..` component, no NUL | `""` | startup-only | `src/config/config.cpp` |
-| `mysql.ssl_key` | string | no `..` component, no NUL | `""` | startup-only | `src/config/config.cpp` |
+| `mysql.ssl_ca` | string | no `..` component, no NUL; required when `ssl_enable` and `ssl_verify_server_cert` are both true | `""` | startup-only | `src/config/config_mysql.cpp` |
+| `mysql.ssl_cert` | string | no `..` component, no NUL | `""` | startup-only | `src/config/config_mysql.cpp` |
+| `mysql.ssl_key` | string | no `..` component, no NUL | `""` | startup-only | `src/config/config_mysql.cpp` |
 | `mysql.ssl_verify_server_cert` | boolean | — | `true` | startup-only | `src/config/config-schema.json` |
-| `mysql.ignored_ddl_prefixes` | string[] | each entry non-empty, no `;`, first word one of `ALTER`, `ANALYZE`, `CHECK`, `CREATE`, `DROP`, `OPTIMIZE`, `RENAME`, `REPAIR`, `TRUNCATE` | `[]` | startup-only | `src/config/config.cpp` |
-| `mysql.datetime_timezone` | string | `^[+-](0[0-9]\|1[0-4]):[0-5][0-9]$` | `+00:00` | startup-only | `src/config/config-schema.json`, parsed at `src/config/config.cpp` |
+| `mysql.ignored_ddl_prefixes` | string[] | each entry non-empty, no `;`, first word one of `ALTER`, `ANALYZE`, `CHECK`, `CREATE`, `DROP`, `OPTIMIZE`, `RENAME`, `REPAIR`, `TRUNCATE` | `[]` | startup-only | `src/config/config_mysql.cpp` |
+| `mysql.datetime_timezone` | string | `^[+-](0[0-9]\|1[0-4]):[0-5][0-9]$` | `+00:00` | startup-only | `src/config/config-schema.json`, parsed at `src/config/config_mysql.cpp` |
 
 `mysql.binlog_format` and `mysql.binlog_row_image` are assertions about the server, not settings sent to it. The parser rejects any value other than `ROW`/`FULL`, and the actual enforcement queries the live server (`src/mysql/connection_validator.cpp`). The configured values themselves are never used to drive behavior.
 
@@ -378,7 +378,7 @@ The cache internals are constructed even when `cache.enabled` is `false` (`src/c
 
 These keys are accepted by the schema, parsed into the configuration structure, echoed by the variable surface, and written into the dump config section (both container versions) — but no component ever reads them to make a decision. Setting them changes nothing about server behavior.
 
-- `mysql.use_gtid` — compatibility field; only `true` is accepted (`src/config/config.cpp`).
+- `mysql.use_gtid` — compatibility field; only `true` is accepted (`src/config/config_mysql.cpp`).
 - `mysql.binlog_format`, `mysql.binlog_row_image` — the effective values are read from the live MySQL server (`src/mysql/connection_validator.cpp`).
 - `tables[].required_filters[].bitmap_index`
 - `tables[].filters[].dict_compress`, `tables[].filters[].bitmap_index`, `tables[].filters[].bucket`
@@ -441,13 +441,13 @@ For the six keys that participate in environment overrides, the order is:
 2. Configuration file value
 3. Built-in default (lowest)
 
-This is implemented at `src/config/config.cpp`. An environment variable set to the empty string counts as unset and falls through to the configuration file (`src/config/config.cpp`).
+This is implemented at `src/config/config_mysql.cpp`. An environment variable set to the empty string counts as unset and falls through to the configuration file (`src/config/config_mysql.cpp`).
 
-Environment overrides are applied only on the normal load path. The validation-only path used by `CONFIG VERIFY` deliberately skips them so the file itself is what gets inspected (`src/config/config_loader.cpp`, `src/config/config.h`). A configuration that supplies `mysql.user` only through `MYGRAM_MYSQL_USER` therefore starts but fails `CONFIG VERIFY`; the failure message states that environment overrides do not apply on that path (`src/config/config.cpp`).
+Environment overrides are applied only on the normal load path. The validation-only path used by `CONFIG VERIFY` deliberately skips them so the file itself is what gets inspected (`src/config/config_loader.cpp`, `src/config/config.h`). A configuration that supplies `mysql.user` only through `MYGRAM_MYSQL_USER` therefore starts but fails `CONFIG VERIFY`; the failure message states that environment overrides do not apply on that path (`src/config/config_mysql.cpp`).
 
 ## Environment variables
 
-Every override in this table is applied in `src/config/config.cpp`.
+Every override in this table is applied in `src/config/config_mysql.cpp` and `src/config/config.cpp`.
 
 | Variable | Key it overrides | Behavior on invalid input |
 |---|---|---|
@@ -504,16 +504,16 @@ The process exits with the status for the stage that fails. Config-file problems
 
 **MySQL**
 
-- `mysql.user` empty after environment override — `src/config/config.cpp`. The message names the sources
+- `mysql.user` empty after environment override — `src/config/config_mysql.cpp`. The message names the sources
   the parse actually consulted, so on the validation-only path it reports that environment overrides
-  are not applied instead of offering `MYGRAM_MYSQL_USER` as a remedy — `src/config/config.cpp`
-- `mysql.database` empty or not a quotable identifier — `src/config/config.cpp`
-- `MYGRAM_MYSQL_PORT` not an integer in 1–65535 — `src/config/config.cpp`
-- `mysql.use_gtid: false` — `src/config/config.cpp`
-- `mysql.binlog_format` other than `ROW` — `src/config/config.cpp`
-- `mysql.binlog_row_image` other than `FULL` — `src/config/config.cpp`
-- `mysql.ignored_ddl_prefixes` entry that is blank, contains `;`, or leads with a non-DDL verb — `src/config/config.cpp`
-- `mysql.ssl_enable` and `mysql.ssl_verify_server_cert` both true with an empty `mysql.ssl_ca` — `src/config/config.cpp`
+  are not applied instead of offering `MYGRAM_MYSQL_USER` as a remedy — `src/config/config_mysql.cpp`
+- `mysql.database` empty or not a quotable identifier — `src/config/config_mysql.cpp`
+- `MYGRAM_MYSQL_PORT` not an integer in 1–65535 — `src/config/config_mysql.cpp`
+- `mysql.use_gtid: false` — `src/config/config_mysql.cpp`
+- `mysql.binlog_format` other than `ROW` — `src/config/config_mysql.cpp`
+- `mysql.binlog_row_image` other than `FULL` — `src/config/config_mysql.cpp`
+- `mysql.ignored_ddl_prefixes` entry that is blank, contains `;`, or leads with a non-DDL verb — `src/config/config_mysql.cpp`
+- `mysql.ssl_enable` and `mysql.ssl_verify_server_cert` both true with an empty `mysql.ssl_ca` — `src/config/config_mysql.cpp`
 - `..` component or NUL in any of `mysql.ssl_ca`, `mysql.ssl_cert`, `mysql.ssl_key` — `src/config/config_validator.cpp`
 
 **Tables**

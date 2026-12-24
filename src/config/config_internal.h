@@ -97,4 +97,38 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateBindAddress(const st
  */
 mygram::utils::Expected<void, mygram::utils::Error> ValidateNetworkExposure(const Config& config);
 
+/**
+ * @brief Check that a configured name can be quoted as an SQL identifier
+ * @param identifier Name to check
+ * @param context Text that names the field in the error message
+ */
+mygram::utils::Expected<void, mygram::utils::Error> ValidateSQLIdentifier(const std::string& identifier,
+                                                                          const std::string& context);
+
+/**
+ * @brief Get configuration value with environment variable override
+ *
+ * Priority: Environment variable > JSON value > Default
+ *
+ * @param json_value Value from JSON config (optional)
+ * @param env_var_name Environment variable name to check
+ * @param default_value Default value if neither is set
+ * @return Final configuration value
+ */
+std::string GetConfigValueWithEnvOverride(const std::optional<std::string>& json_value, const char* env_var_name,
+                                          const std::string& default_value = "");
+
+/**
+ * @brief Parse MySQL configuration from JSON
+ *
+ * Sensitive values (password, user) can be provided via environment variables:
+ *   - MYGRAM_MYSQL_PASSWORD: MySQL password (takes precedence over config file)
+ *   - MYGRAM_MYSQL_USER: MySQL username (takes precedence over config file)
+ *   - MYGRAM_MYSQL_HOST: MySQL host (takes precedence over config file)
+ *   - MYGRAM_MYSQL_PORT: MySQL port (takes precedence over config file)
+ *   - MYGRAM_MYSQL_DATABASE: MySQL database (takes precedence over config file)
+ */
+mygram::utils::Expected<MysqlConfig, mygram::utils::Error> ParseMysqlConfig(const nlohmann::json& json_obj,
+                                                                            bool apply_environment_overrides);
+
 }  // namespace mygramdb::config::internal
