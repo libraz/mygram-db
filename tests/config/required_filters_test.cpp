@@ -206,7 +206,9 @@ TEST(RequiredFiltersTest, InvalidOperator) {
 
   // Should fail to load with invalid operator
   auto config_result = config::LoadConfig(temp_file);
-  EXPECT_FALSE(config_result);
+  ASSERT_FALSE(config_result);
+  EXPECT_NE(config_result.error().message().find("required_filters/0/op"), std::string::npos)
+      << config_result.error().to_string();
 
   std::remove(temp_file.c_str());
 }
@@ -243,7 +245,9 @@ TEST(RequiredFiltersTest, WhereClauseDeprecated) {
 
   // Should throw exception for deprecated where_clause
   auto config_result = config::LoadConfig(temp_file);
-  EXPECT_FALSE(config_result);
+  ASSERT_FALSE(config_result);
+  EXPECT_NE(config_result.error().message().find("where_clause"), std::string::npos)
+      << config_result.error().to_string();
 
   std::remove(temp_file.c_str());
 }
@@ -344,7 +348,9 @@ TEST(RequiredFiltersTest, IsNullShouldNotHaveValue) {
 
   // Should throw exception
   auto config_result = config::LoadConfig(temp_file);
-  EXPECT_FALSE(config_result);
+  ASSERT_FALSE(config_result);
+  EXPECT_NE(config_result.error().message().find("should not have a value"), std::string::npos)
+      << config_result.error().to_string();
 
   std::remove(temp_file.c_str());
 }
@@ -387,7 +393,9 @@ TEST(RequiredFiltersTest, ComparisonMustHaveValue) {
 
   // Should throw exception
   auto config_result = config::LoadConfig(temp_file);
-  EXPECT_FALSE(config_result);
+  ASSERT_FALSE(config_result);
+  EXPECT_NE(config_result.error().message().find("requires a value"), std::string::npos)
+      << config_result.error().to_string();
 
   std::remove(temp_file.c_str());
 }
