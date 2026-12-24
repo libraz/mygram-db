@@ -90,7 +90,7 @@ All Configuration codes except 1007 reach TCP through the administrative command
 
 `BinlogReader::Start()` returns the underlying error verbatim (`src/mysql/binlog_reader.cpp`), and `ReplicationHandler` forwards that code into the TCP frame (`src/server/handlers/replication_handler.cpp`). Separately, `BinlogReader::SetLastError` (`src/mysql/binlog_reader.h`) publishes a code into the `status field`. Codes are marked `TCP+` here only where a `REPLICATION START` path can return them.
 
-A snapshot load preserves classified source errors, including 2000, 2001, 2002, 2004, 2009, 2010 and 7. It adds the load-stage context to the diagnostic. `SYNC STATUS` includes the failure message in its `error` field. Native MySQL 3024 and MariaDB 1969 are both 2001. Those two errors append `; the source enforces a statement time limit that the session setting could not lift (proxy or account policy) - exempt this account`. (`src/mysql/connection.cpp`, `src/loader/initial_loader.cpp`, `src/server/sync_operation_manager.cpp`.)
+A snapshot load preserves classified source errors, including 2000, 2001, 2002, 2004, 2009, 2010 and 7. It adds the load-stage context to the diagnostic. `SYNC STATUS` includes the failure message in its `error` field. Native MySQL 3024 and MariaDB 1969 are both 2001. Those two errors append `; the source enforces a statement time limit that the session setting could not lift (proxy or account policy) - exempt this account`. (`src/mysql/connection.cpp`, `src/loader/initial_loader.cpp`, `src/server/sync_snapshot_job.cpp`.)
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|

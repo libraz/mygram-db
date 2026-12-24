@@ -1017,7 +1017,7 @@ END
 When a DDL statement on a configured table stopped replication (`last_error_code: 2012`), `last_error`
 names that table as `(table <name>)` (`src/mysql/binlog_reader_utils.cpp`). A `SYNC` that fails for
 the same reason carries the same text in the `error` field of `SYNC STATUS`
-(`src/server/sync_operation_manager.cpp`).
+(`src/server/sync_snapshot_job.cpp`).
 
 With no binlog reader configured the body is `OK REPLICATION\r\nstatus: not_configured\r\nEND`
 (`src/server/response_formatter.cpp`). In non-MySQL builds it is
@@ -1047,7 +1047,7 @@ case-insensitively before falling through to the table-name branch, a table lite
 | `SYNC STOP` (all) | `OK SYNC CANCELLATION REQUESTED count=<n>` (`src/server/sync_operation_manager.cpp`) |
 | `SYNC STOP <table>` | `OK SYNC CANCELLATION REQUESTED table=<resolved>` (`src/server/sync_operation_manager.cpp`) |
 
-Manual and automatic `SYNC` open separate source sessions with the configured TLS settings and the connect, read, write, and session timeouts used at startup. The snapshot is built for one table at a time. Only one `SYNC` runs at a time across all tables; see §10.2, mutual-exclusion errors. With replication enabled, the rebuilt table is initialized when its replay and catch-up succeed (`src/server/sync_operation_manager.cpp`).
+Manual and automatic `SYNC` open separate source sessions with the configured TLS settings and the connect, read, write, and session timeouts used at startup. The snapshot is built for one table at a time. Only one `SYNC` runs at a time across all tables; see §10.2, mutual-exclusion errors. With replication enabled, the rebuilt table is initialized when its replay and catch-up succeed (`src/server/sync_operation_manager.cpp`, `src/server/sync_snapshot_job.cpp`).
 
 `SYNC STATUS` response when at least one table has state
 (`src/server/sync_operation_manager.cpp`):
@@ -1085,7 +1085,7 @@ OK SYNC_STATUS\r\nstatus=IDLE message="No sync operation performed"\r\nEND\r\n
 
 (`src/server/sync_operation_manager.cpp`)
 
-**Where replication resumes after `SYNC`.** Replication is shared by every table. After `SYNC <table>` it resumes from the position it had applied before the `SYNC`, so the other tables lose nothing, when that position is replayable. It resumes from the snapshot's position instead when replication cannot be replayed from there (`src/mysql/binlog_replay_obstacles.h`, `src/server/sync_operation_manager.cpp`):
+**Where replication resumes after `SYNC`.** Replication is shared by every table. After `SYNC <table>` it resumes from the position it had applied before the `SYNC`, so the other tables lose nothing, when that position is replayable. It resumes from the snapshot's position instead when replication cannot be replayed from there (`src/mysql/binlog_replay_obstacles.h`, `src/server/sync_snapshot_job.cpp`):
 
 - the source purged the binlogs after the position;
 - the source's GTID history was reset (MySQL only; a MariaDB server is identified by `server_id` alone, which cannot tell a reset from another server);

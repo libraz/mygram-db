@@ -27,6 +27,7 @@ add_library(mygramdb_server STATIC
   reactor/epoll_multiplexer.cpp
   reactor/kqueue_multiplexer.cpp
   sync_operation_manager.cpp
+  sync_snapshot_job.cpp
   rate_limiter.cpp
   socket_utils.cpp
   handlers/command_handler.cpp
