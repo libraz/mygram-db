@@ -789,6 +789,8 @@ FUZZY [1|2]
 - `FUZZY` widens what a positive term matches and never what a `NOT` removes. A term under `NOT`
   excludes only its exact occurrences, whether written as a clause or inside a boolean expression
   (`src/server/search_execution.cpp`, `src/server/search_boolean_ast.cpp`).
+- A quoted term of several words is compared as a whole, so a typo inside it is not tolerated
+  (`src/utils/edit_distance.cpp`).
 
 ---
 
