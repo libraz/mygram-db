@@ -687,6 +687,32 @@ TEST_F(AtomicFileWriterTest, SweepReclaimsTempWhoseMarkerPredatesIt) {
   EXPECT_TRUE(std::filesystem::exists(unmarked_plain));
 }
 
+TEST_F(AtomicFileWriterTest, SweepFollowsASymlinkedRootButNoSymlinkBelowIt) {
+  const auto dead_pid = ReapedChildPid();
+  ASSERT_TRUE(dead_pid.has_value());
+  const auto real_root = test_dir_ / "real_root";
+  const auto outside = test_dir_ / "outside";
+  std::filesystem::create_directories(real_root);
+  std::filesystem::create_directories(outside);
+  const std::string temp_basename = "linked_dump.dat.tmp." + std::to_string(*dead_pid) + ".12";
+  for (const auto& directory : {real_root, outside}) {
+    WriteToFile((directory / temp_basename).string(), "");
+    ASSERT_TRUE(WriteOwnerMarker(directory / OwnerMarkerBasename(*dead_pid),
+                                 MakeOwnerMarkerContents(*dead_pid, temp_basename, 0, 0)));
+    ASSERT_TRUE(MakeOld(directory / temp_basename));
+    ASSERT_TRUE(MakeOld(directory / OwnerMarkerBasename(*dead_pid)));
+  }
+  std::filesystem::create_directory_symlink(outside, real_root / "link_below");
+  const auto linked_root = test_dir_ / "linked_root";
+  std::filesystem::create_directory_symlink(real_root, linked_root);
+
+  SweepOrphanDumpTempFiles(linked_root, std::chrono::minutes(30));
+
+  EXPECT_FALSE(std::filesystem::exists(real_root / temp_basename));
+  EXPECT_FALSE(std::filesystem::exists(real_root / OwnerMarkerBasename(*dead_pid)));
+  EXPECT_TRUE(std::filesystem::exists(outside / temp_basename));
+}
+
 TEST_F(AtomicFileWriterTest, SweepRetainsTempHeldByLiveWriterInThisProcess) {
   AtomicFileWriter writer(TestPath("live_sweep_dump.dat"), true);
   auto created = writer.CreateDumpTempFile();

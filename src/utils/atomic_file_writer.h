@@ -41,7 +41,8 @@ Expected<bool, Error> RemoveOrphanDumpTempFile(const std::filesystem::path& dire
  * @brief Reclaim abandoned dump temps under directory and its subdirectories.
  *
  * Applies RemoveOrphanDumpTempFile to every owner marker found. Files without
- * an owner marker are never removed. Failures are logged, not returned.
+ * an owner marker are never removed. The directory itself may be a symlink;
+ * symlinks below it are never followed. Failures are logged, not returned.
  */
 void SweepOrphanDumpTempFiles(const std::filesystem::path& directory, std::chrono::seconds min_age);
 

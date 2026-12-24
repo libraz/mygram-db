@@ -548,7 +548,10 @@ Expected<bool, Error> RemoveOrphanDumpTempFile(const std::filesystem::path& dire
 #endif
 }
 
-void SweepOrphanDumpTempFiles(const std::filesystem::path& directory, std::chrono::seconds min_age) {
+namespace {
+
+/// Sweep a directory whose own path holds no symlink; symlinks below it are never followed.
+void SweepResolvedDirectory(const std::filesystem::path& directory, std::chrono::seconds min_age) {
   std::error_code error;
   const auto directory_status = std::filesystem::symlink_status(directory, error);
   if (error || !std::filesystem::is_directory(directory_status) || std::filesystem::is_symlink(directory_status)) {
@@ -574,7 +577,7 @@ void SweepOrphanDumpTempFiles(const std::filesystem::path& directory, std::chron
       return;
     }
     if (std::filesystem::is_directory(entry_status)) {
-      SweepOrphanDumpTempFiles(item.path(), min_age);
+      SweepResolvedDirectory(item.path(), min_age);
       return;
     }
     if (!std::filesystem::is_regular_file(entry_status)) {
@@ -611,6 +614,18 @@ void SweepOrphanDumpTempFiles(const std::filesystem::path& directory, std::chron
           .Info();
     }
   }
+}
+
+}  // namespace
+
+void SweepOrphanDumpTempFiles(const std::filesystem::path& directory, std::chrono::seconds min_age) {
+  // A symlinked root is a supported dump directory; one that does not exist has nothing to reclaim.
+  std::error_code error;
+  const auto resolved = std::filesystem::canonical(directory, error);
+  if (error) {
+    return;
+  }
+  SweepResolvedDirectory(resolved, min_age);
 }
 
 Expected<int, Error> AtomicFileWriter::CreateDumpTempFile() {
