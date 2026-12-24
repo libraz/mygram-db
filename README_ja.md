@@ -34,6 +34,7 @@
 ```bash
 # RHEL / AlmaLinux / Rocky Linux 9 (クライアントライブラリは MySQL のリポジトリから入ります)
 sudo dnf install https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm
+sudo dnf module disable -y mysql
 sudo dnf install ./mygramdb-*.el9.x86_64.rpm
 
 # RHEL / AlmaLinux / Rocky Linux 10 (クライアントライブラリは AppStream から入ります)
