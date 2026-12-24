@@ -6,6 +6,7 @@
 #include "mock_event_multiplexer.h"
 
 #include <algorithm>
+#include <utility>
 
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -57,7 +58,8 @@ Expected<void, Error> MockEventMultiplexer::Add(int fd, uint8_t interest, Regist
 
 Expected<void, Error> MockEventMultiplexer::Modify(int fd, uint8_t interest, RegistrationToken registration_token) {
   std::unique_lock<std::mutex> lock(mu_);
-  if (modify_should_fail_) {
+  const bool fail_once = std::exchange(next_modify_should_fail_, false);
+  if (modify_should_fail_ || fail_once) {
     return MakeUnexpected(
         MakeError(ErrorCode::kNetworkReactorModifyFailed, "MockEventMultiplexer::Modify: forced failure for test"));
   }
@@ -206,6 +208,11 @@ void MockEventMultiplexer::SetAddShouldFail(bool should_fail) {
 void MockEventMultiplexer::SetModifyShouldFail(bool should_fail) {
   std::unique_lock<std::mutex> lock(mu_);
   modify_should_fail_ = should_fail;
+}
+
+void MockEventMultiplexer::FailNextModify() {
+  std::unique_lock<std::mutex> lock(mu_);
+  next_modify_should_fail_ = true;
 }
 
 }  // namespace mygramdb::server::reactor

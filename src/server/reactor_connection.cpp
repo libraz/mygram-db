@@ -479,9 +479,6 @@ bool ReactorConnection::CloseWithError(std::string_view message, mygram::utils::
   // Publish terminal state before observing the queue. EnqueueResponse uses
   // the same mutex, so no later normal response can slip in after this point.
   closing_.store(true, std::memory_order_release);
-  if (!write_queue_.empty()) {
-    return !DeferCloseToWriteDrainLocked();
-  }
   close_after_write_drain_ = false;
 
   if (under_lock_hook) {
@@ -492,11 +489,16 @@ bool ReactorConnection::CloseWithError(std::string_view message, mygram::utils::
   // exception cannot let a later handler response through or trigger a
   // second error from DrainTask's catch path.
   try {
-    BestEffortSendError(fd_, message, code);
+    if (write_queue_.empty()) {
+      // Sent without a budget charge: the refusal may be that the budget is spent.
+      BestEffortSendError(fd_, message, code);
+    } else {
+      (void)EnqueueResponseLocked(ResponseFormatter::FormatError(message, code), /*terminal=*/true);
+    }
   } catch (...) {
-    // This is explicitly best effort; the caller will close the connection.
+    // Best effort: only the error frame is lost.
   }
-  return true;
+  return !DeferCloseToWriteDrainLocked();
 }
 
 bool ReactorConnection::CloseWithServerBusy() {

@@ -9,17 +9,20 @@
 #include <sys/socket.h>
 #include <unistd.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <chrono>
 #include <cstring>
 #include <functional>
 #include <future>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
 #include "mock_event_multiplexer.h"
 #include "reactor_connection_fixture.h"
+#include "server/handlers/command_handler.h"
 #include "server/io_reactor.h"
 #include "server/reactor_connection.h"
 #include "server/server_stats.h"
@@ -339,8 +342,9 @@ TEST_F(ReactorConnectionTest, ReadOverflowKeepsQueuedResponseRegisteredUntilDrai
   received += ReceiveAvailable(peer_fd_);
   EXPECT_TRUE(fully_drained) << "OnWritable never finished the accepted write queue";
   EXPECT_EQ(conn_->WriteQueueDepthForTest(), 0U);
-  EXPECT_EQ(received, filler + "\r\n")
-      << "overflow must not splice an ERROR ahead of or after an already accepted response";
+  EXPECT_TRUE(received == filler + "\r\nERROR 6007 request too large\r\n")
+      << "the error must follow the accepted response; received " << received.size() << " bytes ending in "
+      << received.substr(received.size() - std::min<size_t>(received.size(), 64));
 
   reactor.Unregister(rc_fd_, conn_.get());
   EXPECT_EQ(reactor.ConnectionCount(), 0U);
@@ -472,3 +476,151 @@ TEST_P(ServerBusyRefusalTest, AcceptedResponsesAreDeliveredWhenBusyFrameDoesNotF
 INSTANTIATE_TEST_SUITE_P(Limits, ServerBusyRefusalTest, ::testing::Bool(), [](const auto& param_info) {
   return param_info.param ? std::string("SharedBudget") : std::string("ConnectionCap");
 });
+
+// Every error close goes through the same path: the error is queued behind the
+// replies already accepted, and the connection closes once both are sent.
+enum class ErrorCloseCause { kOversizedRequest, kFrameQueueOverflow, kInterestUpdateFailure, kHandlerException };
+
+struct ErrorCloseCase {
+  const char* name;
+  ErrorCloseCause cause;
+  const char* wire_error;
+};
+
+class ErrorCloseTest : public ::testing::TestWithParam<ErrorCloseCase> {
+ protected:
+  static constexpr size_t kMaxFrameBytes = 64;
+  static constexpr size_t kWriteCapBytes = 256 * 1024;
+
+  void SetUp() override {
+    int fds[2] = {-1, -1};
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+    peer_fd_ = fds[0];
+    server_fd_ = fds[1];
+    SetNonBlocking(server_fd_);
+    int send_buffer_bytes = 4096;
+    ASSERT_EQ(::setsockopt(server_fd_, SOL_SOCKET, SO_SNDBUF, &send_buffer_bytes, sizeof(send_buffer_bytes)), 0);
+    reactor_.SetMultiplexerFactoryForTest([this]() {
+      auto mux = std::make_unique<reactor::MockEventMultiplexer>();
+      mux_ = mux.get();
+      return mux;
+    });
+    ASSERT_TRUE(reactor_.Start());
+    // One pending frame reaches the high watermark, which pauses reads.
+    const size_t max_pending_frames = GetParam().cause == ErrorCloseCause::kInterestUpdateFailure ? 1 : 8;
+    const size_t max_frame_bytes = GetParam().cause == ErrorCloseCause::kFrameQueueOverflow
+                                       ? kMaxFrameBytes
+                                       : ReactorConnection::kMaxPendingFrameBytes;
+    conn_ = ReactorConnection::Create(server_fd_, &reactor_, harness_.dispatcher.get(), &pool_, nullptr, kWriteCapBytes,
+                                      nullptr, max_pending_frames, max_frame_bytes);
+    ASSERT_TRUE(reactor_.Register(conn_));
+  }
+
+  void TearDown() override {
+    pool_.Shutdown();
+    if (conn_ != nullptr) {
+      reactor_.Unregister(server_fd_, conn_.get());
+      conn_.reset();
+    }
+    reactor_.Stop();
+    ::close(peer_fd_);
+  }
+
+  /// Queue a reply the socket cannot take whole, so write interest is armed.
+  std::string QueueUnsentReply(size_t bytes) {
+    std::string reply(bytes, 'R');
+    EXPECT_TRUE(conn_->EnqueueResponse(reply));
+    EXPECT_GT(conn_->WriteQueueDepthForTest(), 0U);
+    return reply + "\r\n";
+  }
+
+  void Provoke() {
+    switch (GetParam().cause) {
+      case ErrorCloseCause::kOversizedRequest: {
+        const ReadOverflowResult overflow = DriveReadOverflow(*conn_, peer_fd_);
+        ASSERT_TRUE(overflow.detected);
+        EXPECT_TRUE(overflow.keep_registered);
+        break;
+      }
+      case ErrorCloseCause::kFrameQueueOverflow:
+        WriteAll(peer_fd_, std::string(kMaxFrameBytes + 1, 'y') + "\r\n");
+        EXPECT_TRUE(conn_->OnReadable());
+        break;
+      case ErrorCloseCause::kInterestUpdateFailure:
+        mux_->FailNextModify();
+        WriteAll(peer_fd_, "INFO\r\n");
+        EXPECT_TRUE(conn_->OnReadable());
+        break;
+      case ErrorCloseCause::kHandlerException:
+        harness_.dispatcher->RegisterHandler(mygramdb::query::QueryType::INFO, &throwing_handler_);
+        WriteAll(peer_fd_, "INFO\r\n");
+        ASSERT_TRUE(conn_->OnReadable());
+        ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+        break;
+    }
+    pool_.Shutdown();  // the drain task's own close decision must be over
+    EXPECT_TRUE(conn_->IsClosing());
+    EXPECT_EQ(reactor_.ConnectionCount(), 1U) << "the unsent reply must keep the connection registered";
+  }
+
+  std::string DrainToPeer() {
+    std::string received;
+    bool drained = false;
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!drained && std::chrono::steady_clock::now() < deadline) {
+      received += ReceiveAvailable(peer_fd_);
+      drained = !conn_->OnWritable();
+    }
+    EXPECT_TRUE(drained) << "OnWritable never asked for the close";
+    return received + ReceiveAvailable(peer_fd_);
+  }
+
+  class ThrowingHandler final : public CommandHandler {
+   public:
+    using CommandHandler::CommandHandler;
+    std::string Handle(const mygramdb::query::Query& /*query*/, ConnectionContext& /*conn_ctx*/) override {
+      throw std::runtime_error("injected handler exception");
+    }
+  };
+
+  struct BuiltHarness : DispatcherHarness {
+    BuiltHarness() { Build(); }
+  };
+
+  BuiltHarness harness_;
+  ThrowingHandler throwing_handler_{*harness_.hctx};
+  ThreadPool pool_{1, 8};
+  IoReactor reactor_{ReactorConfig{}};
+  reactor::MockEventMultiplexer* mux_ = nullptr;
+  int peer_fd_ = -1;
+  int server_fd_ = -1;
+  std::shared_ptr<ReactorConnection> conn_;
+};
+
+TEST_P(ErrorCloseTest, ErrorFollowsTheUnsentReply) {
+  const std::string reply = QueueUnsentReply(100 * 1024);
+  ASSERT_NO_FATAL_FAILURE(Provoke());
+  const std::string received = DrainToPeer();
+  EXPECT_TRUE(received == reply + GetParam().wire_error)
+      << "received " << received.size() << " bytes ending in "
+      << received.substr(received.size() - std::min<size_t>(received.size(), 64));
+}
+
+TEST_P(ErrorCloseTest, OnlyTheErrorIsDroppedWhenTheWriteQueueIsFull) {
+  std::string replies = QueueUnsentReply(100 * 1024);
+  // Write interest is armed, so this reply stays queued and fills the cap.
+  replies += QueueUnsentReply(kWriteCapBytes - conn_->PendingWriteBytes() - 2);
+  ASSERT_NO_FATAL_FAILURE(Provoke());
+  const std::string received = DrainToPeer();
+  EXPECT_TRUE(received == replies) << "received " << received.size() << " bytes, expected " << replies.size();
+}
+
+INSTANTIATE_TEST_SUITE_P(
+    Causes, ErrorCloseTest,
+    ::testing::Values(
+        ErrorCloseCase{"OversizedRequest", ErrorCloseCause::kOversizedRequest, "ERROR 6007 request too large\r\n"},
+        ErrorCloseCase{"FrameQueueOverflow", ErrorCloseCause::kFrameQueueOverflow, "ERROR 6030 server busy\r\n"},
+        ErrorCloseCase{"InterestUpdateFailure", ErrorCloseCause::kInterestUpdateFailure,
+                       "ERROR 6019 event multiplexer modify failed\r\n"},
+        ErrorCloseCase{"HandlerException", ErrorCloseCause::kHandlerException, "ERROR 5 internal server error\r\n"}),
+    [](const auto& param_info) { return std::string(param_info.param.name); });

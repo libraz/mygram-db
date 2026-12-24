@@ -363,7 +363,7 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
   /// Take the oldest pending frame off the queue and its counters. The caller releases its budget charge.
   /// Must be called with `frame_mutex_` held and the queue not empty.
   std::string PopFrameLocked();
-  /// Publish a terminal close before deciding whether an error can be sent.
+  /// Publish a terminal close and send an error behind the replies already queued.
   /// Returns true when the caller may unregister immediately; false means an
   /// already-accepted write remains queued and must drain first, with read
   /// interest already dropped.

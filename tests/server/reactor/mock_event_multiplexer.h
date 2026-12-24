@@ -120,6 +120,9 @@ class MockEventMultiplexer final : public EventMultiplexer {
    */
   void SetModifyShouldFail(bool should_fail);
 
+  /// Fail one Modify() call; the calls after it succeed again.
+  void FailNextModify();
+
  private:
   mutable std::mutex mu_;
   std::condition_variable poll_cv_;
@@ -128,6 +131,7 @@ class MockEventMultiplexer final : public EventMultiplexer {
   bool shutdown_{false};
   bool add_should_fail_{false};
   bool modify_should_fail_{false};
+  bool next_modify_should_fail_{false};
   /// One-shot Wake() flag. Cleared by Poll() once consumed so subsequent
   /// blocking Polls revert to normal cv-wait behaviour.
   bool wake_pending_{false};

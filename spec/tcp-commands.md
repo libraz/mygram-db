@@ -47,19 +47,18 @@ another file.
 
 | Condition | Server action | Implementation |
 |---|---|---|
-| Unframed tail exceeds 1 MiB | Best-effort send `ERROR 6007 request too large`, then close | |
-| A single frame larger than the per-connection cap on queued frame bytes, or shared budget exhausted | Best-effort send `ERROR 6030 server busy`, then close | |
-| Event multiplexer rejects the backpressure interest update | Best-effort send `ERROR 6019 event multiplexer modify failed`, then close | |
+| Unframed tail exceeds 1 MiB | Send `ERROR 6007 request too large`, then close | |
+| A single frame larger than the per-connection cap on queued frame bytes, or shared budget exhausted | Send `ERROR 6030 server busy`, then close | |
+| Event multiplexer rejects the backpressure interest update | Send `ERROR 6019 event multiplexer modify failed`, then close | |
 | Unsent response bytes exceed the per-connection cap | Connection closed with no error frame | |
 | Thread pool queue full when scheduling a drain task | Send `ERROR 6030 SERVER_BUSY Server is too busy, please try again later` on that request's own connection, count it in `requests_denied_pool_full_tcp`, then close | |
 | Reactor registration fails at accept time | Send `ERROR 6030 SERVER_BUSY Server is too busy, please try again later`, then close | `src/server/connection_acceptor.cpp` |
 
-The best-effort error frames above are written with a blocking `send()` loop only when the
-write queue is empty, and are followed unconditionally by connection teardown
-(`src/server/reactor_connection.cpp`). The thread-pool `SERVER_BUSY` frame is queued behind
-responses already accepted on the connection. When the write cap or the shared budget has no
-room for it, only that frame is dropped: the accepted responses are still delivered before the
-connection closes (`src/server/reactor_connection.cpp`).
+Every error frame above is queued behind the responses already accepted on the connection, and
+the connection closes once they are sent. When the write cap or the shared budget has no room for
+the frame, only that frame is dropped: the accepted responses are still delivered before the
+connection closes. If the event multiplexer also rejects the update that this delayed close needs,
+the connection closes at once (`src/server/reactor_connection.cpp`).
 
 ### 1.3 Timeouts
 
