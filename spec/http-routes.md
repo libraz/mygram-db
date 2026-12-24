@@ -713,7 +713,7 @@ A pre-routing handler runs before every route, including `/health*` and `/metric
 | Keep-alive | 5 s idle timeout, 100 requests per connection | cpp-httplib's own defaults (`third_party/CMakeLists.txt`) |
 | Startup readiness | `Start()` waits up to 5 s for the accept loop to come up, otherwise fails with `kNetworkBindFailed` | `src/server/http_server.cpp` |
 
-Rejections at the cpp-httplib layer (`413`, `414`, `416` on a malformed `Range`, `400` on a malformed request line) carry cpp-httplib's own body, not the JSON error object. An exception escaping any route handler is not one of these: `HttpServer::InvokeRoute` catches `std::exception` for every route, the health routes and `/optimize` included, and answers `500` with `{"error":"Internal server error","error_code":5}` (`src/server/http_server.cpp`).
+Rejections at the cpp-httplib layer (`413`, `414`, `416` on a malformed `Range`, `400` on a malformed request line) carry cpp-httplib's own body, not the JSON error object. A response with status 400 or above closes the connection. An exception escaping any route handler is not one of these: `HttpServer::InvokeRoute` catches `std::exception` for every route, the health routes and `/optimize` included, and answers `500` with `{"error":"Internal server error","error_code":5}` (`src/server/http_server.cpp`).
 
 ## CORS and security headers
 
