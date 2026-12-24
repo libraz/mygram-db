@@ -30,6 +30,9 @@
 
 namespace mygramdb::mysql {
 
+/// The reader and the worker thread of one run.
+static constexpr uint8_t kBackgroundThreads = 2;
+
 // Single-table mode constructor (deprecated)
 BinlogReader::BinlogReader(Connection& connection, index::Index& index, storage::DocumentStore& doc_store,
                            config::TableConfig table_config, config::MysqlConfig mysql_config, const Config& config,
@@ -309,7 +312,7 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
   }
 
   should_stop_.store(false, std::memory_order_relaxed);
-  active_threads_.store(2, std::memory_order_release);
+  active_threads_.store(kBackgroundThreads, std::memory_order_release);
   processing_failure_reconnect_requested_.store(ProcessingFailureKind::kNone, std::memory_order_relaxed);
   {
     std::scoped_lock lock(gtid_mutex_);

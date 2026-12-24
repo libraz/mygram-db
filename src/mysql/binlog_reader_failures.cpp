@@ -23,8 +23,11 @@ namespace mygramdb::mysql {
 /// Stop after this many retryable processing failures replay the same applied position.
 static constexpr int kMaxConsecutiveProcessingFailuresAtSameGtid = 3;
 
+/// The reconnect delay grows by reconnect_delay_ms per attempt up to this many steps.
+static constexpr int kMaxReconnectBackoffSteps = 10;
+
 int64_t BinlogReader::ReconnectBackoffDelayMs(int reconnect_attempt) const {
-  const auto bounded_attempt = std::clamp(reconnect_attempt, 1, 10);
+  const auto bounded_attempt = std::clamp(reconnect_attempt, 1, kMaxReconnectBackoffSteps);
   const auto base_delay = std::max(config_.reconnect_delay_ms, 0);
   return static_cast<int64_t>(base_delay) * bounded_attempt;
 }
@@ -208,7 +211,7 @@ std::string BinlogReader::TakeResumePosition() {
 
 bool BinlogReader::ReconnectUntilValidated(const std::string& reason, bool silent, int& attempt) {
   while (true) {
-    attempt = std::min(attempt + 1, 10);
+    attempt = std::min(attempt + 1, kMaxReconnectBackoffSteps);
     mygram::utils::StructuredLog()
         .Event("binlog_debug")
         .Field("action", "retry_connection")

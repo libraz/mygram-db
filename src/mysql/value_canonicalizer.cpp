@@ -27,6 +27,10 @@ using mygram::utils::Expected;
 using mygram::utils::MakeError;
 using mygram::utils::MakeUnexpected;
 
+/// Digits a canonical fractional second always has, the most MySQL stores.
+constexpr size_t kFractionalSecondDigits = 6;
+constexpr uint32_t kMicrosecondsPerSecond = 1000000;
+
 template <typename T>
 std::string FormatClassicLocale(T value) {
   std::ostringstream output;
@@ -77,7 +81,7 @@ void AppendClock(std::string& out, const mybinlog::Temporal& temporal) {
   AppendPadded(out, temporal.second, 2);
   if (temporal.fsp > 0) {
     out.push_back('.');
-    AppendPadded(out, temporal.microsecond, 6);
+    AppendPadded(out, temporal.microsecond, kFractionalSecondDigits);
   }
 }
 
@@ -171,8 +175,8 @@ std::string CanonicalizeColumnValue(std::string_view value, CanonicalValueKind k
     }
     std::string canonical(value.substr(0, dot + 1));
     std::string_view fractional = value.substr(dot + 1);
-    canonical.append(fractional.substr(0, 6));
-    canonical.append(6 - std::min<size_t>(fractional.size(), 6), '0');
+    canonical.append(fractional.substr(0, kFractionalSecondDigits));
+    canonical.append(kFractionalSecondDigits - std::min(fractional.size(), kFractionalSecondDigits), '0');
     return canonical;
   }
 
@@ -219,7 +223,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> FormatUtcTimestamp(ui
   using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
-  if (precision > 6 || microseconds >= 1000000) {
+  if (precision > kFractionalSecondDigits || microseconds >= kMicrosecondsPerSecond) {
     return MakeUnexpected(MakeError(ErrorCode::kMySQLInvalidMetadata, "Invalid TIMESTAMP fractional value"));
   }
 
@@ -247,7 +251,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> FormatUtcTimestamp(ui
   std::ostringstream oss;
   oss << std::put_time(&utc, "%Y-%m-%d %H:%M:%S");
   if (precision > 0) {
-    oss << '.' << std::setfill('0') << std::setw(6) << microseconds;
+    oss << '.' << std::setfill('0') << std::setw(kFractionalSecondDigits) << microseconds;
   }
   return oss.str();
 }

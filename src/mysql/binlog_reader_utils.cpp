@@ -37,6 +37,9 @@ namespace mygramdb::mysql {
 
 namespace {
 
+/// Events of tables without a configuration logged per run before going silent.
+constexpr int kMaxLoggedSkippedEvents = 10;
+
 /**
  * Merge one MySQL GTID, untagged or tagged, into a GTID set's text.
  * @return The merged set's text, or nullopt when either input does not parse
@@ -69,7 +72,7 @@ bool BinlogReader::ProcessEvent(const BinlogEvent& event, mygram::utils::Error* 
     // Event is for a table we're not tracking, skip silently. Log the first
     // few occurrences for debugging.
     int current_count = skip_log_count_.fetch_add(1);
-    if (current_count < 10) {
+    if (current_count < kMaxLoggedSkippedEvents) {
       mygram::utils::StructuredLog()
           .Event("binlog_event_skipped")
           .Field("table", event.table_name)
