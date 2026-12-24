@@ -4,6 +4,7 @@
  */
 
 #include <arpa/inet.h>
+#include <fcntl.h>
 #include <gtest/gtest.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -392,6 +393,48 @@ TEST(MygramClientUnixSocketTest, RejectsPathLongerThanTheAddressBufferInsteadOfT
   EXPECT_NE(std::string(mygramclient_get_last_error(c_client)).find(too_long), std::string::npos)
       << mygramclient_get_last_error(c_client);
   mygramclient_destroy(c_client);
+}
+
+TEST(MygramClientUnixSocketTest, ConnectFailsWhenTheListenerBacklogIsFull) {
+  sockaddr_un addr{};
+  addr.sun_family = AF_UNIX;
+  const std::string path = "/tmp/mygram_backlog_" + std::to_string(getpid()) + ".sock";
+  ASSERT_LT(path.size(), sizeof(addr.sun_path));
+  path.copy(addr.sun_path, path.size());
+  unlink(path.c_str());
+
+  const int listener = socket(AF_UNIX, SOCK_STREAM, 0);
+  ASSERT_GE(listener, 0);
+  ASSERT_EQ(bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
+  ASSERT_EQ(listen(listener, 0), 0);
+
+  // Nothing accepts, so non-blocking connects start failing once the backlog is full.
+  constexpr int kMaxFillers = 64;
+  std::vector<int> fillers;
+  bool full = false;
+  while (!full && fillers.size() < kMaxFillers) {
+    const int filler = socket(AF_UNIX, SOCK_STREAM, 0);
+    ASSERT_GE(filler, 0);
+    ASSERT_EQ(fcntl(filler, F_SETFL, O_NONBLOCK), 0);
+    full = connect(filler, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)) != 0;
+    fillers.push_back(filler);
+  }
+
+  ClientConfig config;
+  config.unix_socket_path = path;
+  config.connect_timeout_ms = 200;
+  MygramClient client(config);
+  const auto result = client.Connect();
+
+  for (const int filler : fillers) {
+    close(filler);
+  }
+  close(listener);
+  unlink(path.c_str());
+  ASSERT_TRUE(full);
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kClientConnectionFailed) << result.error().message();
+  EXPECT_FALSE(client.IsConnected());
 }
 
 /**

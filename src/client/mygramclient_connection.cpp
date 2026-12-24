@@ -126,8 +126,9 @@ Expected<void, Error> ConnectWithTimeout(int sock, const sockaddr* addr, socklen
     return {};
   }
 
-  // Any non-success return that isn't EINPROGRESS / EWOULDBLOCK is a hard failure.
-  if (errno != EINPROGRESS && errno != EWOULDBLOCK) {
+  // Only EINPROGRESS leaves a connect pending. EAGAIN means it never started: Linux
+  // returns it for a Unix socket whose listener backlog is full.
+  if (errno != EINPROGRESS) {
     return MakeUnexpected(
         MakeError(ErrorCode::kClientConnectionFailed, std::string("Connection failed: ") + strerror(errno)));
   }
