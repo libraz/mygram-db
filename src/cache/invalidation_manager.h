@@ -67,7 +67,6 @@ class InvalidationManager {
     kInvalidated,
     kDiscriminatorMismatch,
     kNotPending,
-    kResidentConflict,
   };
 
   /**

@@ -713,6 +713,35 @@ TEST(InvalidationManagerTest, PendingGenerationCoexistsWithResidentAndIsInvalida
   EXPECT_EQ(mgr.MemoryUsage(), 0U);
 }
 
+TEST(InvalidationManagerTest, PromotionReplacesAnOlderGenerationStillAwaitingItsUnregistration) {
+  QueryCache cache(1024 * 1024, 0.0);
+  InvalidationManager mgr(&cache);
+  const auto key = CacheKeyGenerator::Generate("recomputed_query");
+
+  CacheMetadata removed;
+  removed.table = "posts";
+  removed.ngrams = {"gol"};
+  removed.ngram_size = 3;
+  removed.entry_generation = 51;
+  mygramdb::testing::RegisterResidentEntry(mgr, key, removed);
+
+  // The payload of generation 51 is erased before its registration, so a
+  // recomputed result can be admitted between the two steps.
+  CacheMetadata recomputed = removed;
+  recomputed.entry_generation = 52;
+  mygramdb::testing::RegisterResidentEntry(mgr, key, recomputed);
+
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, removed.entry_generation});
+  EXPECT_EQ(mgr.GetTrackedEntryCount(), 1U);
+  EXPECT_EQ(mgr.GetTrackedPendingEntryCount(), 0U);
+  const auto affected = mgr.InvalidateAffectedEntryIdentities("posts", "", "gol", 3, 2);
+  EXPECT_EQ(affected, (std::unordered_set<CacheEntryIdentity>{CacheEntryIdentity{key, recomputed.entry_generation}}));
+
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, recomputed.entry_generation});
+  EXPECT_EQ(mgr.GetTrackedEntryCount(), 0U);
+  EXPECT_EQ(mgr.MemoryUsage(), 0U);
+}
+
 /**
  * @brief Test re-registration with completely different ngrams
  */

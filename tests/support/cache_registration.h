@@ -10,7 +10,7 @@ namespace mygramdb::testing {
 
 /**
  * Registers a resident entry the way an admitted insert does: pending first,
- * then promoted. A key whose earlier generation is still registered fails.
+ * then promoted. An identity that is already registered fails.
  */
 inline void RegisterResidentEntry(cache::InvalidationManager& manager, const cache::CacheKey& key,
                                   const cache::CacheMetadata& metadata) {

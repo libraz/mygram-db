@@ -129,16 +129,13 @@ InvalidationManager::PendingRegistrationStatus InvalidationManager::PromotePendi
   if (metadata_it->second.pending_discriminator != expected_discriminator) {
     return PendingRegistrationStatus::kDiscriminatorMismatch;
   }
-  const auto resident_it = resident_identities_.find(identity.key);
-  if (resident_it != resident_identities_.end() && !(resident_it->second == identity)) {
-    return PendingRegistrationStatus::kResidentConflict;
-  }
 
   // Allocate the resident-index node before mutating pending metadata.
   // If allocation throws, the registration remains fully pending and can be
   // cancelled by its owner or retried without losing its invalidation data.
   RunBeforeResidentIdentityInsertHookForTest();
-  resident_identities_.try_emplace(identity.key, identity);
+  // An older generation listed here has no payload left and unregisters only itself.
+  resident_identities_.insert_or_assign(identity.key, identity);
 
   auto& metadata = metadata_it->second;
   const size_t previous_estimate = metadata.estimated_bytes;
