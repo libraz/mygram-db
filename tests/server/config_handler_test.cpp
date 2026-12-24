@@ -393,6 +393,17 @@ TEST_F(ConfigHandlerTest, ConfigVerifyAppliesTheLoadedCustomSchema) {
   EXPECT_NE(beyond.find("Configuration validation failed"), std::string::npos) << beyond;
 }
 
+TEST_F(ConfigHandlerTest, ConfigVerifyListsTheAllowedValuesOfAnEnum) {
+  UseVerifyDir("mygram-config-enum-");
+  WriteVerifyConfig("candidate.yaml", "    filters: [{name: a, type: uuid}]\n", "");
+
+  const std::string response = Verify("candidate.yaml");
+
+  EXPECT_EQ(response.rfind("ERROR 1002 ", 0), 0U) << response;
+  EXPECT_NE(response.find("Allowed values: tinyint, "), std::string::npos) << response;
+  EXPECT_NE(response.find(", boolean"), std::string::npos) << response;
+}
+
 #ifdef USE_MYSQL
 class ConfigVerifyRequiredFilterValues : public ConfigHandlerTest {};
 

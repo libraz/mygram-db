@@ -156,6 +156,16 @@ TEST_F(ProcessExitStatus, UnusableArgumentsAndConfigurationsExit78AndStartNothin
   const std::string broken = Write("broken.yaml", "mysql: [");
   const std::string incomplete = Write("incomplete.yaml", "mysql:\n  user: test\n");
   const std::string no_schema = Write("no_schema.json", "not json");
+#ifdef USE_MYSQL
+  // The unusable dump directory ends a start that wrongly accepts the filter value with status 1.
+  const std::string unconvertible = Write("unconvertible.yaml",
+                                          "mysql: {user: test, database: test}\n"
+                                          "replication: {enable: false}\n"
+                                          "tables:\n  - name: posts\n    text_source: {column: body}\n"
+                                          "    required_filters: [{name: status, type: int, op: '=', value: abc}]\n"
+                                          "dump: {dir: \"" +
+                                              Path("file") + "/dumps\"}\n");
+#endif
   const std::vector<std::vector<std::string>> refused = {
       {},
       {"--no-such-option", config},
@@ -171,6 +181,10 @@ TEST_F(ProcessExitStatus, UnusableArgumentsAndConfigurationsExit78AndStartNothin
       {"-c", config, "--schema="},
       {"-c", config, "-s", Path("absent.json")},
       {"-c", config, "-s", no_schema},
+#ifdef USE_MYSQL
+      {"-c", unconvertible},
+      {"-t", "-c", unconvertible},
+#endif
   };
   for (const auto& args : refused) {
     std::string line;
