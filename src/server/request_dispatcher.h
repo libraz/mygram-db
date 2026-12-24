@@ -34,16 +34,15 @@ class CommandHandler;
  * @brief Request dispatcher
  *
  * This class parses queries and routes them to registered command handlers.
- * It contains pure application logic with no network dependencies.
+ * It has no network dependencies.
  *
  * Key responsibilities:
+ * - Enforce the per-peer rate limit and the AUTH gate
  * - Parse incoming request strings
- * - Validate queries (table existence, etc.)
- * - Route to appropriate command handlers
- * - Handle errors and exceptions
+ * - Route to appropriate command handlers, which validate the table
  *
  * Design principles:
- * - Pure logic, no threading or I/O
+ * - No threading or I/O of its own; Dispatch() may run on several workers
  * - Easy to unit test
  * - Handler registry pattern (extensible)
  * - Clear separation from network layer

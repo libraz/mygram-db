@@ -109,11 +109,9 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
     return ResponseFormatter::FormatError("Rate limit exceeded", mygram::utils::ErrorCode::kServerBusy);
   }
 
-  // Create a thread-local parser for this request
   query::QueryParser parser;
   parser.SetMaxQueryLength(max_query_length_.load(std::memory_order_acquire));
 
-  // Parse query
   auto query = parser.Parse(request);
 
   // Logged after parsing so the redaction decision is the parser's own verdict
