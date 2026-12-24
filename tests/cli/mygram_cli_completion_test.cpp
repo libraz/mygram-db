@@ -76,4 +76,5 @@ TEST(CliCompletionTest, TableAndSubcommandArgumentsAreOffered) {
   EXPECT_EQ(CompletionKeywordsFor("CONFIG "), (std::vector<std::string>{"HELP", "SHOW", "VERIFY"}));
   const auto facet = CompletionKeywordsFor("FACET app.threads status ");
   EXPECT_NE(std::find(facet.begin(), facet.end(), "FILTER"), facet.end());
+  EXPECT_NE(std::find(facet.begin(), facet.end(), "OFFSET"), facet.end());
 }

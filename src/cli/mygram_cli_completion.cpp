@@ -157,7 +157,7 @@ char** CommandCompletion(const char* text, int start, int /* end */) {
   }
 
   if (command == "FACET" && token_count > 2) {
-    current_keywords = {"AND", "OR", "NOT", "FILTER", "LIMIT"};
+    current_keywords = {"AND", "OR", "NOT", "FILTER", "LIMIT", "OFFSET"};
     return rl_completion_matches(text, KeywordGeneratorWrapper);
   }
 
