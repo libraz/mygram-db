@@ -9,6 +9,10 @@
 
 #include <cstring>
 #include <string>
+#include <utility>
+#include <vector>
+
+#include "cache/cache_key.h"
 
 namespace mygramdb::cache {
 
@@ -82,22 +86,39 @@ TEST(MD5Test, IncrementalUpdate) {
 }
 
 /**
- * @brief Test MD5 with long input
+ * @brief Lengths around the 56-byte padding limit and the 64-byte block, plus the two long RFC 1321 vectors
  */
-TEST(MD5Test, LongInput) {
-  std::string input(1000, 'x');
-  uint8_t digest[16];
-  MD5::Hash(input, digest);
+TEST(MD5Test, PaddingAndBlockBoundaryVectors) {
+  const std::vector<std::pair<std::string, std::string>> vectors = {
+      {std::string(55, 'x'), "04364420e25c512fd958a70738aa8f72"},
+      {std::string(56, 'x'), "668a72d5ba17f08e62dabcafad6db14b"},
+      {std::string(57, 'x'), "693037871c4a9d3d8685018905cb530a"},
+      {std::string(63, 'x'), "7dc2ca208106a2f703567bdff99d8981"},
+      {std::string(64, 'x'), "c1bb4f81d892b2d57947682aeb252456"},
+      {std::string(65, 'x'), "1bc932052302d074bdec39795fe00cf6"},
+      {std::string(119, 'x'), "ab347a5f68c8a443cfcddc633f12c24f"},
+      {std::string(120, 'x'), "fb98667f98096de92620b64f46e1c5b5"},
+      {std::string(128, 'x'), "d69cb61a6ee87200676eb0d4b90edbcb"},
+      {std::string(1000, 'x'), "398533d48111e9f664b1f64cb10c4b63"},
+      {"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789", "d174ab98d277d9f5a5611c2c9f419d9f"},
+      {"12345678901234567890123456789012345678901234567890123456789012345678901234567890",
+       "57edf4a22be3c955ac49da2e2107b67a"},
+  };
+  for (const auto& [input, expected] : vectors) {
+    EXPECT_EQ(CacheKeyGenerator::Generate(input).ToString(), expected) << "length " << input.size();
 
-  // Verify it produces some non-zero digest
-  bool all_zero = true;
-  for (int i = 0; i < 16; ++i) {
-    if (digest[i] != 0) {
-      all_zero = false;
-      break;
+    // Every split point must reach the same digest as one call.
+    for (size_t split = 0; split <= input.size(); ++split) {
+      uint8_t whole[16];
+      uint8_t parts[16];
+      MD5::Hash(input, whole);
+      MD5 md5;
+      md5.Update(input.substr(0, split));
+      md5.Update(input.substr(split));
+      md5.Finalize(parts);
+      ASSERT_EQ(0, std::memcmp(whole, parts, 16)) << "length " << input.size() << " split at " << split;
     }
   }
-  EXPECT_FALSE(all_zero);
 }
 
 }  // namespace mygramdb::cache
