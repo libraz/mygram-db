@@ -4,6 +4,7 @@
 # mygramclient_static/mygramclient_shared targets never compile these hooks.
 add_library(mygramclient_static_testing STATIC
   ${CMAKE_SOURCE_DIR}/src/client/mygramclient.cpp
+  ${CMAKE_SOURCE_DIR}/src/client/mygramclient_validation.cpp
   ${CMAKE_SOURCE_DIR}/src/client/mygramclient_c.cpp
   ${CMAKE_SOURCE_DIR}/src/client/search_expression.cpp
 )
