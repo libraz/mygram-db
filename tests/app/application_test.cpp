@@ -35,6 +35,7 @@
 #include "server/tcp_server.h"
 #include "support/log_capture.h"
 #include "support/network_test_utils.h"
+#include "support/root_skip.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
@@ -183,6 +184,7 @@ class DumpDirectoryStartupTest : public DumpDirectoryValidationTest {
 };
 
 TEST_F(DumpDirectoryStartupTest, MissingDirectoryIsCreatedAndLeftEmpty) {
+  MYGRAMDB_SKIP_AS_ROOT();
   const auto original_cwd = std::filesystem::current_path();
   auto restore_cwd = mygramdb::utils::ScopeGuard([&]() { std::filesystem::current_path(original_cwd); });
   std::filesystem::current_path(base_dir_);
@@ -204,6 +206,7 @@ TEST_F(DumpDirectoryStartupTest, TraversalIsRefusedAndCreatesNothing) {
 }
 
 TEST_F(DumpDirectoryStartupTest, UnwritableDirectoryEndsStartup) {
+  MYGRAMDB_SKIP_AS_ROOT();
   const auto dump_dir = base_dir_ / "read_only";
   std::filesystem::create_directory(dump_dir);
   std::filesystem::permissions(dump_dir, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec);
@@ -276,6 +279,7 @@ TEST_F(DumpDirectoryValidationTest, DaemonPathsAreAbsolutizedBeforeChdir) {
 }
 
 TEST_F(DumpDirectoryValidationTest, RunLogsStartupAfterApplyingLoggingConfig) {
+  MYGRAMDB_SKIP_AS_ROOT();
   std::filesystem::path log_path = base_dir_ / "mygramdb.log";
   std::filesystem::path dump_file = base_dir_ / "not_a_directory";
   std::ofstream(dump_file) << "regular file";

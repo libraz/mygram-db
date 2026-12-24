@@ -26,6 +26,7 @@
 #include "app/application.h"
 #include "app/exit_status.h"
 #include "support/log_capture.h"
+#include "support/root_skip.h"
 
 namespace mygramdb::app {
 namespace {
@@ -129,6 +130,7 @@ class ApplicationLogFormatTest : public ::testing::Test {
 class ServerRunLogTest : public ApplicationLogFormatTest, public ::testing::WithParamInterface<bool> {};
 
 TEST_P(ServerRunLogTest, EveryLineIsOneJsonObject) {
+  MYGRAMDB_SKIP_AS_ROOT();
   const bool to_file = GetParam();
   const fs::path log_path = to_file ? root_ / "logs" / "server.log" : stdout_path_;
   const pid_t server = StartServer(WriteConfig(to_file ? log_path.string() : ""));
@@ -159,6 +161,7 @@ INSTANTIATE_TEST_SUITE_P(Outputs, ServerRunLogTest, ::testing::Bool(),
                          [](const auto& info) { return info.param ? "File" : "Stdout"; });
 
 TEST_F(ApplicationLogFormatTest, LogFileThatCannotBeOpenedIsReportedInTheConfiguredFormat) {
+  MYGRAMDB_SKIP_AS_ROOT();
   std::ofstream(root_ / "regular_file") << "not a directory";
   const pid_t server = StartServer(WriteConfig((root_ / "regular_file" / "server.log").string()));
   ASSERT_GT(server, 0);
