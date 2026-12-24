@@ -5,28 +5,10 @@
 
 #include "server/tcp_server.h"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netinet/in.h>
-#include <sys/socket.h>
-#include <sys/stat.h>
-#include <sys/un.h>
-#include <unistd.h>
-
-#include <algorithm>
 #include <chrono>
-#include <cstdlib>
-#include <cstring>
-#include <ctime>
 #include <exception>
-#include <filesystem>
-#include <fstream>
-#include <iomanip>
-#include <limits>
-#include <sstream>
 #include <utility>
 
-#include "query/result_sorter.h"
 #include "server/handlers/admin_handler.h"
 #include "server/handlers/cache_handler.h"
 #include "server/handlers/debug_handler.h"
@@ -41,10 +23,7 @@
 #include "cache/cache_manager.h"
 #include "server/http_server.h"
 #include "server/server_lifecycle_manager.h"
-#include "storage/dump_format_v1.h"
 #include "utils/network_utils.h"
-#include "utils/string_utils.h"
-#include "version.h"
 
 #ifdef USE_MYSQL
 #include "mysql/binlog_reader.h"
@@ -52,9 +31,6 @@
 #endif
 
 namespace mygramdb::server {
-
-// ToSockaddr / ToSockaddrUn are provided by utils/network_utils.h
-using mygram::utils::ToSockaddr;
 
 namespace {
 // Default timeout values (in seconds)
