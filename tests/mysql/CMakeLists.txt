@@ -258,6 +258,22 @@ if(USE_MYSQL AND MYSQL_FOUND)
     PROPERTIES RESOURCE_LOCK mysql_connection
   )
 
+  # Rows parser tests of the string, BLOB, GEOMETRY and VECTOR columns
+  add_executable(rows_parser_string_test
+    rows_parser_string_test.cpp
+  )
+
+  target_link_libraries(rows_parser_string_test
+    mygramdb_mysql
+    GTest::gtest_main
+  )
+
+  gtest_discover_tests(rows_parser_string_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES RESOURCE_LOCK mysql_connection
+  )
+
   # Floating-point canonical text (no MySQL connection required)
   add_executable(floating_point_canonical_test
     floating_point_canonical_test.cpp
