@@ -106,17 +106,25 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateSQLIdentifier(const 
                                                                           const std::string& context);
 
 /**
- * @brief Get configuration value with environment variable override
- *
- * Priority: Environment variable > JSON value > Default
- *
- * @param json_value Value from JSON config (optional)
- * @param env_var_name Environment variable name to check
- * @param default_value Default value if neither is set
- * @return Final configuration value
+ * @brief Assign the value of @p key to @p field, leaving @p field unchanged when the key is absent
+ * @return Whether the key is present
  */
-std::string GetConfigValueWithEnvOverride(const std::optional<std::string>& json_value, const char* env_var_name,
-                                          const std::string& default_value = "");
+template <typename T>
+bool ReadIfPresent(const nlohmann::json& json_obj, const char* key, T& field) {
+  const auto value = json_obj.find(key);
+  if (value == json_obj.end()) {
+    return false;
+  }
+  field = value->get<T>();
+  return true;
+}
+
+/**
+ * @brief Read a string whose non-empty environment variable takes precedence over the file
+ * @param field Holds the default on entry; unchanged when neither source has a value
+ */
+void ReadStringWithEnvOverride(const nlohmann::json& json_obj, const char* key, const char* env_var_name,
+                               bool apply_environment_overrides, std::string& field);
 
 /**
  * @brief Parse MySQL configuration from JSON

@@ -38,6 +38,7 @@ const std::vector<std::string_view>& SupportedFilterTypes() {
 
 namespace {
 
+using internal::ReadIfPresent;
 using json = nlohmann::json;
 
 bool IsSupportedFilterType(const std::string& type) {
@@ -132,9 +133,7 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
     return MakeUnexpected(type_validation.error());
   }
 
-  if (json_obj.contains("op")) {
-    config.op = json_obj["op"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "op", config.op);
   const bool has_value = json_obj.contains("value");
   if (has_value) {
     // value can be string or number, convert to string
@@ -163,9 +162,7 @@ mygram::utils::Expected<RequiredFilterConfig, mygram::utils::Error> ParseRequire
                         "' must be a string, number, or boolean (arrays, objects, and null are not supported)"));
     }
   }
-  if (json_obj.contains("bitmap_index")) {
-    config.bitmap_index = json_obj["bitmap_index"].get<bool>();
-  }
+  ReadIfPresent(json_obj, "bitmap_index", config.bitmap_index);
 
   // Validate operator
   std::vector<std::string> valid_ops = {"=", "!=", "<", ">", "<=", ">=", "IS NULL", "IS NOT NULL"};
@@ -237,27 +234,17 @@ mygram::utils::Expected<FilterConfig, mygram::utils::Error> ParseFilterConfig(co
 
   FilterConfig config;
 
-  if (json_obj.contains("name")) {
-    config.name = json_obj["name"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "name", config.name);
   if (auto validation = internal::ValidateSQLIdentifier(config.name, "Filter name"); !validation) {
     return MakeUnexpected(validation.error());
   }
-  if (json_obj.contains("type")) {
-    config.type = json_obj["type"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "type", config.type);
   if (auto type_validation = ValidateFilterType(config.type, "Filter '" + config.name + "'"); !type_validation) {
     return MakeUnexpected(type_validation.error());
   }
-  if (json_obj.contains("dict_compress")) {
-    config.dict_compress = json_obj["dict_compress"].get<bool>();
-  }
-  if (json_obj.contains("bitmap_index")) {
-    config.bitmap_index = json_obj["bitmap_index"].get<bool>();
-  }
-  if (json_obj.contains("bucket")) {
-    config.bucket = json_obj["bucket"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "dict_compress", config.dict_compress);
+  ReadIfPresent(json_obj, "bitmap_index", config.bitmap_index);
+  ReadIfPresent(json_obj, "bucket", config.bucket);
 
   return config;
 }
@@ -300,23 +287,17 @@ mygram::utils::Expected<TableConfig, mygram::utils::Error> ParseTableConfig(cons
     return MakeUnexpected(validation.error());
   }
 
-  if (json_obj.contains("database")) {
-    config.database = json_obj["database"].get<std::string>();
+  if (ReadIfPresent(json_obj, "database", config.database)) {
     if (auto validation = internal::ValidateSQLIdentifier(config.database, "Table database"); !validation) {
       return MakeUnexpected(validation.error());
     }
   }
-  if (json_obj.contains("primary_key")) {
-    config.primary_key = json_obj["primary_key"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "primary_key", config.primary_key);
   if (auto validation = internal::ValidateSQLIdentifier(config.primary_key, "Primary key column"); !validation) {
     return MakeUnexpected(validation.error());
   }
-  if (json_obj.contains("ngram_size")) {
-    config.ngram_size = json_obj["ngram_size"].get<int>();
-  }
-  if (json_obj.contains("kanji_ngram_size")) {
-    config.kanji_ngram_size = json_obj["kanji_ngram_size"].get<int>();
+  ReadIfPresent(json_obj, "ngram_size", config.ngram_size);
+  if (ReadIfPresent(json_obj, "kanji_ngram_size", config.kanji_ngram_size)) {
     if (config.kanji_ngram_size < 0 || config.kanji_ngram_size > 10) {
       return MakeUnexpected(
           MakeError(ErrorCode::kConfigInvalidValue, "Configuration error in table '" + config.name +
@@ -328,9 +309,7 @@ mygram::utils::Expected<TableConfig, mygram::utils::Error> ParseTableConfig(cons
   if (config.kanji_ngram_size == 0) {
     config.kanji_ngram_size = config.ngram_size;
   }
-  if (json_obj.contains("cross_boundary_ngrams")) {
-    config.cross_boundary_ngrams = json_obj["cross_boundary_ngrams"].get<bool>();
-  }
+  ReadIfPresent(json_obj, "cross_boundary_ngrams", config.cross_boundary_ngrams);
 
   // Check for deprecated where_clause
   if (json_obj.contains("where_clause")) {
@@ -351,24 +330,20 @@ mygram::utils::Expected<TableConfig, mygram::utils::Error> ParseTableConfig(cons
   // Parse text_source
   if (json_obj.contains("text_source")) {
     const auto& text_source = json_obj["text_source"];
-    if (text_source.contains("column")) {
-      config.text_source.column = text_source["column"].get<std::string>();
+    if (ReadIfPresent(text_source, "column", config.text_source.column)) {
       if (auto validation = internal::ValidateSQLIdentifier(config.text_source.column, "Text source column");
           !validation) {
         return MakeUnexpected(validation.error());
       }
     }
-    if (text_source.contains("concat")) {
-      config.text_source.concat = text_source["concat"].get<std::vector<std::string>>();
+    if (ReadIfPresent(text_source, "concat", config.text_source.concat)) {
       for (const auto& column : config.text_source.concat) {
         if (auto validation = internal::ValidateSQLIdentifier(column, "Text source concat column"); !validation) {
           return MakeUnexpected(validation.error());
         }
       }
     }
-    if (text_source.contains("delimiter")) {
-      config.text_source.delimiter = text_source["delimiter"].get<std::string>();
-    }
+    ReadIfPresent(text_source, "delimiter", config.text_source.delimiter);
   }
 
   // Parse required_filters
@@ -419,25 +394,16 @@ mygram::utils::Expected<TableConfig, mygram::utils::Error> ParseTableConfig(cons
   // Parse posting config
   if (json_obj.contains("posting")) {
     const auto& posting = json_obj["posting"];
-    if (posting.contains("block_size")) {
-      config.posting.block_size = posting["block_size"].get<int>();
-    }
-    if (posting.contains("freq_bits")) {
-      config.posting.freq_bits = posting["freq_bits"].get<int>();
-    }
-    if (posting.contains("use_roaring")) {
-      config.posting.use_roaring = posting["use_roaring"].get<std::string>();
-    }
+    ReadIfPresent(posting, "block_size", config.posting.block_size);
+    ReadIfPresent(posting, "freq_bits", config.posting.freq_bits);
+    ReadIfPresent(posting, "use_roaring", config.posting.use_roaring);
   }
 
   // Parse synonyms config
   if (json_obj.contains("synonyms")) {
     const auto& syn = json_obj["synonyms"];
-    if (syn.contains("enable")) {
-      config.synonyms.enable = syn["enable"].get<bool>();
-    }
-    if (syn.contains("file")) {
-      config.synonyms.file = syn["file"].get<std::string>();
+    ReadIfPresent(syn, "enable", config.synonyms.enable);
+    if (ReadIfPresent(syn, "file", config.synonyms.file)) {
       if (auto v = internal::ValidatePathNoTraversal(config.synonyms.file, "tables[].synonyms.file"); !v) {
         return MakeUnexpected(v.error());
       }

@@ -42,6 +42,7 @@ bool RequiresQualifiedTableReferences(const Config* cfg) {
 
 namespace {
 
+using internal::ReadIfPresent;
 using json = nlohmann::json;
 
 constexpr size_t kGtidPrefixLength = mygram::constants::kGtidPrefixLength;
@@ -154,44 +155,22 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   // Parse build config
   if (root.contains("build")) {
     const auto& build = root["build"];
-    if (build.contains("mode")) {
-      config.build.mode = build["mode"].get<std::string>();
-    }
-    if (build.contains("batch_size")) {
-      config.build.batch_size = build["batch_size"].get<int>();
-    }
-    if (build.contains("parallelism")) {
-      config.build.parallelism = build["parallelism"].get<int>();
-    }
-    if (build.contains("throttle_ms")) {
-      config.build.throttle_ms = build["throttle_ms"].get<int>();
-    }
+    ReadIfPresent(build, "mode", config.build.mode);
+    ReadIfPresent(build, "batch_size", config.build.batch_size);
+    ReadIfPresent(build, "parallelism", config.build.parallelism);
+    ReadIfPresent(build, "throttle_ms", config.build.throttle_ms);
   }
 
   // Parse replication config
   if (root.contains("replication")) {
     const auto& repl = root["replication"];
-    if (repl.contains("enable")) {
-      config.replication.enable = repl["enable"].get<bool>();
-    }
-    if (repl.contains("auto_initial_snapshot")) {
-      config.replication.auto_initial_snapshot = repl["auto_initial_snapshot"].get<bool>();
-    }
-    if (repl.contains("server_id")) {
-      config.replication.server_id = repl["server_id"].get<uint32_t>();
-    }
-    if (repl.contains("start_from")) {
-      config.replication.start_from = repl["start_from"].get<std::string>();
-    }
-    if (repl.contains("queue_size")) {
-      config.replication.queue_size = repl["queue_size"].get<int>();
-    }
-    if (repl.contains("reconnect_backoff_min_ms")) {
-      config.replication.reconnect_backoff_min_ms = repl["reconnect_backoff_min_ms"].get<int>();
-    }
-    if (repl.contains("reconnect_backoff_max_ms")) {
-      config.replication.reconnect_backoff_max_ms = repl["reconnect_backoff_max_ms"].get<int>();
-    }
+    ReadIfPresent(repl, "enable", config.replication.enable);
+    ReadIfPresent(repl, "auto_initial_snapshot", config.replication.auto_initial_snapshot);
+    ReadIfPresent(repl, "server_id", config.replication.server_id);
+    ReadIfPresent(repl, "start_from", config.replication.start_from);
+    ReadIfPresent(repl, "queue_size", config.replication.queue_size);
+    ReadIfPresent(repl, "reconnect_backoff_min_ms", config.replication.reconnect_backoff_min_ms);
+    ReadIfPresent(repl, "reconnect_backoff_max_ms", config.replication.reconnect_backoff_max_ms);
 
     // Validate start_from
     if (config.replication.enable) {
@@ -242,69 +221,39 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   // Parse memory config
   if (root.contains("memory")) {
     const auto& mem = root["memory"];
-    if (mem.contains("hard_limit_mb")) {
-      config.memory.hard_limit_mb = mem["hard_limit_mb"].get<int>();
-    }
-    if (mem.contains("soft_target_mb")) {
-      config.memory.soft_target_mb = mem["soft_target_mb"].get<int>();
-    }
-    if (mem.contains("arena_chunk_mb")) {
-      config.memory.arena_chunk_mb = mem["arena_chunk_mb"].get<int>();
-    }
-    if (mem.contains("roaring_threshold")) {
-      config.memory.roaring_threshold = mem["roaring_threshold"].get<double>();
-    }
-    if (mem.contains("minute_epoch")) {
-      config.memory.minute_epoch = mem["minute_epoch"].get<bool>();
-    }
+    ReadIfPresent(mem, "hard_limit_mb", config.memory.hard_limit_mb);
+    ReadIfPresent(mem, "soft_target_mb", config.memory.soft_target_mb);
+    ReadIfPresent(mem, "arena_chunk_mb", config.memory.arena_chunk_mb);
+    ReadIfPresent(mem, "roaring_threshold", config.memory.roaring_threshold);
+    ReadIfPresent(mem, "minute_epoch", config.memory.minute_epoch);
 
     if (mem.contains("normalize")) {
       const auto& norm = mem["normalize"];
-      if (norm.contains("nfkc")) {
-        config.memory.normalize.nfkc = norm["nfkc"].get<bool>();
-      }
-      if (norm.contains("width")) {
-        config.memory.normalize.width = norm["width"].get<std::string>();
-      }
-      if (norm.contains("lower")) {
-        config.memory.normalize.lower = norm["lower"].get<bool>();
-      }
+      ReadIfPresent(norm, "nfkc", config.memory.normalize.nfkc);
+      ReadIfPresent(norm, "width", config.memory.normalize.width);
+      ReadIfPresent(norm, "lower", config.memory.normalize.lower);
     }
-    if (mem.contains("verify_text")) {
-      config.memory.verify_text = mem["verify_text"].get<std::string>();
-    }
+    ReadIfPresent(mem, "verify_text", config.memory.verify_text);
   }
 
   // Parse dump config
   if (root.contains("dump")) {
     const auto& dmp = root["dump"];
-    if (dmp.contains("dir")) {
-      config.dump.dir = dmp["dir"].get<std::string>();
+    if (ReadIfPresent(dmp, "dir", config.dump.dir)) {
       if (auto v = internal::ValidatePathNoTraversal(config.dump.dir, "dump.dir"); !v) {
         return MakeUnexpected(v.error());
       }
     }
-    if (dmp.contains("default_filename")) {
-      config.dump.default_filename = dmp["default_filename"].get<std::string>();
+    if (ReadIfPresent(dmp, "default_filename", config.dump.default_filename)) {
       if (auto v = ValidateBasenameOnly(config.dump.default_filename, "dump.default_filename"); !v) {
         return MakeUnexpected(v.error());
       }
     }
-    if (dmp.contains("load_on_startup")) {
-      config.dump.load_on_startup = dmp["load_on_startup"].get<bool>();
-    }
-    if (dmp.contains("interval_sec")) {
-      config.dump.interval_sec = dmp["interval_sec"].get<int>();
-    }
-    if (dmp.contains("retain")) {
-      config.dump.retain = dmp["retain"].get<int>();
-    }
-    if (dmp.contains("restore_memory_budget_mb")) {
-      config.dump.restore_memory_budget_mb = dmp["restore_memory_budget_mb"].get<int>();
-    }
-    if (dmp.contains("restore_max_section_mb")) {
-      config.dump.restore_max_section_mb = dmp["restore_max_section_mb"].get<int>();
-    }
+    ReadIfPresent(dmp, "load_on_startup", config.dump.load_on_startup);
+    ReadIfPresent(dmp, "interval_sec", config.dump.interval_sec);
+    ReadIfPresent(dmp, "retain", config.dump.retain);
+    ReadIfPresent(dmp, "restore_memory_budget_mb", config.dump.restore_memory_budget_mb);
+    ReadIfPresent(dmp, "restore_max_section_mb", config.dump.restore_max_section_mb);
   }
 
   // A restored dump sets its own snapshot GTID (ServerOrchestrator's
@@ -325,94 +274,52 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   if (root.contains("server")) {
     // Legacy format: server.host, server.port
     const auto& server = root["server"];
-    if (server.contains("host")) {
-      config.api.tcp.bind = server["host"].get<std::string>();
+    if (ReadIfPresent(server, "host", config.api.tcp.bind)) {
       if (auto v = internal::ValidateBindAddress(config.api.tcp.bind, "server.host"); !v) {
         return MakeUnexpected(v.error());
       }
     }
-    if (server.contains("port")) {
-      config.api.tcp.port = server["port"].get<int>();
-    }
+    ReadIfPresent(server, "port", config.api.tcp.port);
   }
   if (root.contains("api")) {
     const auto& api = root["api"];
     if (api.contains("tcp")) {
       const auto& tcp = api["tcp"];
-      if (tcp.contains("bind")) {
-        config.api.tcp.bind = tcp["bind"].get<std::string>();
+      if (ReadIfPresent(tcp, "bind", config.api.tcp.bind)) {
         if (auto v = internal::ValidateBindAddress(config.api.tcp.bind, "api.tcp.bind"); !v) {
           return MakeUnexpected(v.error());
         }
       }
-      if (tcp.contains("port")) {
-        config.api.tcp.port = tcp["port"].get<int>();
-      }
-      if (tcp.contains("max_connections")) {
-        config.api.tcp.max_connections = tcp["max_connections"].get<int>();
-      }
-      if (tcp.contains("worker_threads")) {
-        config.api.tcp.worker_threads = tcp["worker_threads"].get<int>();
-      }
-      if (tcp.contains("recv_timeout_sec")) {
-        config.api.tcp.recv_timeout_sec = tcp["recv_timeout_sec"].get<int>();
-      }
-      if (tcp.contains("idle_timeout_sec")) {
-        config.api.tcp.idle_timeout_sec = tcp["idle_timeout_sec"].get<int>();
-      }
-      if (tcp.contains("reaper_interval_sec")) {
-        config.api.tcp.reaper_interval_sec = tcp["reaper_interval_sec"].get<int>();
-      }
-      if (tcp.contains("thread_pool_queue_size")) {
-        config.api.tcp.thread_pool_queue_size = tcp["thread_pool_queue_size"].get<int>();
-      }
+      ReadIfPresent(tcp, "port", config.api.tcp.port);
+      ReadIfPresent(tcp, "max_connections", config.api.tcp.max_connections);
+      ReadIfPresent(tcp, "worker_threads", config.api.tcp.worker_threads);
+      ReadIfPresent(tcp, "recv_timeout_sec", config.api.tcp.recv_timeout_sec);
+      ReadIfPresent(tcp, "idle_timeout_sec", config.api.tcp.idle_timeout_sec);
+      ReadIfPresent(tcp, "reaper_interval_sec", config.api.tcp.reaper_interval_sec);
+      ReadIfPresent(tcp, "thread_pool_queue_size", config.api.tcp.thread_pool_queue_size);
       if (tcp.contains("keepalive")) {
         const auto& ka = tcp["keepalive"];
-        if (ka.contains("enabled")) {
-          config.api.tcp.keepalive.enabled = ka["enabled"].get<bool>();
-        }
-        if (ka.contains("idle_sec")) {
-          config.api.tcp.keepalive.idle_sec = ka["idle_sec"].get<int>();
-        }
-        if (ka.contains("interval_sec")) {
-          config.api.tcp.keepalive.interval_sec = ka["interval_sec"].get<int>();
-        }
-        if (ka.contains("probe_count")) {
-          config.api.tcp.keepalive.probe_count = ka["probe_count"].get<int>();
-        }
+        ReadIfPresent(ka, "enabled", config.api.tcp.keepalive.enabled);
+        ReadIfPresent(ka, "idle_sec", config.api.tcp.keepalive.idle_sec);
+        ReadIfPresent(ka, "interval_sec", config.api.tcp.keepalive.interval_sec);
+        ReadIfPresent(ka, "probe_count", config.api.tcp.keepalive.probe_count);
       }
-      if (tcp.contains("max_write_queue_bytes")) {
-        config.api.tcp.max_write_queue_bytes = tcp["max_write_queue_bytes"].get<int64_t>();
-      }
-      if (tcp.contains("max_total_buffered_bytes")) {
-        config.api.tcp.max_total_buffered_bytes = tcp["max_total_buffered_bytes"].get<int64_t>();
-      }
-      if (tcp.contains("max_pending_frames")) {
-        config.api.tcp.max_pending_frames = tcp["max_pending_frames"].get<int>();
-      }
-      if (tcp.contains("max_pending_frame_bytes")) {
-        config.api.tcp.max_pending_frame_bytes = tcp["max_pending_frame_bytes"].get<int64_t>();
-      }
+      ReadIfPresent(tcp, "max_write_queue_bytes", config.api.tcp.max_write_queue_bytes);
+      ReadIfPresent(tcp, "max_total_buffered_bytes", config.api.tcp.max_total_buffered_bytes);
+      ReadIfPresent(tcp, "max_pending_frames", config.api.tcp.max_pending_frames);
+      ReadIfPresent(tcp, "max_pending_frame_bytes", config.api.tcp.max_pending_frame_bytes);
     }
     if (api.contains("http")) {
       const auto& http = api["http"];
-      if (http.contains("enable")) {
-        config.api.http.enable = http["enable"].get<bool>();
-      }
-      if (http.contains("bind")) {
-        config.api.http.bind = http["bind"].get<std::string>();
+      ReadIfPresent(http, "enable", config.api.http.enable);
+      if (ReadIfPresent(http, "bind", config.api.http.bind)) {
         if (auto v = internal::ValidateBindAddress(config.api.http.bind, "api.http.bind"); !v) {
           return MakeUnexpected(v.error());
         }
       }
-      if (http.contains("port")) {
-        config.api.http.port = http["port"].get<int>();
-      }
-      if (http.contains("max_connections")) {
-        config.api.http.max_connections = http["max_connections"].get<int>();
-      }
-      if (http.contains("trusted_proxies")) {
-        config.api.http.trusted_proxies = http["trusted_proxies"].get<std::vector<std::string>>();
+      ReadIfPresent(http, "port", config.api.http.port);
+      ReadIfPresent(http, "max_connections", config.api.http.max_connections);
+      if (ReadIfPresent(http, "trusted_proxies", config.api.http.trusted_proxies)) {
         for (const auto& proxy : config.api.http.trusted_proxies) {
           if (!internal::IsNumericIpAddress(proxy)) {
             return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kConfigInvalidValue,
@@ -420,47 +327,24 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
           }
         }
       }
-      if (http.contains("enable_cors")) {
-        config.api.http.enable_cors = http["enable_cors"].get<bool>();
-      }
-      if (http.contains("cors_allow_origin")) {
-        config.api.http.cors_allow_origin = http["cors_allow_origin"].get<std::string>();
-      }
-      if (http.contains("read_timeout_sec")) {
-        config.api.http.read_timeout_sec = http["read_timeout_sec"].get<int>();
-      }
-      if (http.contains("write_timeout_sec")) {
-        config.api.http.write_timeout_sec = http["write_timeout_sec"].get<int>();
-      }
-      if (http.contains("max_body_bytes")) {
-        config.api.http.max_body_bytes = http["max_body_bytes"].get<int64_t>();
-      }
+      ReadIfPresent(http, "enable_cors", config.api.http.enable_cors);
+      ReadIfPresent(http, "cors_allow_origin", config.api.http.cors_allow_origin);
+      ReadIfPresent(http, "read_timeout_sec", config.api.http.read_timeout_sec);
+      ReadIfPresent(http, "write_timeout_sec", config.api.http.write_timeout_sec);
+      ReadIfPresent(http, "max_body_bytes", config.api.http.max_body_bytes);
     }
-    if (api.contains("default_limit")) {
-      config.api.default_limit = api["default_limit"].get<int>();
-    }
-    if (api.contains("max_query_length")) {
-      config.api.max_query_length = api["max_query_length"].get<int>();
-    }
+    ReadIfPresent(api, "default_limit", config.api.default_limit);
+    ReadIfPresent(api, "max_query_length", config.api.max_query_length);
     if (api.contains("rate_limiting")) {
       const auto& rate_limiting = api["rate_limiting"];
-      if (rate_limiting.contains("enable")) {
-        config.api.rate_limiting.enable = rate_limiting["enable"].get<bool>();
-      }
-      if (rate_limiting.contains("capacity")) {
-        config.api.rate_limiting.capacity = rate_limiting["capacity"].get<int>();
-      }
-      if (rate_limiting.contains("refill_rate")) {
-        config.api.rate_limiting.refill_rate = rate_limiting["refill_rate"].get<int>();
-      }
-      if (rate_limiting.contains("max_clients")) {
-        config.api.rate_limiting.max_clients = rate_limiting["max_clients"].get<int>();
-      }
+      ReadIfPresent(rate_limiting, "enable", config.api.rate_limiting.enable);
+      ReadIfPresent(rate_limiting, "capacity", config.api.rate_limiting.capacity);
+      ReadIfPresent(rate_limiting, "refill_rate", config.api.rate_limiting.refill_rate);
+      ReadIfPresent(rate_limiting, "max_clients", config.api.rate_limiting.max_clients);
     }
     if (api.contains("unix_socket")) {
       const auto& unix_socket = api["unix_socket"];
-      if (unix_socket.contains("path")) {
-        config.api.unix_socket.path = unix_socket["path"].get<std::string>();
+      if (ReadIfPresent(unix_socket, "path", config.api.unix_socket.path)) {
         if (auto v = internal::ValidatePathNoTraversal(config.api.unix_socket.path, "api.unix_socket.path"); !v) {
           return MakeUnexpected(v.error());
         }
@@ -472,21 +356,13 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   // so MYGRAM_API_ADMIN_TOKEN still takes effect when the config file has no
   // api: block at all -- exactly the "credentials stay out of the file"
   // setup the env-var override exists for.
-  {
-    std::optional<std::string> json_value;
-    if (root.contains("api") && root["api"].contains("admin_token")) {
-      json_value = root["api"]["admin_token"].get<std::string>();
-    }
-    config.api.admin_token = apply_environment_overrides
-                                 ? internal::GetConfigValueWithEnvOverride(json_value, "MYGRAM_API_ADMIN_TOKEN")
-                                 : json_value.value_or(config.api.admin_token);
-  }
+  internal::ReadStringWithEnvOverride(root.contains("api") ? root["api"] : json::object(), "admin_token",
+                                      "MYGRAM_API_ADMIN_TOKEN", apply_environment_overrides, config.api.admin_token);
 
   // Parse network config
   if (root.contains("network")) {
     const auto& net = root["network"];
-    if (net.contains("allow_cidrs")) {
-      config.network.allow_cidrs = net["allow_cidrs"].get<std::vector<std::string>>();
+    if (ReadIfPresent(net, "allow_cidrs", config.network.allow_cidrs)) {
       for (const auto& cidr : config.network.allow_cidrs) {
         if (!mygram::utils::CIDR::Parse(cidr).has_value()) {
           return MakeUnexpected(MakeError(ErrorCode::kConfigInvalidValue,
@@ -503,14 +379,9 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   // Parse logging config
   if (root.contains("logging")) {
     const auto& log = root["logging"];
-    if (log.contains("level")) {
-      config.logging.level = log["level"].get<std::string>();
-    }
-    if (log.contains("format")) {
-      config.logging.format = log["format"].get<std::string>();
-    }
-    if (log.contains("file")) {
-      config.logging.file = log["file"].get<std::string>();
+    ReadIfPresent(log, "level", config.logging.level);
+    ReadIfPresent(log, "format", config.logging.format);
+    if (ReadIfPresent(log, "file", config.logging.file)) {
       if (auto v = internal::ValidatePathNoTraversal(config.logging.file, "logging.file"); !v) {
         return MakeUnexpected(v.error());
       }
@@ -520,9 +391,7 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
   // Parse cache config
   if (root.contains("cache")) {
     const auto& cache = root["cache"];
-    if (cache.contains("enabled")) {
-      config.cache.enabled = cache["enabled"].get<bool>();
-    }
+    ReadIfPresent(cache, "enabled", config.cache.enabled);
     if (cache.contains("max_memory_mb")) {
       constexpr size_t kBytesPerMB = mygram::constants::kBytesPerMegabyte;
       constexpr int64_t kMaxMemoryMB = 1024 * 1024;  // 1TB max (reasonable upper limit)
@@ -543,47 +412,25 @@ mygram::utils::Expected<Config, mygram::utils::Error> ParseConfigFromJsonImpl(co
 
       config.cache.max_memory_bytes = static_cast<size_t>(max_memory_mb) * kBytesPerMB;
     }
-    if (cache.contains("min_query_cost_ms")) {
-      config.cache.min_query_cost_ms = cache["min_query_cost_ms"].get<double>();
-    }
-    if (cache.contains("ttl_seconds")) {
-      config.cache.ttl_seconds = cache["ttl_seconds"].get<int>();
-    }
-    if (cache.contains("invalidation_strategy")) {
-      config.cache.invalidation_strategy = cache["invalidation_strategy"].get<std::string>();
-    }
-    if (cache.contains("compression_enabled")) {
-      config.cache.compression_enabled = cache["compression_enabled"].get<bool>();
-    }
-    if (cache.contains("eviction_batch_size")) {
-      config.cache.eviction_batch_size = cache["eviction_batch_size"].get<int>();
-    }
+    ReadIfPresent(cache, "min_query_cost_ms", config.cache.min_query_cost_ms);
+    ReadIfPresent(cache, "ttl_seconds", config.cache.ttl_seconds);
+    ReadIfPresent(cache, "invalidation_strategy", config.cache.invalidation_strategy);
+    ReadIfPresent(cache, "compression_enabled", config.cache.compression_enabled);
+    ReadIfPresent(cache, "eviction_batch_size", config.cache.eviction_batch_size);
     if (cache.contains("invalidation")) {
       const auto& invalidation = cache["invalidation"];
-      if (invalidation.contains("batch_size")) {
-        config.cache.invalidation.batch_size = invalidation["batch_size"].get<int>();
-      }
-      if (invalidation.contains("max_delay_ms")) {
-        config.cache.invalidation.max_delay_ms = invalidation["max_delay_ms"].get<int>();
-      }
-      if (invalidation.contains("max_queue_size")) {
-        config.cache.invalidation.max_queue_size = invalidation["max_queue_size"].get<size_t>();
-      }
+      ReadIfPresent(invalidation, "batch_size", config.cache.invalidation.batch_size);
+      ReadIfPresent(invalidation, "max_delay_ms", config.cache.invalidation.max_delay_ms);
+      ReadIfPresent(invalidation, "max_queue_size", config.cache.invalidation.max_queue_size);
     }
   }
 
   // BM25 scoring configuration
   if (root.contains("bm25")) {
     const auto& bm25 = root["bm25"];
-    if (bm25.contains("enable")) {
-      config.bm25.enable = bm25["enable"].get<bool>();
-    }
-    if (bm25.contains("k1")) {
-      config.bm25.k1 = bm25["k1"].get<double>();
-    }
-    if (bm25.contains("b")) {
-      config.bm25.b = bm25["b"].get<double>();
-    }
+    ReadIfPresent(bm25, "enable", config.bm25.enable);
+    ReadIfPresent(bm25, "k1", config.bm25.k1);
+    ReadIfPresent(bm25, "b", config.bm25.b);
   }
 
   std::optional<uint64_t> physical_memory_bytes;

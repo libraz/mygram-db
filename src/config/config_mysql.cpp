@@ -8,6 +8,7 @@
 #include <nlohmann/json.hpp>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "config/config.h"
@@ -66,34 +67,22 @@ std::string MissingRequiredValueMessage(const char* key, const char* env_var_nam
 
 namespace internal {
 
-std::string GetConfigValueWithEnvOverride(const std::optional<std::string>& json_value, const char* env_var_name,
-                                          const std::string& default_value) {
-  // Environment variable takes precedence
+void ReadStringWithEnvOverride(const json& json_obj, const char* key, const char* env_var_name,
+                               bool apply_environment_overrides, std::string& field) {
+  ReadIfPresent(json_obj, key, field);
+  if (!apply_environment_overrides) {
+    return;
+  }
   if (auto env_value = GetEnvValue(env_var_name); env_value.has_value()) {
-    return *env_value;
+    field = std::move(*env_value);
   }
-  // Fall back to JSON value
-  if (json_value.has_value()) {
-    return *json_value;
-  }
-  // Use default
-  return default_value;
 }
 
 mygram::utils::Expected<MysqlConfig, mygram::utils::Error> ParseMysqlConfig(const json& json_obj,
                                                                             bool apply_environment_overrides) {
   MysqlConfig config;
 
-  // Host: environment variable takes precedence
-  {
-    std::optional<std::string> json_value;
-    if (json_obj.contains("host")) {
-      json_value = json_obj["host"].get<std::string>();
-    }
-    config.host = apply_environment_overrides
-                      ? GetConfigValueWithEnvOverride(json_value, "MYGRAM_MYSQL_HOST", config.host)
-                      : json_value.value_or(config.host);
-  }
+  ReadStringWithEnvOverride(json_obj, "host", "MYGRAM_MYSQL_HOST", apply_environment_overrides, config.host);
 
   {
     // Port: environment variable takes precedence
@@ -118,107 +107,61 @@ mygram::utils::Expected<MysqlConfig, mygram::utils::Error> ParseMysqlConfig(cons
     }
   }
 
-  // User: environment variable takes precedence
-  {
-    std::optional<std::string> json_value;
-    if (json_obj.contains("user")) {
-      json_value = json_obj["user"].get<std::string>();
-    }
-    config.user = apply_environment_overrides
-                      ? GetConfigValueWithEnvOverride(json_value, "MYGRAM_MYSQL_USER", config.user)
-                      : json_value.value_or(config.user);
-  }
+  ReadStringWithEnvOverride(json_obj, "user", "MYGRAM_MYSQL_USER", apply_environment_overrides, config.user);
   if (config.user.empty()) {
     return MakeUnexpected(
         MakeError(mygram::utils::ErrorCode::kConfigMissingRequired,
                   MissingRequiredValueMessage("mysql.user", "MYGRAM_MYSQL_USER", apply_environment_overrides)));
   }
 
-  // Password: environment variable takes precedence (security best practice)
-  {
-    std::optional<std::string> json_value;
-    if (json_obj.contains("password")) {
-      json_value = json_obj["password"].get<std::string>();
-    }
-    config.password = apply_environment_overrides
-                          ? GetConfigValueWithEnvOverride(json_value, "MYGRAM_MYSQL_PASSWORD", config.password)
-                          : json_value.value_or(config.password);
-  }
+  ReadStringWithEnvOverride(json_obj, "password", "MYGRAM_MYSQL_PASSWORD", apply_environment_overrides,
+                            config.password);
 
-  // Database: environment variable takes precedence
-  {
-    std::optional<std::string> json_value;
-    if (json_obj.contains("database")) {
-      json_value = json_obj["database"].get<std::string>();
-    }
-    config.database = apply_environment_overrides
-                          ? GetConfigValueWithEnvOverride(json_value, "MYGRAM_MYSQL_DATABASE", config.database)
-                          : json_value.value_or(config.database);
-  }
+  ReadStringWithEnvOverride(json_obj, "database", "MYGRAM_MYSQL_DATABASE", apply_environment_overrides,
+                            config.database);
   if (auto validation = ValidateSQLIdentifier(config.database, "mysql.database"); !validation) {
     return mygram::utils::MakeUnexpected(validation.error());
   }
-  if (json_obj.contains("use_gtid")) {
-    config.use_gtid = json_obj["use_gtid"].get<bool>();
+  if (ReadIfPresent(json_obj, "use_gtid", config.use_gtid)) {
     if (!config.use_gtid) {
       return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kConfigInvalidValue,
                                       "mysql.use_gtid=false is unsupported: MygramDB replication requires GTID"));
     }
   }
-  if (json_obj.contains("binlog_format")) {
-    config.binlog_format = json_obj["binlog_format"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "binlog_format", config.binlog_format);
   if (config.binlog_format != "ROW") {
     return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kConfigInvalidValue,
                                     "mysql.binlog_format must be ROW. MygramDB replication requires row-level "
                                     "events; STATEMENT and MIXED are not supported."));
   }
-  if (json_obj.contains("binlog_row_image")) {
-    config.binlog_row_image = json_obj["binlog_row_image"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "binlog_row_image", config.binlog_row_image);
   if (config.binlog_row_image != "FULL") {
     return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kConfigInvalidValue,
                                     "mysql.binlog_row_image must be FULL. MygramDB replication requires complete row "
                                     "images; MINIMAL and NOBLOB are not supported."));
   }
-  if (json_obj.contains("connect_timeout_ms")) {
-    config.connect_timeout_ms = json_obj["connect_timeout_ms"].get<int>();
-  }
-  if (json_obj.contains("read_timeout_ms")) {
-    config.read_timeout_ms = json_obj["read_timeout_ms"].get<int>();
-  }
-  if (json_obj.contains("write_timeout_ms")) {
-    config.write_timeout_ms = json_obj["write_timeout_ms"].get<int>();
-  }
-  if (json_obj.contains("session_timeout_sec")) {
-    config.session_timeout_sec = json_obj["session_timeout_sec"].get<int>();
-  }
-  if (json_obj.contains("ssl_enable")) {
-    config.ssl_enable = json_obj["ssl_enable"].get<bool>();
-  }
-  if (json_obj.contains("ssl_ca")) {
-    config.ssl_ca = json_obj["ssl_ca"].get<std::string>();
+  ReadIfPresent(json_obj, "connect_timeout_ms", config.connect_timeout_ms);
+  ReadIfPresent(json_obj, "read_timeout_ms", config.read_timeout_ms);
+  ReadIfPresent(json_obj, "write_timeout_ms", config.write_timeout_ms);
+  ReadIfPresent(json_obj, "session_timeout_sec", config.session_timeout_sec);
+  ReadIfPresent(json_obj, "ssl_enable", config.ssl_enable);
+  if (ReadIfPresent(json_obj, "ssl_ca", config.ssl_ca)) {
     if (auto v = internal::ValidatePathNoTraversal(config.ssl_ca, "mysql.ssl_ca"); !v) {
       return mygram::utils::MakeUnexpected(v.error());
     }
   }
-  if (json_obj.contains("ssl_cert")) {
-    config.ssl_cert = json_obj["ssl_cert"].get<std::string>();
+  if (ReadIfPresent(json_obj, "ssl_cert", config.ssl_cert)) {
     if (auto v = internal::ValidatePathNoTraversal(config.ssl_cert, "mysql.ssl_cert"); !v) {
       return mygram::utils::MakeUnexpected(v.error());
     }
   }
-  if (json_obj.contains("ssl_key")) {
-    config.ssl_key = json_obj["ssl_key"].get<std::string>();
+  if (ReadIfPresent(json_obj, "ssl_key", config.ssl_key)) {
     if (auto v = internal::ValidatePathNoTraversal(config.ssl_key, "mysql.ssl_key"); !v) {
       return mygram::utils::MakeUnexpected(v.error());
     }
   }
-  if (json_obj.contains("ssl_verify_server_cert")) {
-    config.ssl_verify_server_cert = json_obj["ssl_verify_server_cert"].get<bool>();
-  }
-  if (json_obj.contains("ignored_ddl_prefixes")) {
-    config.ignored_ddl_prefixes = json_obj["ignored_ddl_prefixes"].get<std::vector<std::string>>();
+  ReadIfPresent(json_obj, "ssl_verify_server_cert", config.ssl_verify_server_cert);
+  if (ReadIfPresent(json_obj, "ignored_ddl_prefixes", config.ignored_ddl_prefixes)) {
     for (const auto& prefix : config.ignored_ddl_prefixes) {
       const auto first = prefix.find_first_not_of(" \t\r\n");
       const auto last = prefix.find_last_not_of(" \t\r\n");
@@ -242,9 +185,7 @@ mygram::utils::Expected<MysqlConfig, mygram::utils::Error> ParseMysqlConfig(cons
       }
     }
   }
-  if (json_obj.contains("datetime_timezone")) {
-    config.datetime_timezone = json_obj["datetime_timezone"].get<std::string>();
-  }
+  ReadIfPresent(json_obj, "datetime_timezone", config.datetime_timezone);
   if (config.ssl_enable && config.ssl_verify_server_cert && config.ssl_ca.empty()) {
     return MakeUnexpected(MakeError(mygram::utils::ErrorCode::kConfigInvalidValue,
                                     "mysql.ssl_ca is required when mysql.ssl_enable and "
