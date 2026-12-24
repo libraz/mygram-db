@@ -460,7 +460,7 @@ class BinlogApplyCacheTest : public BinlogApplyReplayTest {
   /// Found by the cached term, and long enough that only its n-gram lists are as large as LongTextNgrams().
   static std::string LongText() { return kCachedTerm + std::string(kLongTextLength, 'z'); }
 
-  static SizeRange LongTextNgrams() { return {kLongTextLength * sizeof(std::string) / 2, SIZE_MAX}; }
+  static SizeRange LongTextNgrams() { return {kLongTextLength * sizeof(uint64_t), SIZE_MAX}; }
 
   std::vector<DocId> Search() { return index_.SearchAnd({kCachedTerm}); }
 
@@ -532,11 +532,13 @@ TEST_F(BinlogApplyCacheTest, ADeleteThatThrowsLeavesNoCachedResult) {
 using BinlogApplyCacheDeathTest = BinlogApplyCacheTest;
 
 TEST_F(BinlogApplyCacheDeathTest, AClearThatFailsEndsTheProcess) {
-  CacheTheSearch();
   const BinlogEvent insert = MakeEvent(BinlogEventType::INSERT, "1", 1, LongText());
+  const int64_t lists_of_the_index = CountAllocations(LongTextNgrams(), [&] { ASSERT_TRUE(Apply(insert)); });
+  StartOver();
+  CacheTheSearch();
   const auto apply_with_memory_gone_at_the_invalidation = [&] {
     g_memory_stays_exhausted = true;
-    FailAllocation(LongTextNgrams(), 1);  // The first list is the index's.
+    FailAllocation(LongTextNgrams(), lists_of_the_index);
     static_cast<void>(Apply(insert, cache_.get()));
   };
   EXPECT_EXIT(apply_with_memory_gone_at_the_invalidation(), ::testing::KilledBySignal(SIGABRT), "");
