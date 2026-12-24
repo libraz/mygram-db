@@ -423,18 +423,6 @@ TEST(NetworkUtilsTest, NormalizePeerAddress_MakesHttpAndTcpRenderingsOfTheSamePe
   EXPECT_EQ(NormalizePeerAddress("::ffff:10.0.0.5"), NormalizePeerAddress("10.0.0.5"));
 }
 
-// Without normalization, a scoped and an unscoped rendering of the same
-// peer are different strings -- which is exactly what would split one
-// client's rate-limit accounting across two buckets depending on which
-// surface (TCP or HTTP) it connected through. glibc's inet_pton rejects the
-// scope suffix outright, so CIDR::Contains fails closed there too; some
-// libc implementations are more lenient about the CIDR check specifically,
-// but the plain-string rate-limit/logging key is never routed through
-// inet_pton, so it needs this normalization on every platform.
-TEST(NetworkUtilsTest, UnnormalizedScopedAndUnscopedRenderingsOfTheSamePeerAreDifferentStrings) {
-  EXPECT_NE(std::string("fe80::1%eth0"), std::string("fe80::1"));
-}
-
 TEST(NetworkUtilsTest, NormalizedScopedLinkLocalAddressPassesTheSameAclAsUnscoped) {
   const std::vector<std::string> cidrs = {"fe80::/10"};
   EXPECT_TRUE(IsIPAllowed(NormalizePeerAddress("fe80::1%eth0"), cidrs));
