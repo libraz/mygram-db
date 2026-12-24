@@ -960,6 +960,9 @@ class SyncReaderRestartAllocationFailureTest : public SyncWorkerAllocationFailur
     reader_.SetRunningForTest(true);
     reader_.SetOnStart([this, on_start] { on_start(++starts_); });
     server::SyncOperationManager manager(tables_, &config_, &reader_);
+    if (cancel_after_stop_) {
+      reader_.SetOnStop([this, &manager] { static_cast<void>(manager.StopSync(table_.name)); });
+    }
     EXPECT_TRUE(manager.StartSync(table_.name));
     EXPECT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
     reached_ = g_allowance.exchange(-1) == -1;
@@ -970,7 +973,8 @@ class SyncReaderRestartAllocationFailureTest : public SyncWorkerAllocationFailur
 
   server::MockBinlogReader reader_;
   int starts_ = 0;
-  bool reached_ = false;  ///< Whether an allocation the test planned to fail was made
+  bool cancel_after_stop_ = false;  ///< Whether SYNC STOP arrives once the reader was stopped for the snapshot
+  bool reached_ = false;            ///< Whether an allocation the test planned to fail was made
 };
 
 TEST_F(SyncReaderRestartAllocationFailureTest, AReaderWithoutTheMemoryToRestartIsReported) {
@@ -1078,6 +1082,88 @@ TEST_F(SyncWorkerAllocationFailureDeathTest, ASwapThatCannotBeUndoneEndsTheProce
     std::_Exit(0);
   };
   EXPECT_EXIT(sync_with_a_rollback_that_throws(), ::testing::KilledBySignal(SIGABRT), "");
+}
+
+/// Every string that holds the table's name fails in turn from the reader's restart on: the lines that report the
+/// outcome among them. The outcome stays as published, and the reader is neither moved nor started again.
+class SyncPublishedOutcomeTest : public SyncReaderRestartAllocationFailureTest {
+ protected:
+  void ExpectOutcomeKept(const std::string& status_field) {
+    constexpr size_t kNameLength = 30000;
+    UseTable(std::string(kNameLength, 'n'));
+    constexpr int64_t kMaxCopies = 200;
+    int64_t copies = 0;
+    for (reached_ = true; reached_ && copies < kMaxCopies; ++copies) {
+      SCOPED_TRACE("string " + std::to_string(copies));
+      starts_ = 0;
+      reader_.ResetTestFlags();
+      const std::string status = StatusAfterRestart([copies](int start) {
+        if (start == 1) {
+          g_failing_thread = &t_thread_mark;
+          FailAllocation(StringOfLength(kNameLength), copies);
+        }
+      });
+      const std::string shown = status.substr(std::min(status.find(" status="), status.size()));
+      EXPECT_NE(shown.find(status_field), std::string::npos) << shown;
+      EXPECT_EQ(shown.find("replication=FAILED"), std::string::npos) << shown;
+      EXPECT_EQ(starts_, 1);
+      EXPECT_TRUE(reader_.IsRunning());
+      const auto calls = reader_.GetCallLog();
+      EXPECT_EQ(std::count(calls.begin(), calls.end(), "SetCurrentGTID"), 1);
+    }
+    EXPECT_LT(copies, kMaxCopies);
+    EXPECT_GT(copies, 2);
+  }
+};
+
+TEST_F(SyncPublishedOutcomeTest, AFailureKeepsItsError) {
+  ExpectOutcomeKept("refused by the test");
+}
+
+TEST_F(SyncPublishedOutcomeTest, ACancellationStaysCancelled) {
+  cancel_after_stop_ = true;
+  ExpectOutcomeKept("status=CANCELLED");
+}
+
+/// A reader that was not running before the SYNC, and refuses to go back to its position.
+TEST_F(SyncWorkerAllocationFailureTest, APositionThatCannotBeRestoredIsReported) {
+  class StuckReader : public server::MockBinlogReader {
+   public:
+    void SetCurrentGTID(const std::string& gtid) override {
+      if (moved_) {
+        throw std::runtime_error("position refused");
+      }
+      moved_ = true;
+      MockBinlogReader::SetCurrentGTID(gtid);
+    }
+
+   private:
+    bool moved_ = false;
+  };
+  using Row = std::vector<std::optional<std::string>>;
+  const std::string snapshot_gtid = "ffffffff-0000-0000-0000-000000000001:1-9";
+  mygramdb::mysql::testing::FakeMysqlServer::Session session;
+  session.answers = {{"gtid_mode", {Row{"ON"}}},
+                     {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                     {"IS_NULLABLE", {Row{"NO"}}},
+                     {"gtid_executed", {Row{snapshot_gtid}}},
+                     {"SHOW BINARY LOG STATUS", {Row{snapshot_gtid}}, {"Executed_Gtid_Set"}},
+                     {"FROM `app`.`articles`", {Row{"1", "new text"}}, {"id", "content"}}};
+  mygramdb::mysql::testing::FakeMysqlServer source({session});
+  UseSource(source);
+  config_.replication.enable = true;
+  StuckReader reader;
+  reader.SetGtidForTest(kAppliedGtid);
+  reader.SetStartErrorForTest(
+      mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError, "reader could not start"));
+  server::SyncOperationManager manager(tables_, &config_, &reader);
+  ASSERT_TRUE(manager.StartSync(table_.name));
+  ASSERT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+  const std::string status = manager.GetSyncStatus();
+  EXPECT_EQ(table_.doc_store->Size(), 0U) << "the discarded snapshot is served";
+  EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
+  EXPECT_NE(status.find("replication=FAILED"), std::string::npos) << status;
+  EXPECT_NE(status.find("restart failed: position refused"), std::string::npos) << status;
 }
 
 /**

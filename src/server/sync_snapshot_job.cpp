@@ -11,6 +11,7 @@
 
 #include <exception>
 #include <mutex>
+#include <new>
 #include <optional>
 
 #include "cache/cache_manager.h"
@@ -39,6 +40,11 @@ const char* CancelMessage(bool shutting_down) {
 /// Log `reason` field for a cancelled SYNC.
 const char* CancelReason(bool shutting_down) {
   return shutting_down ? "shutdown" : "user_stop_request";
+}
+
+/// @p message, or a text that needs no memory when it cannot be copied.
+std::string CopyMessage(const std::string& message) {
+  return mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [&message] { return message; });
 }
 
 /**
@@ -170,16 +176,18 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
   // Declared before SyncGuard so it reports after the table has left syncing_tables_.
   OutcomeReporter reporter(outcome_observer_, std::move(outcome));
 
+  // The terminal state is published also when memory ran out: a message that cannot be built or copied is replaced.
   // Publishes CANCELLED; a rollback restart failure is appended to the message and fails replication.
   auto publish_cancelled = [&update_state, &reporter](bool shutting_down,
                                                       const std::optional<std::string>& restart_error = std::nullopt) {
-    std::string cancel_msg = CancelMessage(shutting_down);
-    if (restart_error.has_value()) {
-      cancel_msg += "; rollback replication restart failed: " + *restart_error;
-    }
+    std::string cancel_msg = mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [&] {
+      return restart_error.has_value()
+                 ? CancelMessage(shutting_down) + ("; rollback replication restart failed: " + *restart_error)
+                 : std::string(CancelMessage(shutting_down));
+    });
     update_state([&cancel_msg, &restart_error](SyncState& state) {
       state.status = "CANCELLED";
-      state.error_message = cancel_msg;
+      state.error_message = CopyMessage(cancel_msg);
       state.is_running = false;
       if (restart_error.has_value()) {
         state.replication_status = "FAILED";
@@ -187,22 +195,18 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     });
     reporter.Cancel(shutting_down, std::move(cancel_msg));
   };
-  // Publishes FAILED also when memory ran out: a message that cannot be copied is replaced.
   auto publish_failure = [&update_state, &reporter](ErrorCode code, const std::string& error_msg,
                                                     bool replication_failed) {
-    const auto copy_message = [&error_msg] {
-      return mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [&error_msg] { return error_msg; });
-    };
-    update_state([code, &copy_message, replication_failed](SyncState& state) {
+    update_state([code, &error_msg, replication_failed](SyncState& state) {
       state.status = "FAILED";
       state.error_code = code;
-      state.error_message = copy_message();
+      state.error_message = CopyMessage(error_msg);
       state.is_running = false;
       if (replication_failed) {
         state.replication_status = "FAILED";
       }
     });
-    reporter.Fail(code, copy_message());
+    reporter.Fail(code, CopyMessage(error_msg));
   };
   // Publishes FAILED with its code, for SYNC STATUS and the outcome alike.
   auto publish_failed = [&publish_failure](ErrorCode code, const std::string& error_msg) {
@@ -254,16 +258,17 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
 
   // Puts the reader back to its pre-SYNC position and state. Returns why it could not restart, if it could not.
   const auto restore_reader = [&](const std::string& restart_reason) -> std::optional<std::string> {
-    if (!replication_was_running) {
-      if (reader_repositioned) {
-        reader->SetCurrentGTID(saved_gtid);
+    if (replication_was_running) {
+      auto restarted = RestartReplicationFromGtid(reader, saved_gtid, table_name, restart_reason);
+      if (!restarted) {
+        return restarted.error().message();
       }
-      return std::nullopt;
+    } else if (reader_repositioned) {
+      reader->SetCurrentGTID(saved_gtid);
     }
-    auto restarted = RestartReplicationFromGtid(reader, saved_gtid, table_name, restart_reason);
-    if (!restarted) {
-      return restarted.error().message();
-    }
+    // Done: a later exception must not move the reader again.
+    replication_was_running = false;
+    reader_repositioned = false;
     return std::nullopt;
   };
   // Swaps the previous live state back and restores the reader to the position that state was applied up to.
@@ -305,11 +310,13 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     const auto current_config = GetCurrentConfigSnapshot();
     if (!current_config.has_value()) {
       publish_failed(ErrorCode::kInternalError, "Configuration not available");
-      mygram::utils::StructuredLog()
-          .Event("sync_failed")
-          .Field(log_fields::kFieldTable, table_name)
-          .Field("error", "Configuration not available")
-          .Error();
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("sync_failed")
+            .Field(log_fields::kFieldTable, table_name)
+            .Field("error", "Configuration not available")
+            .Error();
+      });
       return;
     }
 
@@ -337,11 +344,13 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     if (!connect_result && !cancellation_requested()) {
       std::string error_msg = "Failed to connect: " + connect_result.error().message();
       publish_failed(connect_result.error().code(), error_msg);
-      mygram::utils::StructuredLog()
-          .Event("sync_failed")
-          .Field(log_fields::kFieldTable, table_name)
-          .FieldError(mygram::utils::MakeError(connect_result.error().code(), error_msg))
-          .Error();
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("sync_failed")
+            .Field(log_fields::kFieldTable, table_name)
+            .FieldError(mygram::utils::MakeError(connect_result.error().code(), error_msg))
+            .Error();
+      });
       return;
     }
     if (cancellation_requested()) {
@@ -353,11 +362,13 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     auto table_iter = table_contexts_.find(table_name);
     if (table_iter == table_contexts_.end()) {
       publish_failed(ErrorCode::kInternalError, "Table context not found");
-      mygram::utils::StructuredLog()
-          .Event("sync_failed")
-          .Field(log_fields::kFieldTable, table_name)
-          .Field("error", "Table context not found")
-          .Error();
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("sync_failed")
+            .Field(log_fields::kFieldTable, table_name)
+            .Field("error", "Table context not found")
+            .Error();
+      });
       return;
     }
 
@@ -400,11 +411,13 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         if (!first_pauser) {
           publish_replication_failed(ErrorCode::kSyncAlreadyInProgress,
                                      "Replication is already paused by another operation");
-          mygram::utils::StructuredLog()
-              .Event("sync_failed")
-              .Field(log_fields::kFieldTable, table_name)
-              .Field("error", "Replication is already paused by another operation")
-              .Error();
+          mygram::utils::LogOrDrop([&] {
+            mygram::utils::StructuredLog()
+                .Event("sync_failed")
+                .Field(log_fields::kFieldTable, table_name)
+                .Field("error", "Replication is already paused by another operation")
+                .Error();
+          });
           return;
         }
       }
@@ -482,21 +495,16 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
           .Warn();
 
       // Restart from the pre-SYNC position first: the terminal state reports how that went.
-      std::optional<std::string> restart_error;
-      if (replication_was_running) {
-        auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_cancelled");
-        if (!restart_result) {
-          restart_error = restart_result.error().message();
-        }
-      }
-      publish_cancelled(shutting_down, restart_error);
+      publish_cancelled(shutting_down, restore_reader("sync_cancelled"));
 
-      mygram::utils::StructuredLog()
-          .Event("sync_cancelled")
-          .Field(log_fields::kFieldTable, table_name)
-          .Field("reason", cancel_reason)
-          .Field("partial_rows", partial_rows)
-          .Info();
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("sync_cancelled")
+            .Field(log_fields::kFieldTable, table_name)
+            .Field("reason", cancel_reason)
+            .Field("partial_rows", partial_rows)
+            .Info();
+      });
       return;
     }
 
@@ -512,18 +520,17 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         if (!catchup_target) {
           std::string error_msg =
               "Snapshot built but post-snapshot GTID capture failed: " + catchup_target.error().message();
-          if (replication_was_running) {
-            auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_target_failed");
-            if (!restart_result) {
-              error_msg += "; replication restart failed: " + restart_result.error().message();
-            }
+          if (const auto restart_error = restore_reader("sync_target_failed"); restart_error.has_value()) {
+            error_msg += "; replication restart failed: " + *restart_error;
           }
           publish_replication_failed(catchup_target.error().code(), error_msg);
-          mygram::utils::StructuredLog()
-              .Event("sync_catchup_target_failed")
-              .Field(log_fields::kFieldTable, table_name)
-              .FieldError(catchup_target.error())
-              .Error();
+          mygram::utils::LogOrDrop([&] {
+            mygram::utils::StructuredLog()
+                .Event("sync_catchup_target_failed")
+                .Field(log_fields::kFieldTable, table_name)
+                .FieldError(catchup_target.error())
+                .Error();
+          });
           return;
         }
         catchup_target_gtid = *catchup_target;
@@ -586,12 +593,14 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
       const auto publish_cancelled_after_rollback = [&](const std::optional<std::string>& restart_error) {
         const bool shutting_down = shutdown_requested_.load(std::memory_order_acquire);
         publish_cancelled(shutting_down, restart_error);
-        mygram::utils::StructuredLog()
-            .Event("sync_cancelled")
-            .Field(log_fields::kFieldTable, table_name)
-            .Field("reason", CancelReason(shutting_down))
-            .Field("message", "Snapshot discarded after swap; live table restored")
-            .Info();
+        mygram::utils::LogOrDrop([&] {
+          mygram::utils::StructuredLog()
+              .Event("sync_cancelled")
+              .Field(log_fields::kFieldTable, table_name)
+              .Field("reason", CancelReason(shutting_down))
+              .Field("message", "Snapshot discarded after swap; live table restored")
+              .Info();
+        });
       };
 
       bool replication_started = false;
@@ -647,12 +656,14 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
             error_msg += "; rollback replication restart failed: " + *restart_error;
           }
           publish_replication_failed(handoff_error->code(), error_msg);
-          mygram::utils::StructuredLog()
-              .Event("sync_replication_handoff_failed")
-              .Field(log_fields::kFieldTable, table_name)
-              .Field("target_gtid", catchup_target_gtid)
-              .FieldError(*handoff_error)
-              .Error();
+          mygram::utils::LogOrDrop([&] {
+            mygram::utils::StructuredLog()
+                .Event("sync_replication_handoff_failed")
+                .Field(log_fields::kFieldTable, table_name)
+                .Field("target_gtid", catchup_target_gtid)
+                .FieldError(*handoff_error)
+                .Error();
+          });
           return;
         }
 
@@ -751,20 +762,18 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
           .Warn();
 
       // Restart from the pre-SYNC position first: the terminal state reports how that went.
-      bool restart_failed = false;
-      if (replication_was_running) {
-        auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_failed");
-        if (!restart_result) {
-          restart_failed = true;
-          error_msg += "; replication restart failed: " + restart_result.error().message();
-        }
+      const auto restart_error = restore_reader("sync_failed");
+      if (restart_error.has_value()) {
+        error_msg += "; replication restart failed: " + *restart_error;
       }
-      publish_failure(result.error().code(), error_msg, restart_failed);
-      mygram::utils::StructuredLog()
-          .Event("sync_failed")
-          .Field(log_fields::kFieldTable, table_name)
-          .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
-          .Error();
+      publish_failure(result.error().code(), error_msg, restart_error.has_value());
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("sync_failed")
+            .Field(log_fields::kFieldTable, table_name)
+            .FieldError(mygram::utils::MakeError(result.error().code(), error_msg))
+            .Error();
+      });
     }
 
   } catch (const std::exception& e) {
@@ -772,14 +781,15 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     std::optional<std::string> restart_error;
     try {
       restart_error = live_state_swapped ? roll_back_swap("sync_exception") : restore_reader("sync_exception");
-    } catch (...) {
+    } catch (const std::exception& restore_failure) {
       // A table left on the discarded snapshot must not be served.
       if (live_state_swapped) {
         std::terminate();
       }
-      if (replication_was_running && !reader->IsRunning()) {
-        restart_error = mygram::utils::kOutOfMemoryCause;
-      }
+      const bool out_of_memory = dynamic_cast<const std::bad_alloc*>(&restore_failure) != nullptr;
+      restart_error = mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [&] {
+        return std::string(out_of_memory ? mygram::utils::kOutOfMemoryCause : restore_failure.what());
+      });
     }
     const std::string error_msg = mygram::utils::BuildOr(mygram::utils::kOutOfMemoryCause, [&] {
       return restart_error.has_value() ? e.what() + ("; replication restart failed: " + *restart_error)
@@ -830,21 +840,25 @@ mygram::utils::ScopeGuard<std::function<void()>> SyncOperationManager::RegisterL
 mygram::utils::Expected<void, mygram::utils::Error> SyncOperationManager::RestartReplicationFromGtid(
     mysql::IBinlogReader* reader, const std::string& gtid, const std::string& table_name, const std::string& reason) {
   if (reader == nullptr) {
-    mygram::utils::StructuredLog()
-        .Event("replication_restart_skipped")
-        .Field(log_fields::kFieldTable, table_name)
-        .Field("reason", reason)
-        .Field("reader_null", true)
-        .Warn();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("replication_restart_skipped")
+          .Field(log_fields::kFieldTable, table_name)
+          .Field("reason", reason)
+          .Field("reader_null", true)
+          .Warn();
+    });
     return {};
   }
 
-  mygram::utils::StructuredLog()
-      .Event("replication_restart")
-      .Field(log_fields::kFieldTable, table_name)
-      .Field("reason", reason)
-      .Field("gtid", gtid)
-      .Info();
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog()
+        .Event("replication_restart")
+        .Field(log_fields::kFieldTable, table_name)
+        .Field("reason", reason)
+        .Field("gtid", gtid)
+        .Info();
+  });
 
   // An empty position is a valid conservative lower bound during the first
   // manual SYNC: it means replay from the beginning. Skipping Start() here
@@ -852,32 +866,38 @@ mygram::utils::Expected<void, mygram::utils::Error> SyncOperationManager::Restar
   reader->SetCurrentGTID(gtid);
 
   if (shutdown_requested_.load(std::memory_order_acquire)) {
-    mygram::utils::StructuredLog()
-        .Event("replication_restart_skipped")
-        .Field(log_fields::kFieldTable, table_name)
-        .Field("reason", reason)
-        .Field("shutting_down", true)
-        .Info();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("replication_restart_skipped")
+          .Field(log_fields::kFieldTable, table_name)
+          .Field("reason", reason)
+          .Field("shutting_down", true)
+          .Info();
+    });
     return {};
   }
 
   auto start_result = reader->Start();
   if (start_result) {
-    mygram::utils::StructuredLog()
-        .Event("replication_restarted")
-        .Field(log_fields::kFieldTable, table_name)
-        .Field("reason", reason)
-        .Field("gtid", gtid)
-        .Info();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("replication_restarted")
+          .Field(log_fields::kFieldTable, table_name)
+          .Field("reason", reason)
+          .Field("gtid", gtid)
+          .Info();
+    });
     return {};
   } else {
-    mygram::utils::StructuredLog()
-        .Event("replication_restart_failed")
-        .Field(log_fields::kFieldTable, table_name)
-        .Field("reason", reason)
-        .Field("gtid", gtid)
-        .FieldError(start_result.error())
-        .Error();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("replication_restart_failed")
+          .Field(log_fields::kFieldTable, table_name)
+          .Field("reason", reason)
+          .Field("gtid", gtid)
+          .FieldError(start_result.error())
+          .Error();
+    });
     return mygram::utils::MakeUnexpected(start_result.error());
   }
 }
