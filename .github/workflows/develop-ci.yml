@@ -132,7 +132,9 @@ jobs:
           echo "DIFF_BASE=$(git rev-parse HEAD~1)" >> "$GITHUB_ENV"
         fi
 
-    - name: Run tests for changed files
+    # The selection follows the build, so it is exact but often large: a change
+    # under src/utils, src/index, src/config or src/storage runs most of the tier.
+    - name: Run the fast tests built from the changed files
       run: bash support/dev/test-diff.sh "$DIFF_BASE" "$GITHUB_SHA" --verbose
 
     # Not `--diff origin/develop`: this workflow runs on a push to develop, so
