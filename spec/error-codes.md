@@ -369,7 +369,7 @@ Factual observations about the current behaviour.
 
 - **A document-store save failure keeps its message but not its code.** `WriteDumpV2` returns it as 5012 carrying the store's own message, whereas an index save failure becomes 5012 `"Write operation failed"` (`src/storage/dump_format_v2.cpp`).
 
-- **Replication connect failures record one code and return another.** On a failed binlog or metadata connection, `SetLastError` stores 2000 while the value returned to the caller — and thus to a `REPLICATION START` frame — is whatever `Connection::Connect` produced (`src/mysql/binlog_reader.cpp`). The `last_error_code` field and the error frame can therefore disagree for the same event.
+- **Replication connect failures record one code and return another.** On a failed binlog connection, `SetLastError` stores 2000 while the value returned to the caller — and thus to a `REPLICATION START` frame — is whatever `Connection::Connect` produced (`src/mysql/binlog_reader.cpp`). The `last_error_code` field and the error frame can therefore disagree for the same event.
 
 - **Row-decode codes are dropped in favour of 2008.** `SetLastError` has a single overload and always carries an explicit code (`src/mysql/binlog_reader.h`), but the row-decode path does not hand it the decoder's `Error`: when a monitored `ROWS_EVENT` fails to decode, the reader constructs a fresh 2008 `kMySQLBinlogError` and publishes that as the replication status (`src/mysql/binlog_reader_threads.cpp`). The 2013, 2014, 2015, and 2017 codes raised inside the decoder therefore never reach `last_error_code` from this path. The condition survives only as the decoder's own structured log event, which names the column and event type but not the numeric code (`src/mysql/rows_parser.cpp`).
 

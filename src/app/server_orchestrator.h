@@ -7,6 +7,7 @@
 #define MYGRAMDB_APP_SERVER_ORCHESTRATOR_H_
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -121,6 +122,17 @@ struct StartupDump {
     const config::Config& config, const std::string& dump_dir, const std::string& expected_source_server_uuid,
     std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>>& tables,
     const std::function<void()>& before_install = {}, const std::function<bool()>& cancelled = {});
+
+#ifdef USE_MYSQL
+/**
+ * @brief Read the source's current position over a connection of its own.
+ *
+ * The main connection is idle while a dump is restored and may have died by then.
+ * The source has @p max_wait to answer each statement.
+ */
+[[nodiscard]] Expected<std::string, mygram::utils::Error> ReadCatchupTarget(const config::MysqlConfig& mysql_config,
+                                                                            std::chrono::seconds max_wait);
+#endif
 
 using LatestGtidProvider = std::function<Expected<std::string, mygram::utils::Error>()>;
 

@@ -165,6 +165,19 @@ Expected<void, mygram::utils::Error> FinishStartupCatchup(mysql::IBinlogReader& 
   return mygram::utils::MakeUnexpected(catchup_result.error());
 }
 
+#ifdef USE_MYSQL
+Expected<std::string, mygram::utils::Error> ReadCatchupTarget(const config::MysqlConfig& mysql_config,
+                                                              std::chrono::seconds max_wait) {
+  auto connection_config = mysql::BuildConnectionConfig(mysql_config);
+  connection_config.read_timeout = std::min(connection_config.read_timeout, static_cast<uint32_t>(max_wait.count()));
+  mysql::Connection connection(connection_config);
+  if (auto connected = connection.Connect("startup catch-up"); !connected) {
+    return mygram::utils::MakeUnexpected(connected.error());
+  }
+  return connection.GetLatestGTID();
+}
+#endif
+
 namespace {
 constexpr std::string_view kGtidPrefix = "gtid=";  // replication.start_from: gtid=<position>
 }  // namespace
@@ -694,7 +707,7 @@ bool ServerOrchestrator::RestoreStartupDump(const std::function<bool()>& cancell
     steps.set_position = [this](const std::string& gtid) { binlog_reader_->SetCurrentGTID(gtid); };
     steps.start_reader = [this, &restored]() { return StartBinlogReaderAfterRestore(*binlog_reader_, restored); };
     steps.catch_up = [this, &stopping]() -> Expected<void, Error> {
-      const auto target = mysql_connection_->GetLatestGTID();
+      const auto target = ReadCatchupTarget(deps_.config.mysql, kSnapshotCatchupTimeout);
       if (!target) {
         return FinishStartupCatchup(*binlog_reader_, "", mygram::utils::MakeUnexpected(target.error()));
       }

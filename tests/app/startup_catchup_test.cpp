@@ -5,11 +5,13 @@
 
 #include <gtest/gtest.h>
 
+#include <chrono>
 #include <cstdint>
 #include <string>
 
 #include "app/server_orchestrator.h"
 #include "mysql/binlog_reader_interface.h"
+#include "mysql/fake_mysql_server.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -51,6 +53,38 @@ TEST(StartupCatchupTest, ShutdownDuringTheCatchupStopsTheReaderAndStaysACancella
   ASSERT_FALSE(result.has_value());
   EXPECT_EQ(result.error().code(), ErrorCode::kCancelled);
   EXPECT_FALSE(reader.IsRunning());
+}
+
+TEST(StartupCatchupTest, TheTargetIsReadOverAConnectionOfItsOwn) {
+  constexpr const char* kExecuted = "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-100";
+  mysql::testing::FakeMysqlServer::Session session;
+  session.answers = {{"SHOW BINARY LOG STATUS", {{kExecuted}}, {"Executed_Gtid_Set"}}};
+  mysql::testing::FakeMysqlServer source({session});
+  config::MysqlConfig config;
+  config.host = "127.0.0.1";
+  config.port = source.port();
+  config.user = "test";
+
+  const auto target = ReadCatchupTarget(config, std::chrono::seconds(5));
+
+  ASSERT_TRUE(target) << target.error().to_string();
+  EXPECT_EQ(*target, kExecuted);
+}
+
+TEST(StartupCatchupTest, ASourceThatDoesNotAnswerIsNotWaitedForLongerThanTheCatchup) {
+  mysql::testing::FakeMysqlServer::Session session;
+  session.unanswered = "SHOW BINARY LOG STATUS";
+  mysql::testing::FakeMysqlServer source({session});
+  config::MysqlConfig config;
+  config.host = "127.0.0.1";
+  config.port = source.port();
+  config.user = "test";
+
+  const auto started_at = std::chrono::steady_clock::now();
+  const auto target = ReadCatchupTarget(config, std::chrono::seconds(1));
+
+  EXPECT_FALSE(target);
+  EXPECT_LT(std::chrono::steady_clock::now() - started_at, std::chrono::seconds(10));
 }
 
 }  // namespace mygramdb::app

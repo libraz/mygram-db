@@ -1405,14 +1405,15 @@ Numeric values are defined in `src/utils/error.h`.
 whatever `BinlogReader::Start` (`src/mysql/binlog_reader.cpp`) returned
 (`src/server/handlers/replication_handler.cpp`). `Start` emits `2012` (schema incompatible or
 a null table context), `2008` (already running, zero `replication.server_id`, initial stream
-open timed out, worker threads could not be created), `2002` (the main connection was lost and
-could not be reconnected) and `2006` (GTID mode is not `ON`) of its own. Everywhere else it
+open timed out, worker threads could not be created), `2002` (the source could not be reached for
+the checks that precede the stream) and `2006` (GTID mode is not `ON`) of its own. Everywhere else it
 forwards the underlying error unchanged, so the code can come from any of:
 
 - `Connection::Connect` (`src/mysql/connection.cpp`) for the dedicated binlog and metadata
   connections, classified by `internal::ClassifyConnectErrorCode` into `2003` for MySQL
-  access-denied and `2000` for every other connect failure. These two carry the common
-  operator-visible cases — wrong credentials and an unreachable server.
+  access-denied and `2000` for every other connect failure. `Start` opens the metadata connection
+  first and reports its `2000` as `2002`, so wrong credentials are `2003` and an unreachable server
+  is `2002`; `2000` remains for a source that is lost before the binlog connection opens.
 - Any metadata query `Start` issues before the stream opens
   (`Connection::IsGTIDModeEnabled`, `Connection::ValidateUniqueColumn`,
   `DDLSchemaValidator::Capture` in `src/mysql/ddl_schema_validator.cpp`). A failing statement

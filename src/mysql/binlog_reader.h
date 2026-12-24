@@ -437,7 +437,7 @@ class BinlogReader final : public IBinlogReader {
   /** Recovery class published by reader/worker processing paths. */
   enum class ProcessingFailureKind : uint8_t { kNone = 0, kTransientTransport = 1, kDeterministic = 2 };
 
-  Connection& connection_;  // Reference to main connection (used for startup validation only, externally owned)
+  Connection& connection_;                           // Main connection, externally owned; only its settings are used
   std::unique_ptr<Connection> binlog_connection_;    // Dedicated connection for binlog reading (internally owned)
   std::unique_ptr<Connection> metadata_connection_;  // Dedicated connection for metadata queries (internally owned)
   // The reader thread (reconnect) and worker thread (post-DDL schema

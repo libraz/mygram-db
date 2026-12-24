@@ -43,6 +43,7 @@ class FakeMysqlServer {
     uint16_t error_code = 0;           ///< Error to answer with; 0 = close the socket instead of answering
     std::vector<Answer> answers = {};  ///< Result sets for other statements; the first match wins
     std::string unanswered = {};       ///< Statements containing this are received and never answered
+    uint16_t login_error = 0;          ///< Error to answer the login with; 0 = accept it
   };
 
   /// Connections beyond the end of @p sessions behave like the last one.
@@ -242,6 +243,10 @@ class FakeMysqlServer {
     uint8_t sequence = 0;
     WritePacket(client, Greeting(), 0);
     if (!ReadPacket(client, payload, sequence)) {
+      return;
+    }
+    if (session.login_error != 0) {
+      WritePacket(client, ErrorPayload(session.login_error, "refused by the test"), static_cast<uint8_t>(sequence + 1));
       return;
     }
     WritePacket(client, OkPayload(), static_cast<uint8_t>(sequence + 1));

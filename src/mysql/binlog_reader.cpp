@@ -197,29 +197,23 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     return MakeUnexpected(GetLastErrorObject());
   }
 
-  // Check MySQL connection (reconnect if stale)
-  if (!connection_.IsConnected()) {
-    auto reconnect_result = connection_.Reconnect();
-    if (!reconnect_result) {
-      SetLastError(MakeError(ErrorCode::kMySQLDisconnected, "MySQL connection not established and reconnect failed"));
-      mygram::utils::LogBinlogError("startup_failed", current_gtid_, GetLastError());
-      return MakeUnexpected(GetLastErrorObject());
-    }
-  } else {
-    // Connection appears alive but may be stale; verify with ping
-    auto ping_result = connection_.Ping();
-    if (!ping_result) {
-      auto reconnect_result = connection_.Reconnect();
-      if (!reconnect_result) {
-        SetLastError(MakeError(ErrorCode::kMySQLDisconnected, "MySQL connection lost and reconnect failed"));
-        mygram::utils::LogBinlogError("startup_failed", current_gtid_, GetLastError());
-        return MakeUnexpected(GetLastErrorObject());
-      }
-    }
+  // The checks and later the column queries run on this connection. The main connection_ may have died unnoticed while
+  // it was idle, and a query on it would then wait for mysql.read_timeout_ms.
+  metadata_connection_ =
+      std::make_unique<Connection>(internal::MakeSubConfig(connection_.GetConfig(), internal::kBinlogReadTimeoutSec));
+  auto metadata_connect_result = metadata_connection_->Connect("metadata");
+  if (!metadata_connect_result) {
+    const auto& failure = metadata_connect_result.error();
+    const bool unreachable = failure.code() == ErrorCode::kMySQLConnectionFailed;
+    SetLastError(unreachable ? MakeError(ErrorCode::kMySQLDisconnected,
+                                         "MySQL connection not established: " + failure.message(), failure.context())
+                             : failure);
+    mygram::utils::LogBinlogError("startup_failed", current_gtid_, GetLastError());
+    return MakeUnexpected(GetLastErrorObject());
   }
 
-  // Check if GTID mode is enabled (using main connection)
-  auto gtid_mode_enabled = connection_.IsGTIDModeEnabled();
+  // Check if GTID mode is enabled
+  auto gtid_mode_enabled = metadata_connection_->IsGTIDModeEnabled();
   if (!gtid_mode_enabled) {
     SetLastError(gtid_mode_enabled.error());
     mygram::utils::LogBinlogError("gtid_mode_query_failed", current_gtid_, GetLastError());
@@ -235,7 +229,7 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
 
   for (const auto& [table_name, ctx] : table_contexts_) {
     auto validate_result =
-        connection_.ValidateUniqueColumn(ctx->config.database, ctx->config.name, ctx->config.primary_key);
+        metadata_connection_->ValidateUniqueColumn(ctx->config.database, ctx->config.name, ctx->config.primary_key);
     if (!validate_result) {
       std::string error_msg =
           "Primary key validation failed for table '" + table_name + "': " + validate_result.error().message();
@@ -268,19 +262,6 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     mygram::utils::LogBinlogError("connection_failed", current_gtid_, GetLastError());
     // StartupGuard will clean up binlog_connection_
     return MakeUnexpected(connect_result.error());
-  }
-
-  // Create dedicated metadata connection for column name queries (thread-safe)
-  // This avoids using the main connection_ from the reader thread
-  metadata_connection_ =
-      std::make_unique<Connection>(internal::MakeSubConfig(connection_.GetConfig(), internal::kBinlogReadTimeoutSec));
-  auto metadata_connect_result = metadata_connection_->Connect("metadata");
-  if (!metadata_connect_result) {
-    SetLastError(MakeError(ErrorCode::kMySQLConnectionFailed,
-                           "Failed to create metadata connection: " + metadata_connect_result.error().message()));
-    mygram::utils::LogBinlogError("metadata_connection_failed", current_gtid_, GetLastError());
-    // StartupGuard will clean up
-    return MakeUnexpected(metadata_connect_result.error());
   }
 
   // Capture the startup contract for only the configured PK/text/filter
