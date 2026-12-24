@@ -10,7 +10,7 @@ MygramDB supports both **YAML** and **JSON** configuration formats. All configur
 
 #### config.yaml
 
-Complete configuration example with all available options and detailed comments.
+Complete configuration example with all available options and detailed comments. Only the legacy `index` and `server` blocks are left out.
 
 **Use this when:**
 - You want to see all available configuration options
@@ -30,7 +30,7 @@ Minimal configuration example with only required settings.
 
 #### config.json
 
-Complete configuration example in JSON format with all available options.
+Configuration example in JSON format with the commonly used options. `config.yaml` covers the rest.
 
 **Use this when:**
 - You prefer JSON over YAML
@@ -57,7 +57,7 @@ cp examples/config.yaml config.yaml
 # YAML format - Minimal setup
 cp examples/config-minimal.yaml config.yaml
 
-# JSON format - Full options
+# JSON format - Commonly used options
 cp examples/config.json config.json
 
 # JSON format - Minimal setup
@@ -71,8 +71,9 @@ cp examples/config-minimal.json config.json
    - API server bind address and port
    - `network.allow_cidrs` — the copies allow loopback only, so widen it to the
      network the clients connect from
-   - `api.admin_token` — required once any listener binds a non-loopback
-     address; the server refuses to start without it
+   - `api.admin_token` — required once the TCP or HTTP listener binds a
+     non-loopback address; the server refuses to start without it. A Unix socket
+     replaces the TCP listener, so `api.tcp.bind` does not count then
 
 3. Test the configuration:
 
@@ -147,29 +148,48 @@ For detailed documentation on all configuration options, see:
 
 ## MySQL Prerequisites
 
-Before starting MygramDB, ensure your MySQL server has:
+Before starting MygramDB, ensure your MySQL or MariaDB server meets the following. MygramDB checks the settings in 1 to 3 at startup and refuses to start when one is not met.
 
-1. **GTID mode enabled:**
-
-```sql
-SHOW VARIABLES LIKE 'gtid_mode';
--- Should show: gtid_mode = ON
-```
-
-2. **Binary log format set to ROW, with full row images and full row metadata:**
+1. **Binary log enabled, in ROW format, with full row images, full row metadata and checksums:**
 
 ```sql
+SHOW VARIABLES LIKE 'log_bin';
+-- Should show: log_bin = ON
 SHOW VARIABLES LIKE 'binlog_format';
 -- Should show: binlog_format = ROW
 SHOW VARIABLES LIKE 'binlog_row_image';
 -- Should show: binlog_row_image = FULL
 SHOW VARIABLES LIKE 'binlog_row_metadata';
 -- Should show: binlog_row_metadata = FULL
+SHOW VARIABLES LIKE 'binlog_checksum';
+-- Should show: binlog_checksum = CRC32
 ```
 
-If the source server is itself a replica, `log_replica_updates` (MariaDB: `log_slave_updates`) must also be ON; otherwise replicated writes never reach its binary log.
+2. **Settings that differ by server:**
 
-3. **Replication user created, with SELECT on the source database:**
+MySQL only:
+
+```sql
+SHOW VARIABLES LIKE 'gtid_mode';
+-- Should show: gtid_mode = ON
+SHOW VARIABLES LIKE 'binlog_transaction_compression';
+-- Should show: binlog_transaction_compression = OFF
+SHOW VARIABLES LIKE 'binlog_row_value_options';
+-- Should not contain PARTIAL_JSON
+```
+
+MariaDB only (GTID is always on):
+
+```sql
+SHOW VARIABLES LIKE 'log_bin_compress';
+-- Should show: log_bin_compress = OFF
+SHOW VARIABLES LIKE 'binlog_storage_engine';
+-- Should be empty, or not exist
+```
+
+3. **If the source server is itself a replica**, `log_replica_updates` (MariaDB: `log_slave_updates`) must also be ON; otherwise replicated writes never reach its binary log.
+
+4. **Replication user created, with SELECT on the source database:**
 
 ```sql
 CREATE USER 'repl_user'@'%' IDENTIFIED BY 'your_password';
