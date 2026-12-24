@@ -453,8 +453,8 @@ whatever the `cache:` status (including `disabled`). A query without search text
 `cache: disabled`.
 
 The bracketed pipeline-stage counts and extended cache fields are emitted for the
-non-highlight form only; the highlight form emits `highlight: on` and the headline cache line
-only (`src/server/response_formatter.cpp`). Stage counts are also suppressed on a
+non-highlight form only; the highlight form emits `highlight: on`, the headline cache line and
+`cache_key` only (`src/server/response_formatter.cpp`). Stage counts are also suppressed on a
 cache hit (`src/server/response_formatter.cpp`, `src/server/handlers/search_handler.cpp`).
 
 **Handler-level errors:**
@@ -1241,8 +1241,8 @@ SET <name>=<value>[,]  ...
 
 Both the spaced three-token form and the compact single-token `name=value` form are accepted,
 and they may be mixed (`src/query/query_parser.cpp`). A trailing comma attached to a
-value, or a standalone `,` token, separates assignments
-(`src/query/query_parser.cpp`).
+value, or a standalone `,` token, separates assignments; a comma inside quotes belongs to the
+value (`src/query/query_parser.cpp`).
 
 | Condition | Response |
 |---|---|
