@@ -363,6 +363,64 @@ TEST_F(SnapshotAllocationFailureTest, SnapshotNeverLeavesASaveInProgress) {
 }
 
 #ifdef USE_MYSQL
+TEST_F(DumpAllocationFailureTest, SaveOfAWrittenFileDoesNotFailAfterwards) {
+  MockBinlogReader reader;
+  reader.SetGtidForTest("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5");
+  reader.SetOnStart([] { ::operator delete(::operator new(1)); });
+  handler_ctx_->binlog_reader = &reader;
+  int saved_without_restart = 0;
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    reader.SetRunningForTest(true);
+    const int64_t refused = SaveRefused(test_filepath_, position, count);
+
+    const auto path = std::filesystem::canonical(test_dump_dir_) / test_filepath_;
+    const bool saved = std::filesystem::exists(path);
+    const auto outcome = progress_.GetSnapshot();
+    if (outcome.status == DumpStatus::COMPLETED) {
+      EXPECT_TRUE(saved);
+    } else {
+      // The writer itself fails when it cannot finish the directory of a file already in place.
+      EXPECT_TRUE(!saved || outcome.error_message == "Failed to save dump: Write operation failed" ||
+                  outcome.error_message == "out of memory")
+          << outcome.error_message;
+    }
+    saved_without_restart += saved && !reader.IsRunning() ? 1 : 0;
+    EXPECT_FALSE(replication_pause_counter_.IsPaused());
+    ExpectSlotsFree();
+    std::filesystem::remove(path);
+    return refused;
+  });
+  EXPECT_GT(saved_without_restart, 0);
+}
+
+TEST_F(DumpAllocationFailureTest, SaveCompletesWhateverBecomesOfTheRestart) {
+  MockBinlogReader reader;
+  reader.SetGtidForTest("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5");
+  handler_ctx_->binlog_reader = &reader;
+  query::Query query;
+  query.type = query::QueryType::DUMP_SAVE;
+  query.filepath = test_filepath_;
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    int64_t refused = 0;
+    progress_.worker_thread_factory = [&refused](std::function<void()> work) {
+      return std::thread([&refused, work = std::move(work)] {
+        work();
+        refused = AllowAllocations();
+      });
+    };
+    reader.SetRunningForTest(true);
+    reader.SetOnStart([position, count] {
+      RefuseAllocations(position, count);
+      ::operator delete(::operator new(1));
+    });
+    handler_->Handle(query, conn_ctx_);
+    progress_.JoinWorker();
+    EXPECT_EQ(progress_.GetSnapshot().status, DumpStatus::COMPLETED) << progress_.GetSnapshot().error_message;
+    ExpectSlotsFree();
+    return refused;
+  });
+}
+
 // From the restart of replication on: before it, absl maps grow, and they do not survive a failed allocation.
 TEST_F(DumpAllocationFailureTest, LoadIsPublishedAsWhatTheReaderDoes) {
   MockBinlogReader reader;
@@ -422,13 +480,8 @@ TEST_F(DumpAllocationFailureTest, EndOfAPauseReportsWhatTheReaderDoes) {
         second.Pause();
       }
 
-      bool restored = false;
       RefuseAllocations(position, count);
-      try {
-        restored = first.Restore().has_value();
-      } catch (const std::bad_alloc&) {
-        // Thrown by the reader's Start().
-      }
+      const bool restored = first.Restore().has_value();
       const int64_t refused = AllowAllocations();
       EXPECT_EQ(restored, which != Case::kResumes || reader.IsRunning());
       EXPECT_EQ(counter.IsPaused(), which == Case::kStillPausedByAnother);
@@ -461,31 +514,52 @@ TEST_F(SnapshotAllocationFailureTest, SnapshotThatPausedReplicationAlwaysEndsThe
 }
 
 TEST_F(SnapshotAllocationFailureTest, RestartThatThrowsEndsLikeOneThatReturnsAnError) {
+  enum class Operation { kSnapshot, kSave, kLoad };
   const std::string cause = "no connection to the source";
-  for (const bool throws : {false, true}) {
-    SCOPED_TRACE(throws ? "thrown" : "returned");
-    std::ostringstream log;
-    spdlog::set_default_logger(
-        std::make_shared<spdlog::logger>("capture", std::make_shared<spdlog::sinks::ostream_sink_mt>(log)));
-    MockBinlogReader reader;
-    reader.SetGtidForTest("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5");
-    reader.SetRunningForTest(true);
-    if (throws) {
-      reader.SetOnStart([&cause] { throw std::runtime_error(cause); });
-    } else {
-      reader.SetStartErrorForTest(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLConnectionFailed, cause));
-    }
-    SnapshotSchedulerTestAccess::TakeSnapshot(*MakeScheduler(test_dump_dir_.string(), &reader));
+  MockBinlogReader reader;
+  reader.SetGtidForTest("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5");
+  handler_ctx_->binlog_reader = &reader;
+  query::Query query;
+  query.type = query::QueryType::DUMP_SAVE;
+  query.filepath = test_filepath_;
+  handler_->Handle(query, conn_ctx_);
+  progress_.JoinWorker();
+  ASSERT_EQ(progress_.GetSnapshot().status, DumpStatus::COMPLETED);
 
-    EXPECT_EQ(progress_.GetSnapshot().status, DumpStatus::COMPLETED);
-    EXPECT_EQ(reader.StartCount(), 1);
-    EXPECT_FALSE(reader.IsRunning());
-    EXPECT_FALSE(replication_paused_for_dump_.load());
-    EXPECT_FALSE(replication_pause_counter_.IsPaused());
-    EXPECT_NE(log.str().find("replication_restart_failed"), std::string::npos) << log.str();
-    EXPECT_NE(log.str().find(cause), std::string::npos) << log.str();
-    std::filesystem::remove_all(test_dump_dir_);
-    std::filesystem::create_directories(test_dump_dir_);
+  for (const Operation operation : {Operation::kSnapshot, Operation::kSave, Operation::kLoad}) {
+    for (const bool throws : {false, true}) {
+      SCOPED_TRACE(std::to_string(static_cast<int>(operation)) + (throws ? " thrown" : " returned"));
+      std::ostringstream log;
+      spdlog::set_default_logger(
+          std::make_shared<spdlog::logger>("capture", std::make_shared<spdlog::sinks::ostream_sink_mt>(log)));
+      reader.ResetTestFlags();
+      reader.SetRunningForTest(true);
+      reader.SetStartErrorForTest(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLConnectionFailed, cause));
+      reader.SetOnStart(throws ? std::function<void()>([&cause] { throw std::runtime_error(cause); })
+                               : std::function<void()>());
+      if (operation == Operation::kSnapshot) {
+        SnapshotSchedulerTestAccess::TakeSnapshot(*MakeScheduler(test_dump_dir_.string(), &reader));
+      } else {
+        query.type = operation == Operation::kSave ? query::QueryType::DUMP_SAVE : query::QueryType::DUMP_LOAD;
+        handler_->Handle(query, conn_ctx_);
+        progress_.JoinWorker();
+      }
+
+      const auto outcome = progress_.GetSnapshot();
+      if (operation == Operation::kLoad) {
+        EXPECT_EQ(outcome.status, DumpStatus::FAILED);
+        EXPECT_NE(outcome.error_message.find("replication could not be restarted"), std::string::npos)
+            << outcome.error_message;
+      } else {
+        EXPECT_EQ(outcome.status, DumpStatus::COMPLETED) << outcome.error_message;
+      }
+      EXPECT_EQ(reader.StartCount(), 1);
+      EXPECT_FALSE(reader.IsRunning());
+      EXPECT_FALSE(replication_paused_for_dump_.load());
+      EXPECT_FALSE(replication_pause_counter_.IsPaused());
+      EXPECT_NE(log.str().find("replication_restart_failed"), std::string::npos) << log.str();
+      EXPECT_NE(log.str().find(cause), std::string::npos) << log.str();
+    }
   }
 }
 #endif  // USE_MYSQL

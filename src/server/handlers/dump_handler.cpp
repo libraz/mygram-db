@@ -363,23 +363,28 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::WriteSaveDump(c
       source_server_uuid,
       [this] { return ctx_.shutdown_flag != nullptr && ctx_.shutdown_flag->load(std::memory_order_acquire); }));
 
-  mygram::utils::StructuredLog()
-      .Event("dump_save_write_finished")
-      .Field("filepath", filepath)
-      .Field("success", result.has_value() ? "true" : "false")
-      .Field("error", result.has_value() ? "" : result.error().message())
-      .Info();
+  // The file is in place or not from here on, so nothing below may turn the result into an exception.
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog()
+        .Event("dump_save_write_finished")
+        .Field("filepath", filepath)
+        .Field("success", result.has_value() ? "true" : "false")
+        .Field("error", result.has_value() ? "" : result.error().message())
+        .Info();
+  });
 
 #ifdef USE_MYSQL
   auto restart_result = replication_pause.Restore();
   if (!restart_result) {
-    mygram::utils::StructuredLog()
-        .Event("replication_restart_failed")
-        .Field("operation", "dump_save")
-        .Field(log_fields::kFieldGtid, gtid)
-        .Field(log_fields::kFieldFilepath, filepath)
-        .FieldError(restart_result.error())
-        .Error();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("replication_restart_failed")
+          .Field("operation", "dump_save")
+          .Field(log_fields::kFieldGtid, gtid)
+          .Field(log_fields::kFieldFilepath, filepath)
+          .FieldError(restart_result.error())
+          .Error();
+    });
   }
 #endif
 
@@ -704,14 +709,16 @@ mygram::utils::Expected<void, mygram::utils::Error> DumpHandler::InstallDump(
   if (result) {
     auto restart_result = replication_pause.Restore();
     if (!restart_result) {
-      mygram::utils::StructuredLog()
-          .Event("replication_restart_failed")
-          .Field("operation", "dump_load")
-          .FieldError(restart_result.error())
-          .Error();
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("replication_restart_failed")
+            .Field("operation", "dump_load")
+            .FieldError(restart_result.error())
+            .Error();
+      });
       // The dump contents are already installed, but reporting success would
       // hide that replication remains stopped.
-      result = mygram::utils::MakeUnexpected(restart_result.error());
+      result = std::move(restart_result);
     }
   }
 #endif

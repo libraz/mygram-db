@@ -9,6 +9,7 @@
 #include <utility>
 
 #include "mysql/binlog_reader_interface.h"
+#include "server/raised_failure.h"
 #include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
@@ -24,22 +25,15 @@ Guard::Guard(mysql::IBinlogReader* reader, Counter& counter, std::atomic<bool>& 
       scope_(counter) {}
 
 Guard::~Guard() {
-  const auto log_failure = [this](const mygram::utils::Error& error) {
-    mygram::utils::StructuredLog()
-        .Event("replication_restart_failed")
-        .Field("operation", operation_)
-        .FieldError(error)
-        .Error();
-  };
-  // A restart that throws ends like one that returns an error: replication stays stopped.
-  try {
-    auto restored = Restore();
-    if (!restored) {
-      log_failure(restored.error());
-    }
-  } catch (const std::exception& e) {
-    mygram::utils::LogOrDrop(
-        [&] { log_failure(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, e.what())); });
+  const auto restored = Restore();
+  if (!restored) {
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("replication_restart_failed")
+          .Field("operation", operation_)
+          .FieldError(restored.error())
+          .Error();
+    });
   }
 }
 
@@ -87,7 +81,7 @@ PauseResult Guard::Pause() {
   return result_;
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> Guard::Restore() {
+mygram::utils::Expected<void, mygram::utils::Error> Guard::Restore() noexcept {
   if (!scope_.held()) {
     return {};
   }
@@ -119,7 +113,12 @@ mygram::utils::Expected<void, mygram::utils::Error> Guard::Restore() {
     return {};
   }
 
-  auto started = reader_->Start();
+  mygram::utils::Expected<void, mygram::utils::Error> started;
+  try {
+    started = reader_->Start();
+  } catch (const std::exception& e) {
+    started = RaisedFailure(mygram::utils::ErrorCode::kMySQLBinlogError, "Replication restart", e);
+  }
   if (!started) {
     return started;
   }

@@ -46,7 +46,8 @@ class Guard {
   Guard& operator=(Guard&&) = delete;
 
   PauseResult Pause();
-  mygram::utils::Expected<void, mygram::utils::Error> Restore();
+  /// @return The error of the restart. A restart that throws is returned as an error too.
+  mygram::utils::Expected<void, mygram::utils::Error> Restore() noexcept;
 
   [[nodiscard]] bool engaged() const noexcept { return scope_.held(); }
   [[nodiscard]] const PauseResult& result() const noexcept { return result_; }
