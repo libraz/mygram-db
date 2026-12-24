@@ -84,69 +84,41 @@ Expected<void, mygram::utils::Error> SignalManager::RegisterHandlers() {
   sigemptyset(&sig_action.sa_mask);
   sig_action.sa_flags = 0;  // No special flags
 
-  // Register SIGINT handler
-  if (sigaction_function_(SIGINT, &sig_action, &original_sigint_) != 0) {
-    const int signal_error = errno;
-    return MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
-                                 "Failed to register SIGINT handler: " + std::string(std::strerror(signal_error))));
+  // writev() has no MSG_NOSIGNAL, so SIGPIPE is ignored for the whole process.
+  struct sigaction ignore_action = sig_action;
+  ignore_action.sa_handler = SIG_IGN;
+
+  if (auto result = InstallHandler(SIGINT, "SIGINT", sig_action); !result) {
+    return result;
   }
-  sigint_installed_ = true;
-
-  // Register SIGTERM handler
-  if (sigaction_function_(SIGTERM, &sig_action, &original_sigterm_) != 0) {
-    const int signal_error = errno;
-    return MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
-                                 "Failed to register SIGTERM handler: " + std::string(std::strerror(signal_error))));
+  if (auto result = InstallHandler(SIGTERM, "SIGTERM", sig_action); !result) {
+    return result;
   }
-  sigterm_installed_ = true;
-
-  // Register SIGUSR1 handler (for log rotation)
-  if (sigaction_function_(SIGUSR1, &sig_action, &original_sigusr1_) != 0) {
-    const int signal_error = errno;
-    return MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
-                                 "Failed to register SIGUSR1 handler: " + std::string(std::strerror(signal_error))));
+  if (auto result = InstallHandler(SIGUSR1, "SIGUSR1", sig_action); !result) {
+    return result;
   }
-  sigusr1_installed_ = true;
+  return InstallHandler(SIGPIPE, "SIGPIPE", ignore_action);
+}
 
-  // Ignore SIGPIPE to prevent crashes when writing to closed connections
-  // writev() doesn't support MSG_NOSIGNAL, so we must ignore SIGPIPE process-wide
-  // macOS also uses SO_NOSIGPIPE per-socket, but this provides a fallback
-  struct sigaction sigpipe_action {};
-  sigpipe_action.sa_handler = SIG_IGN;
-  sigemptyset(&sigpipe_action.sa_mask);
-  sigpipe_action.sa_flags = 0;
-
-  if (sigaction_function_(SIGPIPE, &sigpipe_action, &original_sigpipe_) != 0) {
+Expected<void, mygram::utils::Error> SignalManager::InstallHandler(int signal, const char* name,
+                                                                   const struct sigaction& action) {
+  auto& replaced = replaced_.at(replaced_count_);
+  if (sigaction_function_(signal, &action, &replaced.original) != 0) {
     const int signal_error = errno;
-    return MakeUnexpected(
-        mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError,
-                                 "Failed to register SIGPIPE handler: " + std::string(std::strerror(signal_error))));
+    return MakeUnexpected(mygram::utils::MakeError(
+        mygram::utils::ErrorCode::kInternalError,
+        std::string("Failed to register ") + name + " handler: " + std::strerror(signal_error)));
   }
-  sigpipe_installed_ = true;
-
+  replaced.signal = signal;
+  ++replaced_count_;
   return {};
 }
 
 void SignalManager::RestoreHandlers() {
-  // Restore original signal handlers (ignore errors - best effort cleanup)
-  if (sigpipe_installed_) {
-    ::sigaction(SIGPIPE, &original_sigpipe_, nullptr);
-    sigpipe_installed_ = false;
-  }
-  if (sigusr1_installed_) {
-    ::sigaction(SIGUSR1, &original_sigusr1_, nullptr);
-    sigusr1_installed_ = false;
-  }
-  if (sigterm_installed_) {
-    ::sigaction(SIGTERM, &original_sigterm_, nullptr);
-    sigterm_installed_ = false;
-  }
-  if (sigint_installed_) {
-    ::sigaction(SIGINT, &original_sigint_, nullptr);
-    sigint_installed_ = false;
+  // Reverse order, best effort.
+  while (replaced_count_ > 0) {
+    const auto& replaced = replaced_.at(--replaced_count_);
+    ::sigaction(replaced.signal, &replaced.original, nullptr);
   }
 }
 

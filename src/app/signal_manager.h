@@ -8,8 +8,10 @@
 
 #include <signal.h>
 
+#include <array>
 #include <atomic>
 #include <csignal>
+#include <cstddef>
 #include <memory>
 
 #include "utils/error.h"
@@ -139,17 +141,20 @@ class SignalManager {
    */
   void RestoreHandlers();
 
-  // Original signal handlers (for restoration in destructor)
-  struct sigaction original_sigint_ {};
-  struct sigaction original_sigterm_ {};
-  struct sigaction original_sigusr1_ {};
-  struct sigaction original_sigpipe_ {};
+  /// Install one handler and remember the one it replaces.
+  Expected<void, mygram::utils::Error> InstallHandler(int signal, const char* name, const struct sigaction& action);
+
+  struct ReplacedHandler {
+    int signal = 0;
+    struct sigaction original {};
+  };
+
+  static constexpr size_t kHandledSignals = 4;  // SIGINT, SIGTERM, SIGUSR1, SIGPIPE
 
   SigactionFunction sigaction_function_;
-  bool sigint_installed_ = false;
-  bool sigterm_installed_ = false;
-  bool sigusr1_installed_ = false;
-  bool sigpipe_installed_ = false;
+  // The first replaced_count_ entries were installed, in this order.
+  std::array<ReplacedHandler, kHandledSignals> replaced_;
+  size_t replaced_count_ = 0;
 };
 
 }  // namespace mygramdb::app
