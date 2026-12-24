@@ -302,4 +302,20 @@ TEST(CacheAllocationFailureTest, EveryEvictedEntryIsReportedWhenABatchFails) {
   EXPECT_GT(cut_short, 0U) << "no batch failed after its first eviction";
 }
 
+TEST(CacheAllocationFailureTest, AnEntryStaysInTheLruListWhenAMaintenancePassFails) {
+  constexpr size_t kEntries = 8;
+  int64_t failing = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    QueryCache cache(1024 * 1024, 0.0, 0, true, kEntries, /*start_background_worker=*/false);
+    for (uint64_t id = 1; id <= kEntries; ++id) {
+      const CacheKey key = CacheKeyGenerator::Generate(std::to_string(id));
+      ASSERT_TRUE(cache.Insert(key, {1, 2, 3}, PostsMetadata(id), 10.0));
+      ASSERT_TRUE(cache.Lookup(key).has_value());
+    }
+    reached = RunWithFailingAllocation(failing, [&] { cache.RefreshLRUForTesting(); });
+    EXPECT_EQ(cache.EvictBatch(std::nullopt), kEntries) << "an entry the list has lost can never be evicted";
+  }
+}
+
 }  // namespace mygramdb::cache

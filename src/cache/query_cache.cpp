@@ -762,10 +762,8 @@ void QueryCache::Touch(const CacheKey& key) {
     return;
   }
 
-  // Move to front of LRU list
-  lru_list_.erase(iter->second.second);
-  lru_list_.push_front(key);
-  iter->second.second = lru_list_.begin();
+  // Move to front of LRU list; the node, and so the entry's iterator to it, stays
+  lru_list_.splice(lru_list_.begin(), lru_list_, iter->second.second);
 }
 
 void QueryCache::RefreshLRU() {
