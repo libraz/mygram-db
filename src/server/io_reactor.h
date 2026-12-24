@@ -219,8 +219,9 @@ class IoReactor {
   [[nodiscard]] std::shared_ptr<ReactorMemoryBudget> MemoryBudget() const { return memory_budget_; }
 
  private:
-  void EventLoop();
-  /// Poll once, dispatch what is ready, and reap when due. @p ready is a reused buffer.
+  /// @p ready is a buffer reused by every iteration.
+  void EventLoop(std::vector<reactor::ReadyEvent>& ready);
+  /// Poll once, dispatch what is ready, and reap when due.
   void RunLoopIteration(std::vector<reactor::ReadyEvent>& ready);
   void DispatchEvent(const reactor::ReadyEvent& ev);
 

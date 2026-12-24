@@ -42,6 +42,21 @@ namespace {
 /// Wait after an accept(2) failure caused by resource exhaustion. Long enough
 /// not to busy-loop, short enough to resume soon after resources free up.
 constexpr int kAcceptBackoffMs = 100;
+
+/// Log a debug line of the accept thread. A line that cannot be built is dropped: nothing above the loop catches.
+template <typename Fill>
+void LogLoopLine(Fill&& fill) {
+  if (!mygram::utils::IsDebugLogEnabled()) {
+    return;
+  }
+  try {
+    mygram::utils::StructuredLog log;
+    fill(log);
+    log.Debug();
+  } catch (...) {
+    // Dropped.
+  }
+}
 }  // namespace
 
 // ToSockaddr / ToSockaddrUn are provided by utils/network_utils.h
@@ -393,15 +408,14 @@ void ConnectionAcceptor::SetReactorHandler(ReactorHandler handler) {
 }
 
 void ConnectionAcceptor::AcceptLoop() {
-  if (IsUnixSocket()) {
-    mygram::utils::StructuredLog().Event("accept_loop_started").Field("unix_socket", unix_socket_path_).Debug();
-  } else {
-    mygram::utils::StructuredLog()
-        .Event("accept_loop_started")
-        .Field("host", config_.host)
-        .Field("port", static_cast<uint64_t>(actual_port_))
-        .Debug();
-  }
+  LogLoopLine([this](mygram::utils::StructuredLog& log) {
+    log.Event("accept_loop_started");
+    if (IsUnixSocket()) {
+      log.Field("unix_socket", unix_socket_path_);
+    } else {
+      log.Field("host", config_.host).Field("port", static_cast<uint64_t>(actual_port_));
+    }
+  });
 
   bool exhaustion_logged = false;
   while (!should_stop_) {
@@ -475,7 +489,7 @@ void ConnectionAcceptor::AcceptLoop() {
     }
   }
 
-  mygram::utils::StructuredLog().Event("accept_loop_exited").Debug();
+  LogLoopLine([](mygram::utils::StructuredLog& log) { log.Event("accept_loop_exited"); });
 }
 
 void ConnectionAcceptor::AdmitClient(int client_fd) {

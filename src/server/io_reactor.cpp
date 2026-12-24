@@ -73,6 +73,10 @@ Expected<void, Error> IoReactor::Start() {
     return MakeUnexpected(r.error());
   }
 
+  // Allocated here, where a failure is a failed start; on the event loop it would end the process.
+  std::vector<reactor::ReadyEvent> ready;
+  ready.reserve(kReadyEventReserve);
+
   // Take mux_lifecycle_ exclusively to publish mux_ atomically with
   // running_=true. Lock order: start_stop_mutex_ -> mux_lifecycle_.
   std::string backend_name;
@@ -87,7 +91,7 @@ Expected<void, Error> IoReactor::Start() {
     backend_name = mux_->Name();
     running_.store(true, std::memory_order_release);
   }
-  event_loop_thread_ = std::thread([this]() { EventLoop(); });
+  event_loop_thread_ = std::thread([this, ready = std::move(ready)]() mutable { EventLoop(ready); });
 
   mygram::utils::StructuredLog()
       .Event("reactor_started")
@@ -409,10 +413,7 @@ std::shared_ptr<ReactorConnection> IoReactor::Lookup(int fd, reactor::Registrati
   return it->second.connection;
 }
 
-void IoReactor::EventLoop() {
-  std::vector<reactor::ReadyEvent> ready;
-  ready.reserve(kReadyEventReserve);
-
+void IoReactor::EventLoop(std::vector<reactor::ReadyEvent>& ready) {
   while (running_.load(std::memory_order_acquire)) {
     // Readiness is level-triggered, so events lost to an exception are reported again.
     try {

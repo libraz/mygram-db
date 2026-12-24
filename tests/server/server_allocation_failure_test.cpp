@@ -7,6 +7,7 @@
 
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <spdlog/spdlog.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -15,6 +16,7 @@
 #include <new>
 
 #include "reactor_connection_fixture.h"
+#include "server/connection_acceptor.h"
 #include "server/rate_limiter.h"
 #include "server/tcp_server.h"
 
@@ -29,6 +31,7 @@ struct FailurePlan {
   std::atomic<int64_t> skip{0};
   std::atomic<int64_t> refusals{0};
   std::atomic<int64_t> refused{0};
+  std::atomic<const void*> spared_thread{nullptr};
 
   /// The thread that makes the chosen allocation is refused @p count allocations, after @p skipped more of them.
   void Arm(size_t smallest, size_t largest, int64_t nth, int64_t skipped, int64_t count) {
@@ -41,7 +44,14 @@ struct FailurePlan {
     min_size = smallest;
   }
 
+  /// The calling thread is refused @p count allocations, after @p skipped more of them.
+  void ArmThisThread(int64_t skipped, int64_t count);
+
+  /// Every thread but the calling one is refused every allocation.
+  void ArmOtherThreads();
+
   void Disarm() {
+    spared_thread = nullptr;
     min_size = std::numeric_limits<size_t>::max();
     ++generation;
   }
@@ -52,7 +62,28 @@ thread_local uint64_t t_generation = 0;
 thread_local int64_t t_skip = 0;
 thread_local int64_t t_refusals = 0;
 
+void FailurePlan::ArmThisThread(int64_t skipped, int64_t count) {
+  Disarm();
+  refused = 0;
+  t_generation = generation;
+  t_skip = skipped;
+  t_refusals = count;
+}
+
+void FailurePlan::ArmOtherThreads() {
+  Disarm();
+  refused = 0;
+  spared_thread = &t_refusals;
+}
+
 bool RefuseAllocation(std::size_t size) {
+  if (const void* spared = g_plan.spared_thread; spared != nullptr) {
+    if (spared == &t_refusals) {
+      return false;
+    }
+    ++g_plan.refused;
+    return true;
+  }
   if (size >= g_plan.min_size && size <= g_plan.max_size && g_plan.occurrence.fetch_sub(1) == 1) {
     t_generation = g_plan.generation;
     t_skip = g_plan.skip;
@@ -123,8 +154,7 @@ TEST(RateLimiterAllocationFailureTest, ClientIsTrackedWholeOrNotAtAll) {
   for (int64_t failing = 0; refused; ++failing) {
     SCOPED_TRACE(failing);
     RateLimiter limiter(10, 1, /*max_clients=*/1);
-    // Any size, this thread's next allocation starts the plan.
-    g_plan.Arm(0, std::numeric_limits<size_t>::max() - 1, 1, failing, 1);
+    g_plan.ArmThisThread(failing, 1);
     try {
       (void)limiter.AllowRequest(client);
     } catch (const std::bad_alloc&) {
@@ -136,6 +166,93 @@ TEST(RateLimiterAllocationFailureTest, ClientIsTrackedWholeOrNotAtAll) {
     EXPECT_TRUE(limiter.AllowRequest(other));
     EXPECT_EQ(limiter.GetTrackedClientCount(), 1U);
   }
+}
+
+TEST(ThreadPoolAllocationFailureTest, WorkerOutlivesATaskWhoseFailureCannotBeLogged) {
+  ThreadPool pool(1);
+  const auto fail = [&pool](auto exception) {
+    ASSERT_TRUE(pool.Submit([exception]() {
+      g_plan.ArmThisThread(0, std::numeric_limits<int64_t>::max());
+      throw exception;
+    }));
+    EXPECT_TRUE(WaitUntil([] { return g_plan.refused > 0; }));
+    g_plan.Disarm();
+    std::atomic<bool> ran{false};
+    ASSERT_TRUE(pool.Submit([&ran]() { ran = true; }));
+    EXPECT_TRUE(WaitUntil([&ran] { return ran.load(); }));
+    g_plan.refused = 0;
+  };
+  fail(std::bad_alloc());
+  fail(0);
+}
+
+TEST(IoReactorAllocationFailureTest, FailedStartIsReportedToTheCaller) {
+  int64_t failing = 0;
+  for (bool refused = true; refused; ++failing) {
+    SCOPED_TRACE(failing);
+    IoReactor reactor{ReactorConfig{}};
+    g_plan.ArmThisThread(failing, 1);
+    try {
+      (void)reactor.Start();
+    } catch (const std::bad_alloc&) {
+    }
+    g_plan.Disarm();
+    refused = g_plan.refused > 0;
+    reactor.Stop();
+    EXPECT_TRUE(reactor.Start());
+    reactor.Stop();
+  }
+  // Refused at least: the multiplexer and the buffer for its events.
+  EXPECT_GT(failing, 2);
+}
+
+TEST(IoReactorAllocationFailureTest, EventLoopStartsWithoutAllocating) {
+  IoReactor reactor{ReactorConfig{}};
+  g_plan.ArmOtherThreads();
+  ASSERT_TRUE(reactor.Start());
+  reactor.Stop();
+  g_plan.Disarm();
+  EXPECT_EQ(g_plan.refused.load(), 0);
+}
+
+class AcceptThreadAllocationFailureTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    ServerConfig config;
+    config.port = 0;
+    config.host = "127.0.0.1";
+    acceptor_ = std::make_unique<ConnectionAcceptor>(config);
+    acceptor_->SetReactorHandler([](int /*fd*/) { return false; });
+    ASSERT_TRUE(acceptor_->Start());
+  }
+
+  void TearDown() override {
+    g_plan.Disarm();
+    spdlog::set_level(level_);
+  }
+
+  const spdlog::level::level_enum level_ = spdlog::get_level();
+  std::unique_ptr<ConnectionAcceptor> acceptor_;
+};
+
+TEST_F(AcceptThreadAllocationFailureTest, StartsAndEndsWithoutAllocating) {
+  spdlog::set_level(spdlog::level::info);
+  g_plan.ArmOtherThreads();
+  ASSERT_TRUE(acceptor_->StartAccepting());
+  acceptor_->Stop();
+  g_plan.Disarm();
+  EXPECT_EQ(g_plan.refused.load(), 0);
+}
+
+TEST_F(AcceptThreadAllocationFailureTest, DropsDebugLinesItCannotBuild) {
+  spdlog::set_level(spdlog::level::debug);
+  g_plan.ArmOtherThreads();
+  ASSERT_TRUE(acceptor_->StartAccepting());
+  EXPECT_TRUE(WaitUntil([] { return g_plan.refused > 0; }));
+  g_plan.ArmOtherThreads();
+  acceptor_->Stop();
+  g_plan.Disarm();
+  EXPECT_GT(g_plan.refused.load(), 0);
 }
 
 class TcpServerAllocationFailureTest : public ::testing::Test {
@@ -251,8 +368,6 @@ class DrainAllocationFailureTest : public ReactorConnectionTest {
 };
 
 TEST_F(DrainAllocationFailureTest, ConnectionIsRegisteredWholeOrNotAtAll) {
-  // A size nothing else asks for, so the plan starts in this thread and not in the event loop.
-  constexpr size_t kStart = 1234567;
   int64_t failing = 0;
   for (bool refused = true; refused; ++failing) {
     SCOPED_TRACE(failing);
@@ -261,8 +376,7 @@ TEST_F(DrainAllocationFailureTest, ConnectionIsRegisteredWholeOrNotAtAll) {
     int fds[2] = {-1, -1};
     ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
     auto conn = ReactorConnection::Create(fds[1], &reactor, harness_.dispatcher.get(), pool_.get(), nullptr);
-    g_plan.Arm(kStart, kStart, 1, failing + 1, 1);
-    ::operator delete(::operator new(kStart));
+    g_plan.ArmThisThread(failing, 1);
     try {
       (void)reactor.Register(conn);
     } catch (const std::bad_alloc&) {

@@ -21,6 +21,23 @@ void LogShutdown(const char* type, const char* status) {
   mygram::utils::StructuredLog().Event("thread_pool_shutdown").Field("type", type).Field("status", status).Debug();
 }
 
+/// Log an exception a task let out. Out of memory is the likely cause, so the line may be lost.
+void LogTaskException(const char* what) {
+  try {
+    mygram::utils::StructuredLog log;
+    if (what != nullptr) {
+      log.Event("worker_thread_exception").Field("error", what);
+    } else {
+      std::ostringstream tid;
+      tid << std::this_thread::get_id();
+      log.Event("worker_thread_unknown_exception").Field("thread_id", tid.str());
+    }
+    log.Error();
+  } catch (...) {
+    // Dropped.
+  }
+}
+
 }  // namespace
 
 ThreadPool::ThreadPool(size_t num_threads, size_t queue_size, WorkerThreadFactory worker_thread_factory,
@@ -231,11 +248,9 @@ void ThreadPool::WorkerThread() {
       }
       task();
     } catch (const std::exception& e) {
-      mygram::utils::StructuredLog().Event("worker_thread_exception").Field("error", e.what()).Error();
+      LogTaskException(e.what());
     } catch (...) {
-      std::ostringstream tid;
-      tid << std::this_thread::get_id();
-      mygram::utils::StructuredLog().Event("worker_thread_unknown_exception").Field("thread_id", tid.str()).Error();
+      LogTaskException(nullptr);
     }
     // Note: worker_guard will automatically decrement active_workers_ and
     // call NotifyIdleObservers() if the pool is now idle.
