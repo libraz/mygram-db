@@ -372,4 +372,48 @@ TEST(CacheAllocationFailureTest, EveryPurgedEntryIsReportedWhenAMaintenancePassF
   EXPECT_GT(cut_short, 0U) << "no pass failed after its first removal";
 }
 
+TEST(CacheAllocationFailureTest, AFullClearNeedsNoMemory) {
+  config::CacheConfig config;
+  config.enabled = true;
+  config.max_memory_bytes = 1024 * 1024;
+  config.min_query_cost_ms = 0.0;
+  config.ttl_seconds = 0;
+  // The worker leaves the invalidated entry in the queue, so switching off has it to work through.
+  config.invalidation.max_delay_ms = 600000;
+  const auto kept = CreateQuery("posts", "foobar");
+  const auto invalidated = CreateQuery("posts", "xyzzy");
+
+  for (const bool switch_off : {true, false}) {
+    SCOPED_TRACE(switch_off ? "switched off" : "cleared");
+    int64_t failing = 0;
+    for (bool reached = true; reached; ++failing) {
+      SCOPED_TRACE(failing);
+      CacheManager manager(config, CreateTestNgramConfigs());
+      auto pending = manager.BeginInsert(kept, {"foo", "oob", "oba", "bar"}, 3, 2, true);
+      ASSERT_TRUE(pending.has_value());
+      ASSERT_TRUE(manager.InsertIfPending(std::move(*pending), kept, {1, 2, 3}, 10.0));
+      pending = manager.BeginInsert(invalidated, {"xyz", "yzz", "zzy"}, 3, 2, true);
+      ASSERT_TRUE(pending.has_value());
+      ASSERT_TRUE(manager.InsertIfPending(std::move(*pending), invalidated, {4}, 10.0));
+      manager.Invalidate("posts", "", "xyzzy", false);
+      ASSERT_GT(manager.GetStatistics().invalidation_queue_memory_bytes, 0U);
+
+      bool done = false;
+      reached = RunWithFailingAllocation(failing, [&] {
+        switch_off ? manager.Disable() : manager.Clear();
+        done = true;
+      });
+      EXPECT_TRUE(done) << "it gave up for lack of memory";
+      EXPECT_EQ(manager.IsEnabled(), !switch_off);
+      EXPECT_EQ(manager.GetStatistics().current_entries, 0U);
+      EXPECT_EQ(manager.GetTrackedInvalidationEntries(), 0U);
+
+      // A row change the switched-off cache does not see must not leave an old result to serve.
+      manager.Invalidate("posts", "", "foobar", false);
+      ASSERT_TRUE(manager.Enable());
+      EXPECT_FALSE(manager.Lookup(kept).has_value()) << "a result from before the row change is served";
+    }
+  }
+}
+
 }  // namespace mygramdb::cache

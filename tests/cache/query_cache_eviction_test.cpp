@@ -198,12 +198,12 @@ TEST(QueryCacheTest, ProtectedBatchEvictionStopsAtTailEntryAndChecksGeneration) 
 }
 
 /**
- * @brief QueryCache::Clear() must invoke eviction_callback_ for every removed entry.
+ * @brief QueryCache::Clear() leaves the external bookkeeping to its caller.
  *
- * Clear() iterates entries and invokes eviction_callback_(key) before the swap,
- * so external bookkeeping (e.g. InvalidationManager) does not leak metadata.
+ * A report would need memory for a list of all entries, and the caller drops
+ * its bookkeeping (e.g. InvalidationManager) as a whole anyway.
  */
-TEST(QueryCacheTest, ClearInvokesEvictionCallbackForEveryEntry) {
+TEST(QueryCacheTest, ClearDoesNotInvokeEvictionCallback) {
   QueryCache cache(1024 * 1024, 0.0);
 
   std::atomic<int> callback_count{0};
@@ -226,7 +226,7 @@ TEST(QueryCacheTest, ClearInvokesEvictionCallbackForEveryEntry) {
 
   cache.Clear();
 
-  EXPECT_EQ(callback_count.load(), kNumEntries) << "Clear() must invoke eviction_callback_ for every removed entry";
+  EXPECT_EQ(callback_count.load(), 0);
   EXPECT_EQ(cache.GetStatistics().current_entries, 0u);
 }
 
@@ -638,15 +638,7 @@ TEST(QueryCacheTest, EvictionCallbackFiresWithoutHoldingCacheLock) {
   meta.table = "posts";
   meta.ngrams = {"abc"};
 
-  // Populate a few entries, then Clear to force callbacks to run.
-  for (int i = 0; i < 5; ++i) {
-    ASSERT_TRUE(cache.Insert(CacheKeyGenerator::Generate("k" + std::to_string(i)), {static_cast<DocId>(i)}, meta, 1.0));
-  }
-  cache.Clear();
-  EXPECT_EQ(reentrant_lookups.load(), 5);
-
-  // Same expectation for ClearTable.
-  reentrant_lookups.store(0);
+  // Populate a few entries, then clear the table to force callbacks to run.
   for (int i = 0; i < 4; ++i) {
     ASSERT_TRUE(
         cache.Insert(CacheKeyGenerator::Generate("kt" + std::to_string(i)), {static_cast<DocId>(i)}, meta, 1.0));
@@ -665,7 +657,7 @@ TEST(QueryCacheTest, EvictionCallbackFiresWithoutHoldingCacheLock) {
 /**
  * @brief The eviction callback fires once per bulk operation.
  *
- * Clear hands over every removed entry in one call, so InvalidationManager
+ * ClearTable hands over every removed entry in one call, so InvalidationManager
  * takes its mutex once instead of once per entry.
  */
 TEST(QueryCacheTest, EvictionCallbackInvokedOncePerBulkOp) {
@@ -687,9 +679,9 @@ TEST(QueryCacheTest, EvictionCallbackInvokedOncePerBulkOp) {
     ASSERT_TRUE(cache.Insert(CacheKeyGenerator::Generate("b" + std::to_string(i)), {static_cast<DocId>(i)}, meta, 1.0));
   }
 
-  cache.Clear();
+  cache.ClearTable("posts");
 
-  EXPECT_EQ(batch_calls.load(), 1) << "Clear() must fire the callback exactly once";
+  EXPECT_EQ(batch_calls.load(), 1) << "ClearTable() must fire the callback exactly once";
   EXPECT_EQ(total_keys.load(), kEntries) << "The callback must receive every evicted key";
 }
 
@@ -748,9 +740,9 @@ TEST(QueryCacheTest, StaleLruCounterStartsAtZeroAndStaysZeroUnderNormalOps) {
 }
 
 /**
- * @brief Smoke test: Clear() releases mutex_ before the eviction callback.
+ * @brief Smoke test: ClearTable() releases mutex_ before the eviction callback.
  *
- * If Clear() were still holding mutex_ when invoking the callback, then
+ * If ClearTable() were still holding mutex_ when invoking the callback, then
  * a callback that calls cache.GetStatistics() would block on the shared_mutex
  * (GetStatistics takes a shared_lock through stats_.timing_mutex_ — wait,
  * actually it doesn't take mutex_; it takes only timing_mutex_. So the
@@ -782,7 +774,7 @@ TEST(QueryCacheTest, EvictionCallbackCanCallGetMetadataWithoutDeadlock) {
         cache.Insert(CacheKeyGenerator::Generate("dl" + std::to_string(i)), {static_cast<DocId>(i)}, meta, 1.0));
   }
 
-  cache.Clear();
+  cache.ClearTable("posts");
   EXPECT_EQ(callback_invocations.load(), 3);
 }
 

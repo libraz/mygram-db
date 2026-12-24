@@ -325,8 +325,8 @@ void InvalidationQueue::ProcessBatch() {
   if (cache_ != nullptr) {
     cache_->IncrementInvalidationBatches();
   }
-  batch.clear();
-  batch.rehash(0);
+  // Releases the buckets too; rehash(0) would allocate a new array.
+  decltype(batch)().swap(batch);
   processing_memory_bytes_.fetch_sub(batch_memory, std::memory_order_relaxed);
 }
 

@@ -457,32 +457,19 @@ bool QueryCache::EraseIdentity(const CacheEntryIdentity& identity, RemovalReason
 }
 
 void QueryCache::Clear() {
-  // Identities are collected under the lock; the callback fires after it is released.
-  std::vector<CacheEntryIdentity> evicted_entries;
-  {
-    std::unique_lock lock(mutex_);
+  std::unique_lock lock(mutex_);
 
-    if (eviction_callback_) {
-      evicted_entries.reserve(cache_map_.size());
-      for (const auto& [key, entry_pair] : cache_map_) {
-        evicted_entries.push_back(CacheEntryIdentity{key, entry_pair.first.metadata.entry_generation});
-      }
-    }
-
-    // Swap with empty containers to release allocated capacity
-    decltype(lru_list_)().swap(lru_list_);
-    decltype(cache_map_)().swap(cache_map_);
-    decltype(table_to_cache_keys_)().swap(table_to_cache_keys_);
-    refresh_cursor_key_.reset();
-    total_memory_bytes_ = 0;
-    stats_.current_entries = 0;
-    stats_.current_memory_bytes = 0;
-    // Count this whole-cache clear as a single forced_clears event (operator-
-    // initiated bulk eviction), regardless of how many entries were resident.
-    stats_.forced_clears.fetch_add(1, std::memory_order_relaxed);
-  }
-
-  FireEvictionCallback(evicted_entries);
+  // Swap with empty containers to release allocated capacity
+  decltype(lru_list_)().swap(lru_list_);
+  decltype(cache_map_)().swap(cache_map_);
+  decltype(table_to_cache_keys_)().swap(table_to_cache_keys_);
+  refresh_cursor_key_.reset();
+  total_memory_bytes_ = 0;
+  stats_.current_entries = 0;
+  stats_.current_memory_bytes = 0;
+  // Count this whole-cache clear as a single forced_clears event (operator-
+  // initiated bulk eviction), regardless of how many entries were resident.
+  stats_.forced_clears.fetch_add(1, std::memory_order_relaxed);
 }
 
 void QueryCache::ClearTable(const std::string& table) {

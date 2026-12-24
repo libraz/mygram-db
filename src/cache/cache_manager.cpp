@@ -439,8 +439,6 @@ void CacheManager::Clear() {
   std::lock_guard<std::mutex> serialize_lock(serialize_mutex_);
 
   if (query_cache_) {
-    // Clear() fires the eviction callbacks, which unregister every identity; the
-    // invalidation_mgr_->Clear() below additionally releases index capacity.
     query_cache_->Clear();
   }
   if (invalidation_mgr_) {

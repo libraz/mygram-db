@@ -358,9 +358,9 @@ class QueryCache {
   /**
    * @brief Clear all cache entries
    *
-   * Removes all entries. Invokes the eviction callback with every removed entry,
-   * allowing external bookkeeping (e.g. InvalidationManager) to stay
-   * consistent with the cache.
+   * Allocates nothing, so it also succeeds when memory has run out. Does not
+   * invoke the eviction callback: the caller drops all external bookkeeping
+   * (e.g. InvalidationManager) as a whole.
    */
   void Clear();
 
