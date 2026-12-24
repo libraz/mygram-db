@@ -553,6 +553,38 @@ TEST(ServerOrchestratorStartupTest, MissingEnabledSynonymFileFailsInitialization
   EXPECT_NE(result.error().error.message().find("Failed to load synonyms"), std::string::npos);
 }
 
+TEST(ServerOrchestratorStartupTest, SynonymTooShortForTheNgramSizeIsReported) {
+  const auto synonyms = std::filesystem::temp_directory_path() / ("short_synonym_" + std::to_string(getpid()) + ".tsv");
+  std::ofstream(synonyms) << "z\tzebra\n";
+
+  mygramdb::config::Config config;
+  config.replication.enable = false;
+  config.replication.auto_initial_snapshot = false;
+  config.api.tcp.bind = "127.0.0.1";
+  config.api.tcp.port = 0;
+  mygramdb::config::TableConfig table;
+  table.name = "posts";
+  table.text_source.column = "body";
+  table.ngram_size = 3;
+  table.kanji_ngram_size = 0;  // Follows ngram_size
+  table.synonyms.enable = true;
+  table.synonyms.file = synonyms.string();
+  config.tables.push_back(std::move(table));
+  const std::string dump_dir = std::filesystem::temp_directory_path().string();
+
+  mygramdb::testing::LogCapture log;
+  auto orchestrator = mygramdb::app::ServerOrchestrator::Create({config, dump_dir});
+  ASSERT_TRUE(orchestrator);
+  EXPECT_TRUE((*orchestrator)->Initialize());
+  std::filesystem::remove(synonyms);
+
+  const std::string text = log.Text();
+  EXPECT_NE(text.find("event=synonym_variant_unreachable table=posts term=z ngram_size=3 kanji_ngram_size=3"),
+            std::string::npos)
+      << text;
+  EXPECT_EQ(text.find("term=zebra"), std::string::npos) << "a reachable term was reported";
+}
+
 TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpServer) {
   // The cache is created while the TCP server starts, which is after both
   // servers are constructed. If the HTTP server keeps the pointer it was built
