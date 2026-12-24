@@ -17,22 +17,25 @@ namespace mygramdb::cache {
 
 namespace {
 
+constexpr size_t kHashNodeOverhead = sizeof(void*) + sizeof(size_t);  // next pointer and cached hash
+constexpr size_t kTreeNodeOverhead = 3 * sizeof(void*);               // parent, left and right
+
 size_t EstimateRegistrationBytes(const InvalidationMetadata& metadata) {
-  size_t total = sizeof(CacheEntryIdentity) + sizeof(InvalidationMetadata) + sizeof(void*) + sizeof(size_t);
+  size_t total = sizeof(CacheEntryIdentity) + sizeof(InvalidationMetadata) + kHashNodeOverhead;
   total += metadata.table.capacity();
   total += metadata.ngrams.capacity() * sizeof(std::string);
-  total += sizeof(std::string) + metadata.table.capacity() + sizeof(void*) + sizeof(size_t);
-  total += sizeof(CacheEntryIdentity) + sizeof(void*) + sizeof(size_t);
+  total += sizeof(std::string) + metadata.table.capacity() + kHashNodeOverhead;
+  total += sizeof(CacheEntryIdentity) + kHashNodeOverhead;
   if (metadata.ngram_size > 0) {
-    total += sizeof(std::tuple<int, int, bool>) + sizeof(size_t) + (3 * sizeof(void*));
+    total += sizeof(std::tuple<int, int, bool>) + sizeof(size_t) + kTreeNodeOverhead;
   }
   for (const auto& ngram : metadata.ngrams) {
     total += ngram.capacity();
     // Reverse-index ngram node plus this cache-key membership. Charging the
     // node per membership is conservative and, importantly, independently
     // subtractable when registrations are removed in any order.
-    total += sizeof(std::string) + ngram.capacity() + sizeof(void*) + sizeof(size_t);
-    total += sizeof(CacheEntryIdentity) + sizeof(void*) + sizeof(size_t);
+    total += sizeof(std::string) + ngram.capacity() + kHashNodeOverhead;
+    total += sizeof(CacheEntryIdentity) + kHashNodeOverhead;
   }
   if (metadata.pending) {
     total += metadata.pending_discriminator.capacity();
@@ -41,7 +44,7 @@ size_t EstimateRegistrationBytes(const InvalidationMetadata& metadata) {
       total += filter.column.capacity() + filter.value.capacity();
     }
   } else {
-    total += sizeof(CacheKey) + sizeof(CacheEntryIdentity) + sizeof(void*) + sizeof(size_t);
+    total += sizeof(CacheKey) + sizeof(CacheEntryIdentity) + kHashNodeOverhead;
   }
   return total;
 }
@@ -561,26 +564,25 @@ size_t InvalidationManager::DiagnosticMemoryUsage() const {
         total += filter.column.capacity() + filter.value.capacity();
       }
     }
-    // Node overhead (next pointer + hash)
-    total += sizeof(void*) + sizeof(size_t);
+    total += kHashNodeOverhead;
   }
 
   // ngram_to_entry_identities_ 3-level map overhead
   total += ngram_to_entry_identities_.bucket_count() * sizeof(void*);
   for (const auto& [table_name, ngram_map] : ngram_to_entry_identities_) {
     // Table-level entry: string key + inner map
-    total += table_name.capacity() + sizeof(void*) + sizeof(size_t);
+    total += table_name.capacity() + kHashNodeOverhead;
     total += ngram_map.bucket_count() * sizeof(void*);
 
     for (const auto& [ngram, key_set] : ngram_map) {
       // Ngram-level entry: string key + inner set
-      total += ngram.capacity() + sizeof(void*) + sizeof(size_t);
+      total += ngram.capacity() + kHashNodeOverhead;
       total += key_set.bucket_count() * sizeof(void*);
 
       // Each identity in the set
       for (const auto& identity : key_set) {
         (void)identity;
-        total += sizeof(CacheEntryIdentity) + sizeof(void*) + sizeof(size_t);
+        total += sizeof(CacheEntryIdentity) + kHashNodeOverhead;
       }
     }
   }
@@ -588,7 +590,7 @@ size_t InvalidationManager::DiagnosticMemoryUsage() const {
   // table_ngram_settings_ overhead
   for (const auto& [table_name, settings_map] : table_ngram_settings_) {
     total += table_name.capacity() + sizeof(std::map<std::tuple<int, int, bool>, size_t>);
-    total += settings_map.size() * (sizeof(std::tuple<int, int, bool>) + sizeof(size_t) + 3 * sizeof(void*));
+    total += settings_map.size() * (sizeof(std::tuple<int, int, bool>) + sizeof(size_t) + kTreeNodeOverhead);
   }
 
   // table -> identity reverse indexes (O(k) ClearTable plus the two
@@ -596,10 +598,10 @@ size_t InvalidationManager::DiagnosticMemoryUsage() const {
   const auto account_table_index = [&total](const auto& index) {
     total += index.bucket_count() * sizeof(void*);
     for (const auto& [table_name, key_set] : index) {
-      total += table_name.capacity() + sizeof(void*) + sizeof(size_t);
+      total += table_name.capacity() + kHashNodeOverhead;
       total += key_set.bucket_count() * sizeof(void*);
       // Each identity membership in the set
-      total += key_set.size() * (sizeof(CacheEntryIdentity) + sizeof(void*) + sizeof(size_t));
+      total += key_set.size() * (sizeof(CacheEntryIdentity) + kHashNodeOverhead);
     }
   };
   account_table_index(table_to_entry_identities_);
@@ -608,8 +610,7 @@ size_t InvalidationManager::DiagnosticMemoryUsage() const {
 
   // Resident identity per key.
   total += resident_identities_.bucket_count() * sizeof(void*);
-  total +=
-      resident_identities_.size() * (sizeof(CacheKey) + sizeof(CacheEntryIdentity) + sizeof(void*) + sizeof(size_t));
+  total += resident_identities_.size() * (sizeof(CacheKey) + sizeof(CacheEntryIdentity) + kHashNodeOverhead);
 
   return total;
 }
