@@ -1,10 +1,10 @@
 /**
  * @file binlog_reader_internal.h
- * @brief Internal declarations for binlog_reader split translation units
+ * @brief Internal declarations shared by the reader and the binlog streams
  *
  * This header is not part of the public API. It provides shared constants
- * and helpers between binlog_reader.cpp, binlog_reader_threads.cpp, and
- * binlog_reader_utils.cpp.
+ * and helpers between binlog_reader.cpp, binlog_reader_utils.cpp and the
+ * binlog stream sources.
  */
 
 #pragma once

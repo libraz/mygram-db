@@ -10,6 +10,7 @@ if(USE_MYSQL AND MYSQL_FOUND)
     binlog_stream.cpp
     binlog_reader.cpp
     binlog_reader_threads.cpp
+    binlog_reader_failures.cpp
     binlog_reader_utils.cpp
     binlog_replay_obstacles.cpp
     binlog_event_parser.cpp
