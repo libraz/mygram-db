@@ -5,10 +5,7 @@
 
 #include "app/server_orchestrator.h"
 
-#include <spdlog/spdlog.h>
-
 #include <algorithm>
-#include <cctype>
 #include <chrono>
 #include <exception>
 #include <filesystem>
@@ -47,6 +44,22 @@ namespace mygramdb::app {
 
 namespace {
 constexpr auto kSnapshotCatchupTimeout = std::chrono::seconds(60);
+
+void LogReplicationStarted(const mysql::IBinlogReader& binlog_reader) {
+  mygram::utils::StructuredLog()
+      .Event("binlog_replication_started")
+      .Field("gtid", binlog_reader.GetCurrentGTID())
+      .Info();
+}
+
+#ifdef USE_MYSQL
+/// Connects with @p interrupter watching the socket from the handshake on.
+Expected<void, Error> ConnectInterruptibly(mysql::Connection& connection, const std::string& context,
+                                           SourceInterrupter& interrupter) {
+  return connection.Connect(context,
+                            [&](mygram::utils::FDGuard transport) { interrupter.Watch(std::move(transport)); });
+}
+#endif
 }  // namespace
 
 mygram::utils::Expected<std::unique_ptr<ServerOrchestrator>, mygram::utils::Error> ServerOrchestrator::Create(
@@ -138,10 +151,7 @@ bool ShouldStartBinlogReaderOnServerStart(const mysql::IBinlogReader* binlog_rea
 bool StartBinlogReaderAfterRestore(mysql::IBinlogReader& binlog_reader, bool restored) {
   auto start_result = binlog_reader.Start();
   if (start_result) {
-    mygram::utils::StructuredLog()
-        .Event("binlog_replication_started")
-        .Field("gtid", binlog_reader.GetCurrentGTID())
-        .Info();
+    LogReplicationStarted(binlog_reader);
     return true;
   }
   mygram::utils::StructuredLog()
@@ -180,8 +190,7 @@ Expected<std::string, mygram::utils::Error> ReadCatchupTarget(const config::Mysq
   connection_config.read_timeout = std::min(connection_config.read_timeout, static_cast<uint32_t>(max_wait.count()));
   mysql::Connection connection(connection_config);
   SourceInterrupter interrupter(stopping);
-  auto connected = connection.Connect(
-      "startup catch-up", [&](mygram::utils::FDGuard transport) { interrupter.Watch(std::move(transport)); });
+  auto connected = ConnectInterruptibly(connection, "startup catch-up", interrupter);
   if (!connected) {
     return mygram::utils::MakeUnexpected(interrupter.Explain(connected.error()));
   }
@@ -239,7 +248,7 @@ Expected<void, StartupFailure> ServerOrchestrator::Initialize() {
 #ifdef USE_MYSQL
   {
     // Covers every statement of both steps: the main loop that would see a shutdown signal is not running yet.
-    SourceInterrupter interrupter([]() { return SignalManager::IsShutdownRequested(); });
+    SourceInterrupter interrupter(&SignalManager::IsShutdownRequested);
 
     // Step 2: Initialize MySQL connection
     auto mysql_result = InitializeMySQL(interrupter);
@@ -351,10 +360,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::StartInt
       if (!start_result) {
         return mygram::utils::MakeUnexpected(start_result.error());
       }
-      mygram::utils::StructuredLog()
-          .Event("binlog_replication_started")
-          .Field("gtid", binlog_reader_->GetCurrentGTID())
-          .Info();
+      LogReplicationStarted(*binlog_reader_);
     }
 #endif
     return {};
@@ -626,17 +632,13 @@ Expected<void, StartupFailure> ServerOrchestrator::InitializeMySQL(SourceInterru
   // The backoff sleeps in short slices so a shutdown signal ends the wait promptly.
   static constexpr int kShutdownPollMs = 100;
   auto connect_result = ConnectWithStartupRetry(
-      [&]() {
-        return mysql_connection_->Connect(
-            "snapshot builder", [&](mygram::utils::FDGuard transport) { interrupter.Watch(std::move(transport)); });
-      },
-      kStartupRetryPolicy,
+      [&]() { return ConnectInterruptibly(*mysql_connection_, "snapshot builder", interrupter); }, kStartupRetryPolicy,
       [](int delay_ms) {
         for (int slept = 0; slept < delay_ms && !SignalManager::IsShutdownRequested(); slept += kShutdownPollMs) {
           std::this_thread::sleep_for(std::chrono::milliseconds(std::min(kShutdownPollMs, delay_ms - slept)));
         }
       },
-      []() { return SignalManager::IsShutdownRequested(); });
+      &SignalManager::IsShutdownRequested);
   if (!connect_result && connect_result.error().code() == mygram::utils::ErrorCode::kCancelled) {
     return MakeStartupFailure(connect_result.error(), StartupFailureKind::kRuntime);
   }
@@ -844,7 +846,6 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
     return {};
   }
 
-  std::string start_gtid;
   const std::string& start_from = deps_.config.replication.start_from;
   auto start_gtid_result =
       ResolveReplicationStartGtid(start_from, [this]() { return mysql_connection_->GetLatestGTID(); });
@@ -855,7 +856,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::Initiali
         .Error();
     return mygram::utils::MakeUnexpected(start_gtid_result.error());
   }
-  start_gtid = *start_gtid_result;
+  const std::string& start_gtid = *start_gtid_result;
 
   if (start_from == "snapshot") {
     if (!StartupLoadRuns()) {
