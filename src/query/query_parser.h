@@ -376,18 +376,6 @@ class QueryParser {
   mygram::utils::Expected<Query, mygram::utils::Error> Parse(std::string_view query_str);
 
   /**
-   * @brief Get last error message
-   *
-   * @deprecated Redundant with Expected<Query, Error> return type from Parse().
-   *             Error details are available via the Error object in the unexpected case.
-   *             No external callers use this method; retained for backward compatibility.
-   */
-  [[deprecated("Use the Error object from Parse()'s Expected return type instead")]] [[nodiscard]] const std::string&
-  GetError() const {
-    return error_;
-  }
-
-  /**
    * @brief Configure maximum allowed query expression length (0 = unlimited)
    */
   void SetMaxQueryLength(size_t max_length);
