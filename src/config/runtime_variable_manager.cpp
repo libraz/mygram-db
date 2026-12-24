@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <map>
 #include <memory>
+#include <new>
 #include <set>
 #include <shared_mutex>
 #include <type_traits>
@@ -236,7 +237,11 @@ Expected<void, VariableSetError> RuntimeVariableManager::SetVariables(
   }
 
   for (const auto& [name, value] : final_values) {
-    mygram::utils::StructuredLog().Event("variable_changed").Field("variable", name).Field("value", value).Info();
+    // The change is in effect: a line that cannot be built for lack of memory is dropped, the SET succeeds.
+    try {
+      mygram::utils::StructuredLog().Event("variable_changed").Field("variable", name).Field("value", value).Info();
+    } catch (const std::bad_alloc&) {
+    }
   }
 
   return {};

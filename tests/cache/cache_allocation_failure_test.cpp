@@ -22,6 +22,7 @@
 #include "cache/query_cache.h"
 #include "cache_test_fixtures.h"
 #include "config/config.h"
+#include "config/runtime_variable_manager.h"
 #include "index/index.h"
 #include "server/search_pipeline.h"
 #include "storage/document_store.h"
@@ -413,6 +414,48 @@ TEST(CacheAllocationFailureTest, AFullClearNeedsNoMemory) {
       ASSERT_TRUE(manager.Enable());
       EXPECT_FALSE(manager.Lookup(kept).has_value()) << "a result from before the row change is served";
     }
+  }
+}
+
+TEST(CacheAllocationFailureTest, ASetThatRunsOutOfMemoryHasChangedNothing) {
+  using Assignments = std::vector<std::pair<std::string, std::string>>;
+  config::Config config;
+  config.replication.enable = false;
+  config.cache.enabled = true;
+  config.cache.max_memory_bytes = 64 * 1024 * 1024;
+  config.tables.emplace_back();
+  config.tables[0].name = "posts";
+
+  for (const Assignments& assignments :
+       {Assignments{{"cache.enabled", "false"}}, Assignments{{"api.default_limit", "7"}, {"cache.ttl_seconds", "9"}}}) {
+    const std::string& name = assignments[0].first;
+    SCOPED_TRACE(name);
+    // The first SET of a process sets up more than the later ones; keep that out of the sweep.
+    auto first = config::RuntimeVariableManager::Create(config);
+    ASSERT_TRUE(first.has_value());
+    ASSERT_TRUE((*first)->SetVariables(assignments).has_value());
+
+    int64_t failing = 0;
+    size_t failed = 0;
+    for (bool reached = true; reached; ++failing) {
+      SCOPED_TRACE(failing);
+      CacheManager cache(config.cache, CreateTestNgramConfigs());
+      auto manager = config::RuntimeVariableManager::Create(config);
+      ASSERT_TRUE(manager.has_value());
+      (*manager)->SetCacheManager(&cache);
+      const auto before = (*manager)->GetVariable(name);
+      ASSERT_TRUE(before.has_value());
+
+      bool done = false;
+      reached = RunWithFailingAllocation(failing, [&] { done = (*manager)->SetVariables(assignments).has_value(); });
+      const auto after = (*manager)->GetVariable(name);
+      ASSERT_TRUE(after.has_value());
+      EXPECT_EQ(done, *after != *before) << "the answer does not say what the SET did";
+      EXPECT_EQ(*(*manager)->GetVariable("cache.enabled") == "true", cache.IsEnabled());
+      failed += done ? 0 : 1;
+    }
+    EXPECT_GT(failed, 5U);
+    EXPECT_LT(failed + 1, static_cast<size_t>(failing)) << "no allocation was refused after the change";
   }
 }
 
