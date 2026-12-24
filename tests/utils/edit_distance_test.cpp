@@ -131,6 +131,14 @@ TEST_F(EditDistanceTest, AsciiMatchStillRequiresWordBoundary) {
   EXPECT_FALSE(ContainsFuzzyMatch("concatenate", "cat", 0));
 }
 
+TEST_F(EditDistanceTest, EveryWhitespaceTheTokenizerKnowsSeparatesWords) {
+  for (const std::string separator :
+       {"\t", "\n", "\v", "\f", "\r", " ", "\xC2\x85", "\xC2\xA0", "\xE2\x80\x83", "\xE3\x80\x80"}) {
+    EXPECT_TRUE(ContainsFuzzyMatch("alpha" + separator + "hello" + separator + "omega", "hallo", 1))
+        << "separator bytes: " << separator.size() << ", first " << static_cast<int>(separator[0]);
+  }
+}
+
 TEST_F(EditDistanceTest, NoWordsCloseEnough) {
   EXPECT_FALSE(ContainsFuzzyMatch("alpha beta gamma", "zzzzz", 2));
 }

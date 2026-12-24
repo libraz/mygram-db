@@ -17,28 +17,16 @@ namespace mygramdb::utils {
 
 namespace {
 
-/// @brief Whitespace characters used for word splitting
-constexpr char kWhitespace[] = " \t\r\n";
-
-/// @brief Replace common Unicode whitespace sequences with ASCII space
-/// Handles U+3000 (ideographic space) and U+00A0 (no-break space)
+/// @brief Replace every whitespace character the tokenizer knows with an ASCII space
 std::string NormalizeUnicodeWhitespace(std::string_view text) {
   std::string result;
   result.reserve(text.size());
   size_t i = 0;
   while (i < text.size()) {
-    auto byte = static_cast<unsigned char>(text[i]);
-    // U+3000 ideographic space: 0xE3 0x80 0x80
-    if (byte == 0xE3 && i + 2 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0x80 &&
-        static_cast<unsigned char>(text[i + 2]) == 0x80) {
+    size_t char_len = 0;
+    if (mygram::utils::IsUnicodeWhitespace(text, i, char_len)) {
       result += ' ';
-      i += 3;
-      continue;
-    }
-    // U+00A0 no-break space: 0xC2 0xA0
-    if (byte == 0xC2 && i + 1 < text.size() && static_cast<unsigned char>(text[i + 1]) == 0xA0) {
-      result += ' ';
-      i += 2;
+      i += char_len;
       continue;
     }
     result += text[i];
@@ -195,7 +183,7 @@ bool ContainsFuzzyMatch(std::string_view text, std::string_view term, uint32_t m
     return false;
   }
 
-  // Normalize Unicode whitespace to ASCII space for consistent word splitting
+  // Normalize whitespace to ASCII space for consistent word splitting
   std::string normalized_text = NormalizeUnicodeWhitespace(text);
   std::string_view normalized_view = normalized_text;
 
@@ -211,13 +199,13 @@ bool ContainsFuzzyMatch(std::string_view text, std::string_view term, uint32_t m
   size_t pos = 0;
   while (pos < normalized_view.size()) {
     // Skip leading whitespace
-    size_t word_start = normalized_view.find_first_not_of(kWhitespace, pos);
+    size_t word_start = normalized_view.find_first_not_of(' ', pos);
     if (word_start == std::string_view::npos) {
       break;
     }
 
     // Find end of word
-    size_t word_end = normalized_view.find_first_of(kWhitespace, word_start);
+    size_t word_end = normalized_view.find(' ', word_start);
     if (word_end == std::string_view::npos) {
       word_end = normalized_view.size();
     }
