@@ -141,12 +141,10 @@ class ReactorConnection : public std::enable_shared_from_this<ReactorConnection>
    *        `std::enable_shared_from_this` requires the object to live inside
    *        a `shared_ptr` from the moment it is born.
    *
-   * @param stats  Optional non-owning pointer to `ServerStats`. Currently
-   *               unused for per-request bookkeeping (the request counter is
-   *               incremented inside `RequestDispatcher::Dispatch` so all
-   *               dispatch paths converge on a single site). Retained for
-   *               future per-connection stats and parity with other
-   *               connection adapters; may be null in unit tests.
+   * @param stats  Optional non-owning pointer to `ServerStats`, used to count
+   *               requests denied because the thread pool is full. Requests
+   *               themselves are counted in `RequestDispatcher::Dispatch`.
+   *               May be null in unit tests.
    */
   static std::shared_ptr<ReactorConnection> Create(int fd, IoReactor* reactor, RequestDispatcher* dispatcher,
                                                    ThreadPool* thread_pool, ServerStats* stats = nullptr,
