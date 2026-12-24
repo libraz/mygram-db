@@ -65,6 +65,12 @@ class ReactorConnectionPipelineTest : public ReactorConnectionTest {
     peer_fd_ = fds[0];
     rc_fd_ = fds[1];
     SetNonBlocking(rc_fd_);
+    // The default on macOS is 8 KiB, less than the requests and replies a test leaves unread.
+    const int buffer_bytes = 256 * 1024;
+    for (const int fd : fds) {
+      ASSERT_EQ(::setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &buffer_bytes, sizeof(buffer_bytes)), 0);
+      ASSERT_EQ(::setsockopt(fd, SOL_SOCKET, SO_RCVBUF, &buffer_bytes, sizeof(buffer_bytes)), 0);
+    }
     conn_ = ReactorConnection::Create(rc_fd_, reactor, harness_.dispatcher.get(), pool_.get(), nullptr,
                                       max_write_queue_bytes, std::move(budget));
   }
@@ -277,6 +283,127 @@ TEST_F(ReactorConnectionPipelineTest, SlowReaderReceivesEveryReplyInOrder) {
   EXPECT_TRUE(WaitForDrainTaskToFinish(*conn_));
   EXPECT_EQ(conn_->PendingWriteBytes(), 0U);
   reactor.Stop();
+}
+
+/// A connection whose peer never stops sending must not keep a worker from the others.
+TEST_F(ReactorConnectionPipelineTest, BusyConnectionYieldsTheWorker) {
+  pool_ = std::make_unique<ThreadPool>(1, 100);
+  Reconnect(SOCK_STREAM);
+  int fds[2] = {-1, -1};
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
+  SetNonBlocking(fds[1]);
+  auto other = ReactorConnection::Create(fds[1], nullptr, harness_.dispatcher.get(), pool_.get());
+  constexpr int kGiveUp = 5000;
+  int served_before_other = 0;
+  bool other_served = false;
+  HandleLookups(0, [&](const std::string& key) {
+    if (key == "other") {
+      other_served = true;
+      return;
+    }
+    if (served_before_other == 0) {
+      WriteAll(fds[0], "GET test other\r\n");
+      EXPECT_TRUE(other->OnReadable());
+    }
+    if (!other_served && ++served_before_other < kGiveUp) {
+      WriteAll(peer_fd_, "GET test busy\r\n");
+      EXPECT_TRUE(conn_->OnReadable());
+      (void)ReceiveAvailable(peer_fd_);
+    }
+  });
+  WriteAll(peer_fd_, "GET test busy\r\n");
+  ASSERT_TRUE(conn_->OnReadable());
+  ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+  ASSERT_TRUE(WaitForDrainTaskToFinish(*other));
+  EXPECT_TRUE(other_served);
+  EXPECT_LT(served_before_other, kGiveUp) << "the other connection waited for the whole busy run";
+  ::close(fds[0]);
+}
+
+/// Holds the only worker so that every request is queued before the first turn starts.
+class ReactorConnectionTurnTest : public ReactorConnectionPipelineTest {
+ protected:
+  void SetUp() override {
+    ReactorConnectionPipelineTest::SetUp();
+    pool_ = std::make_unique<ThreadPool>(1, 100);
+    Reconnect(SOCK_STREAM);
+    ASSERT_TRUE(pool_->Submit([release = release_.get_future().share()]() { release.wait(); }));
+  }
+
+  void QueueRequests(int count) {
+    WriteAll(peer_fd_, Requests(count));
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!conn_->ReadPausedForTest() && conn_->PendingFrameCountForTest() < static_cast<size_t>(count) &&
+           std::chrono::steady_clock::now() < deadline) {
+      ASSERT_TRUE(conn_->OnReadable());
+    }
+  }
+
+  void CloseBetweenTurns(const std::function<void()>& close, const std::string& expected_tail) {
+    HandleLookups(0);
+    QueueRequests(40);
+    // Runs after the first turn: the drain task rejoins the queue behind it.
+    ASSERT_TRUE(pool_->Submit(close));
+    release_.set_value();
+    ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+    EXPECT_TRUE(conn_->IsClosing());
+    EXPECT_EQ(ReceiveAvailable(peer_fd_),
+              Replies(static_cast<int>(ReactorConnection::kDrainFrameBudget), 0) + expected_tail);
+  }
+
+  std::promise<void> release_;
+};
+
+TEST_F(ReactorConnectionTurnTest, OrderIsKeptWhenTurnsEndWhileReadsArePaused) {
+  constexpr int kCount = static_cast<int>(ReactorConnection::kPendingFramesHighWatermark) + 100;
+  std::vector<std::string> paused_keys;
+  HandleLookups(0, [&](const std::string& key) {
+    if (conn_->ReadPausedForTest()) {
+      paused_keys.push_back(key);
+    }
+  });
+  QueueRequests(kCount);
+  ASSERT_TRUE(conn_->ReadPausedForTest());
+  release_.set_value();
+  ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+  // Frames left in the socket when reads paused arrive on the next event.
+  while (conn_->PendingFrameCountForTest() == 0 && WaitReadable(rc_fd_, 0)) {
+    ASSERT_TRUE(conn_->OnReadable());
+    ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+  }
+  EXPECT_EQ(ReceiveAvailable(peer_fd_), Replies(kCount, 0));
+  EXPECT_GT(paused_keys.size(), 2 * ReactorConnection::kDrainFrameBudget) << "turns must end while reads are paused";
+}
+
+TEST_F(ReactorConnectionTurnTest, ImmediateCloseBetweenTurnsAnswersNothingMore) {
+  CloseBetweenTurns([this]() { (void)conn_->OnError(); }, "");
+}
+
+TEST_F(ReactorConnectionTurnTest, ErrorCloseBetweenTurnsFollowsTheFirstTurn) {
+  CloseBetweenTurns(
+      [this]() {
+        (void)conn_->SendReadOverflowErrorForTest("request too large",
+                                                  mygram::utils::ErrorCode::kNetworkInvalidRequest);
+      },
+      "ERROR 6007 request too large\r\n");
+}
+
+TEST_F(ReactorConnectionTurnTest, FullPoolLeavesTheTurnWithTheWorker) {
+  release_.set_value();
+  pool_ = std::make_unique<ThreadPool>(1, 1);
+  Reconnect(SOCK_STREAM);
+  bool filled = false;
+  HandleLookups(0, [&](const std::string& key) {
+    if (key == "k0") {
+      filled = pool_->Submit([]() {});
+    }
+  });
+  WriteAll(peer_fd_, Requests(40));
+  ASSERT_TRUE(conn_->OnReadable());
+  ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+  EXPECT_TRUE(filled);
+  EXPECT_FALSE(conn_->IsClosing());
+  EXPECT_EQ(ReceiveAvailable(peer_fd_), Replies(40, 0));
 }
 
 }  // namespace

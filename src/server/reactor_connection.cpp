@@ -745,6 +745,7 @@ bool ReactorConnection::ScheduleDrainTask() {
 }
 
 void ReactorConnection::DrainTask() {
+  size_t frames_in_turn = 0;
   try {
     while (!closing_.load(std::memory_order_acquire)) {
       std::string frame;
@@ -756,12 +757,22 @@ void ReactorConnection::DrainTask() {
         if (pending_frames_.empty()) {
           break;
         }
+        // Rejoin the pool queue so a peer that never stops sending cannot keep
+        // this worker. When the pool refuses, this task carries on.
+        if (frames_in_turn == kDrainFrameBudget) {
+          frames_in_turn = 0;
+          if (thread_pool_->Submit([self = shared_from_this()]() { self->DrainTask(); })) {
+            return;
+          }
+        }
+        ++frames_in_turn;
         frame = PopFrameLocked();
         frame_budget_bytes = frame.size() + kQueueEntryOverheadBytes;
         if (!MaybeResumeReadsLocked()) {
           resume_status = frame_reject_status_;
         }
-        lookup_follows = !pending_frames_.empty() && IsPointLookup(pending_frames_.front());
+        lookup_follows =
+            frames_in_turn < kDrainFrameBudget && !pending_frames_.empty() && IsPointLookup(pending_frames_.front());
       }
       auto frame_budget_guard =
           mygram::utils::ScopeGuard([this, frame_budget_bytes]() { ReleaseBudget(frame_budget_bytes); });

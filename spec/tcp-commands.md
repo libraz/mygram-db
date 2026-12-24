@@ -35,7 +35,10 @@ for the citation rules and the check that enforces them.
   (`src/server/reactor_connection.cpp`) and answered with `ERROR 3000 Empty query`
   (`src/query/query_parser.cpp`).
 - Pipelining is supported: multiple CRLF-delimited frames in one `recv()` are all queued and
-  dispatched in order by a single drain worker (`src/server/reactor_connection.cpp`).
+  dispatched in order by a single drain worker (`src/server/reactor_connection.cpp`). After 16
+  requests a connection with more of them queued goes to the back of the worker queue, so one that
+  keeps sending cannot keep a worker from the others; its replies stay in order. If the worker queue
+  is full it carries on without waiting (`src/server/reactor_connection.cpp`).
 - Backpressure: reads are disarmed at 75% of either pending-frame limit, or when a complete frame
   does not fit in what is left of the byte limit, and re-armed at 50% once that frame is queued
   (`src/server/reactor_connection.cpp`).
