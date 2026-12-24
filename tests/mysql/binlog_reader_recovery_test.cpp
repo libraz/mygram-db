@@ -3,9 +3,11 @@
  * @brief Reader thread recovery driven by a scripted stream over a loopback source
  */
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -18,9 +20,11 @@
 #include "binlog_event_builder.h"
 #include "binlog_test_fixtures.h"
 #include "fake_mysql_server.h"
+#include "replication_source_session.h"
 
 #ifdef USE_MYSQL
 
+#include "mysql/binlog_event_parser.h"
 #include "mysql/binlog_reader_internal.h"
 #include "mysql/binlog_stream.h"
 #include "mysql/mariadb_binlog_stream.h"
@@ -43,7 +47,7 @@ std::string Gtid(const std::string& range) {
   return std::string(kSourceUuid) + ":" + range;
 }
 
-/// Delivers its frames once, then reports @p exhausted on every fetch.
+/// Delivers its frames once per open, then reports @p exhausted on every fetch.
 class ScriptedStream final : public IBinlogStream {
  public:
   explicit ScriptedStream(BinlogFetchResult::Status exhausted, std::vector<Frame> frames = {})
@@ -54,6 +58,7 @@ class ScriptedStream final : public IBinlogStream {
   mygram::utils::Expected<void, StreamOpenError> Open(Connection& /*conn*/, const std::string& /*gtid*/,
                                                       uint32_t /*server_id*/) override {
     opens_.fetch_add(1);
+    next_ = 0;
     if (open_error_.has_value()) {
       return mygram::utils::MakeUnexpected(*open_error_);
     }
@@ -361,9 +366,9 @@ class BinlogReaderObstacleTest : public BinlogReaderRecoveryTest {
     RunUntilStopped(std::make_unique<ScriptedStream>(exhausted, std::move(frames)));
   }
 
-  void RunUntilStopped(std::unique_ptr<ScriptedStream> stream) {
+  void RunUntilStopped(std::unique_ptr<ScriptedStream> stream, uint16_t source_port = 1) {
     ReaderAccess::ReplayObstacles(*reader_).BeginRun(reader_->GetCurrentGTID());
-    StartReaderThread(std::move(stream), 1, 1);
+    StartReaderThread(std::move(stream), source_port, source_port);
     EXPECT_TRUE(WaitUntil([this]() { return ReaderAccess::ShouldStop(*reader_).load(); }))
         << "the reader did not stop by itself";
     StopReaderThread();
@@ -558,36 +563,167 @@ TEST_F(BinlogReaderObstacleTest, ARowsEventTooShortToNameItsTableAffectsEveryTab
   const Frame event = EmptyEvent(mybinlog::EventType::kWriteRowsEvent);
   const auto table =
       ReaderAccess::MonitoredRowsEventTable(*reader_, event.data(), mygram::constants::kBinlogEventHeaderLen);
-  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), std::nullopt, table.value_or(""));
+  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), ReaderAccess::FailedEvent{table.value_or(""), {}});
 
   EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError);
   EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value()) << "a second run may deliver it intact";
   ReaderAccess::ReplayObstacles(*reader_).BeginRun(Gtid("1-50"));
-  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), std::nullopt, table.value_or(""));
+  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), ReaderAccess::FailedEvent{table.value_or(""), {}});
   EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kRepeatLimit);
 }
 
-TEST_F(BinlogReaderObstacleTest, RepeatLimitKeepsAnUndecodableCause) {
-  ReaderAccess::SetLastError(*reader_,
-                             mygram::utils::MakeError(ErrorCode::kMySQLUndecodableBinlogEvent, "malformed GTID"));
-  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), std::nullopt, "");
+/// The error published for one kind of failing event.
+struct PublishedErrors {
+  mygram::utils::Error first_failure;
+  mygram::utils::Error repeat_limit;
+};
 
-  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLUndecodableBinlogEvent);
-  EXPECT_NE(reader_->GetLastError().find("malformed GTID"), std::string::npos);
+class BinlogReaderPublishedCodeTest : public BinlogReaderObstacleTest {
+ protected:
+  /// A reconnect validates the table against the columns of source_.
+  void SetUp() override {
+    BinlogReaderObstacleTest::SetUp();
+    table_config_.database = "testdb";
+    table_config_.required_filters.clear();
+    table_config_.filters.clear();
+    ResetAtStart();
+  }
+
+  /// Runs the reader thread on @p frames up to its first failure, then in a new run up to the repeat limit.
+  PublishedErrors ErrorsFor(const std::vector<Frame>& frames) {
+    PublishedErrors errors;
+    reader_config_.reconnect_delay_ms = 60000;  // No reconnect replaces the first error before the stop.
+    ResetAtStart();
+    StartReaderThread(std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData, frames), 1, 1);
+    EXPECT_TRUE(WaitUntil([this]() { return !reader_->GetLastError().empty(); }));
+    StopReaderThread();
+    errors.first_failure = PublishedError();
+
+    reader_config_.reconnect_delay_ms = 1;
+    ResetAtStart();
+    RunUntilStopped(std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData, frames), source_.port());
+    errors.repeat_limit = PublishedError();
+    return errors;
+  }
+
+  mygram::utils::Error PublishedError() const {
+    return mygram::utils::MakeError(reader_->GetLastErrorCode(), reader_->GetLastError());
+  }
+
+  static std::string AtRepeatLimit(const std::string& cause) {
+    return "Repeatedly failed to process the binlog event at applied GTID " + Gtid("1-50") +
+           "; stopping replication to avoid an infinite replay loop: " + cause;
+  }
+
+  FakeMysqlServer source_{{mygramdb::mysql::testing::ReplicationSourceSession()}};
+};
+
+TEST_F(BinlogReaderPublishedCodeTest, ARowEventTheDecoderRefusesIsABinlogErrorThroughout) {
+  constexpr uint64_t kTableId = 9;
+  Frame new_date_map = ContentTableMap(kTableId, "articles");
+  {
+    // The BLOB column becomes a NEWDATE, which has no metadata byte and no character set.
+    const Frame blob_columns = {2, 3, 252, 1, 2, 0x02, 1, 1, 0, 2, 1, 45};
+    const Frame new_date_columns = {2, 3, 14, 0, 0x02, 1, 1, 0};
+    const auto at = std::search(new_date_map.begin(), new_date_map.end(), blob_columns.begin(), blob_columns.end());
+    ASSERT_NE(at, new_date_map.end());
+    const auto rest = new_date_map.erase(at, at + static_cast<std::ptrdiff_t>(blob_columns.size()));
+    new_date_map.insert(rest, new_date_columns.begin(), new_date_columns.end());
+    BinlogEventBuilder::FixEventSizeWithChecksum(new_date_map);
+    new_date_map = WithChecksum(std::move(new_date_map));
+  }
+  const auto rows = [](uint64_t column_count, const Frame& bitmap, const Frame& row) {
+    return WithChecksum(BinlogEventBuilder::BuildWriteRowsV2(kTableId, 1, 2, {}, column_count, bitmap, row));
+  };
+  const struct {
+    const char* name;
+    Frame table_map;
+    Frame rows;
+    ErrorCode decoder_code;
+  } cases[] = {
+      {"row cut short", ContentTableMap(kTableId, "articles"), rows(2, {0x03}, {0, 7, 0}),
+       ErrorCode::kMySQLFieldTruncated},
+      {"no columns", ContentTableMap(kTableId, "articles"), rows(0, {}, {0, 7, 0, 0, 0}),
+       ErrorCode::kMySQLInvalidMetadata},
+      {"undecodable column type", new_date_map, rows(2, {0x03}, {0, 7, 0, 0, 0, 1, 2, 3}),
+       ErrorCode::kMySQLUnsupportedType},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.name);
+    const auto metadata = BinlogEventParser::ParseTableMapEvent(test.table_map.data(), test.table_map.size(),
+                                                                [](const TableMetadata&) { return true; });
+    ASSERT_TRUE(metadata) << metadata.error().message();
+    const auto decoded = ParseWriteRowsEvent(test.rows.data(), test.rows.size(), &*metadata, "id", "content",
+                                             mybinlog::EventType::kWriteRowsEvent);
+    ASSERT_FALSE(decoded);
+    ASSERT_EQ(decoded.error().code(), test.decoder_code) << decoded.error().message();
+
+    const auto errors = ErrorsFor({GtidFrame(51), Query("BEGIN"), test.table_map, test.rows});
+    EXPECT_EQ(errors.first_failure.code(), ErrorCode::kMySQLBinlogError);
+    EXPECT_EQ(errors.repeat_limit.code(), ErrorCode::kMySQLBinlogError);
+    EXPECT_EQ(errors.repeat_limit.message(), AtRepeatLimit(errors.first_failure.message()));
+  }
+}
+
+TEST_F(BinlogReaderPublishedCodeTest, AnEventTheReaderCannotReadKeepsItsCodeThroughout) {
+  Frame cut = InsertedRow(9);
+  cut.resize(cut.size() - 5);
+  Frame corrupted = InsertedRow(9);
+  corrupted.back() ^= 0xFFU;
+  const struct {
+    const char* name;
+    std::vector<Frame> frames;
+    ErrorCode code;
+  } cases[] = {
+      {"GTID event with an invalid number", {GtidFrame(0)}, ErrorCode::kMySQLUndecodableBinlogEvent},
+      {"event shorter than its header states", {GtidFrame(51), cut}, ErrorCode::kMySQLFieldTruncated},
+      {"checksum mismatch", {GtidFrame(51), corrupted}, ErrorCode::kMySQLBinlogChecksumMismatch},
+  };
+  for (const auto& test : cases) {
+    SCOPED_TRACE(test.name);
+    const auto errors = ErrorsFor(test.frames);
+    EXPECT_EQ(errors.first_failure.code(), test.code) << errors.first_failure.message();
+    EXPECT_EQ(errors.repeat_limit.code(), test.code) << errors.repeat_limit.message();
+    EXPECT_EQ(errors.repeat_limit.message(), AtRepeatLimit(errors.first_failure.message()));
+  }
+}
+
+TEST_F(BinlogReaderPublishedCodeTest, AnEventTheWorkerCannotApplyKeepsItsCodeAtTheRepeatLimit) {
+  reader_config_.reconnect_delay_ms = 1;
+  ResetAtStart();
+  ScriptedStream* stream = StartReaderThread(std::make_unique<ScriptedStream>(BinlogFetchResult::Status::kNoData),
+                                             source_.port(), source_.port());
+  for (int failure = 1; failure <= 3; ++failure) {
+    ASSERT_TRUE(WaitUntil([&]() { return stream->opens() == failure; })) << reader_->GetLastError();
+    std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+    ReaderAccess::WorkerFailure(*reader_) =
+        ReaderAccess::FailedEvent{"articles", mygram::utils::MakeError(ErrorCode::kStorageWriteError, "too large")};
+    ReaderAccess::SetLastError(*reader_, mygram::utils::MakeError(ErrorCode::kMySQLDisconnected, "a later error"));
+    ReaderAccess::PublishProcessingFailure(*reader_, ReaderAccess::ProcessingFailureKind::kDeterministic);
+  }
+  ASSERT_TRUE(WaitUntil([this]() { return ReaderAccess::ShouldStop(*reader_).load(); }));
+  StopReaderThread();
+
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kStorageWriteError);
+  EXPECT_EQ(reader_->GetLastError(), AtRepeatLimit("too large"));
+}
+
+TEST_F(BinlogReaderObstacleTest, RepeatLimitOnAnUndecodableEventBlocksEveryTable) {
+  ReaderAccess::PublishRepeatLimit(
+      *reader_, Gtid("1-50"),
+      ReaderAccess::FailedEvent{"", mygram::utils::MakeError(ErrorCode::kMySQLUndecodableBinlogEvent, "bad GTID")});
+
   EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kUndecodableEvent);
 }
 
 TEST_F(BinlogReaderObstacleTest, RepeatLimitBlocksOnlyTheTableItsCauseNames) {
-  ReaderAccess::SetLastError(
-      *reader_, mygram::utils::MakeError(ErrorCode::kMySQLUndecodableBinlogEvent, "a later reader failure"));
-  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), "articles", "");
+  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), ReaderAccess::FailedEvent{"articles", {}});
 
-  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError) << "the worker's earlier event is the cause";
+  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError) << "the failure left no error of its own";
   EXPECT_FALSE(reader_->ReplayObstacleForSync("articles").has_value()) << "its own events are suppressed after a SYNC";
   EXPECT_FALSE(reader_->ReplayObstacleForSync("unrelated").has_value());
 
-  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), std::nullopt, "comments");
-  EXPECT_EQ(reader_->GetLastErrorCode(), ErrorCode::kMySQLBinlogError);
+  ReaderAccess::PublishRepeatLimit(*reader_, Gtid("1-50"), ReaderAccess::FailedEvent{"comments", {}});
   EXPECT_EQ(reader_->ReplayObstacleForSync("articles"), ReplayObstacle::kRepeatLimit) << "two tables are affected now";
 }
 

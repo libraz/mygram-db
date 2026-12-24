@@ -58,25 +58,19 @@ bool BinlogReader::ShouldStopForProcessingFailure(ProcessingFailureKind kind, co
   return ShouldStopForRepeatedProcessingFailure(applied_gtid, last_failure_gtid, consecutive_failures);
 }
 
-void BinlogReader::PublishRepeatLimit(const std::string& applied_gtid, const std::optional<std::string>& worker_table,
-                                      const std::string& reader_table) {
+void BinlogReader::PublishRepeatLimit(const std::string& applied_gtid, const FailedEvent& failed) {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
   const std::string message = "Repeatedly failed to process the binlog event at applied GTID " + applied_gtid +
                               "; stopping replication to avoid an infinite replay loop";
-  // The worker's event precedes the reader's, so its failure is the one that held the position.
-  const mygram::utils::Error cause = GetLastErrorObject();
-  if (!worker_table.has_value() && cause.code() == ErrorCode::kMySQLUndecodableBinlogEvent) {
-    SetLastError(MakeError(cause.code(), message + ": " + cause.message()));
+  SetLastError(failed.error.is_error() ? MakeError(failed.error.code(), message + ": " + failed.error.message())
+                                       : MakeError(ErrorCode::kMySQLBinlogError, message));
+  if (failed.error.code() == ErrorCode::kMySQLUndecodableBinlogEvent) {
     RecordReplayObstacle(ReplayObstacle::kUndecodableEvent);
-    return;
-  }
-  SetLastError(MakeError(ErrorCode::kMySQLBinlogError, message));
-  const std::string& table = worker_table.has_value() ? *worker_table : reader_table;
-  if (table.empty()) {
+  } else if (failed.table.empty()) {
     RecordReplayObstacle(ReplayObstacle::kRepeatLimit, {}, BinlogReplayObstacles::Certainty::kSuspected);
   } else {
-    RecordReplayObstacle(ReplayObstacle::kRepeatLimit, {table});
+    RecordReplayObstacle(ReplayObstacle::kRepeatLimit, {failed.table});
   }
 }
 

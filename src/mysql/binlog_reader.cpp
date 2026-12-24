@@ -114,7 +114,7 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
   }
   {
     std::scoped_lock lock(queue_mutex_);
-    worker_failure_table_.reset();
+    worker_failure_.reset();
   }
 
   // Every failed start releases what it created. should_stop_ stays set; the next Start() clears it.

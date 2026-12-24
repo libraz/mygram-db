@@ -489,8 +489,9 @@ void BinlogReader::ReaderThreadFunc() {
       bool connection_lost = false;
       bool connection_was_reestablished = false;
       ProcessingFailureKind processing_failure = ProcessingFailureKind::kNone;
-      std::string reader_failure_table;  // Empty when the failed event could not be tied to a table
+      FailedEvent reader_failure;
       auto request_processing_failure_reconnect = [&](ProcessingFailureKind kind) {
+        reader_failure.error = GetLastErrorObject();
         PublishProcessingFailure(kind);
         processing_failure = std::max(processing_failure, kind);
         connection_lost = true;
@@ -861,7 +862,7 @@ void BinlogReader::ReaderThreadFunc() {
               .Field("reader_gtid", position_state_.received_gtid())
               .Field("current_gtid", GetCurrentGTID())
               .Error();
-          reader_failure_table = MonitoredRowsEventTable(event_buffer, event_length).value_or("");
+          reader_failure.table = MonitoredRowsEventTable(event_buffer, event_length).value_or("");
           request_processing_failure_reconnect(ProcessingFailureKind::kDeterministic);
           break;
         } else {
@@ -923,19 +924,20 @@ void BinlogReader::ReaderThreadFunc() {
         // this recovery is counted exactly once; a concurrent later failure can
         // publish a new request after this exchange.
         auto published = ProcessingFailureKind::kNone;
-        std::optional<std::string> worker_failure_table;
+        std::optional<FailedEvent> worker_failure;
         {
           std::scoped_lock lock(queue_mutex_);
           published =
               processing_failure_reconnect_requested_.exchange(ProcessingFailureKind::kNone, std::memory_order_acq_rel);
-          worker_failure_table.swap(worker_failure_table_);
+          worker_failure.swap(worker_failure_);
         }
         processing_failure = std::max(processing_failure, published);
         const std::string applied_gtid = GetCurrentGTID();
         ResetProcessingBackoffAfterProgress(applied_gtid, last_processing_recovery_gtid, processing_reconnect_attempt);
         if (ShouldStopForProcessingFailure(processing_failure, applied_gtid, last_processing_failure_gtid,
                                            consecutive_processing_failures)) {
-          PublishRepeatLimit(applied_gtid, worker_failure_table, reader_failure_table);
+          // The worker's event precedes the reader's, so its failure is the one that held the position.
+          PublishRepeatLimit(applied_gtid, worker_failure.value_or(reader_failure));
           mygram::utils::StructuredLog()
               .Event("binlog_fatal_error")
               .Field("type", "repeated_processing_failure")

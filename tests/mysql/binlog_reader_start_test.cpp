@@ -13,67 +13,34 @@
 #include <cstddef>
 #include <future>
 #include <memory>
-#include <optional>
 #include <string>
 #include <thread>
 #include <unordered_map>
-#include <utility>
 #include <vector>
 
 #include "fake_mysql_server.h"
 #include "mysql/binlog_reader.h"
 #include "mysql/connection.h"
 #include "query/query_parser.h"
+#include "replication_source_session.h"
 #include "server/handlers/replication_handler.h"
 #include "server/server_stats.h"
 #include "server/server_types.h"
 #include "support/handler_context.h"
-#include "utils/sql_utils.h"
 
 namespace mygramdb::mysql {
 namespace {
 
 using std::chrono::seconds;
 using testing::FakeMysqlServer;
-using Row = std::vector<std::optional<std::string>>;
+using testing::ReplicationSourceSession;
 
 /// Stands for mysql.read_timeout_ms, far above the read timeout of the reader's own connections.
 constexpr uint32_t kConfiguredReadTimeoutSec = 25;
 
-/// A source that passes every check of Start(). It never sends an event.
-FakeMysqlServer::Session AnsweringSession() {
-  const auto column = [](const char* name, const char* type) {
-    return Row{name, type, "utf8mb4_0900_ai_ci", "NO", "", std::nullopt, "", "", ""};
-  };
-  FakeMysqlServer::Session session;
-  session.unanswered = FakeMysqlServer::kBinlogDump;
-  session.answers = {{"@@GLOBAL.gtid_mode", {Row{"ON"}}},
-                     {"@@GLOBAL.server_uuid", {Row{"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa"}}},
-                     {"@@GLOBAL.gtid_executed", {Row{"aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-5"}}},
-                     {"INFORMATION_SCHEMA.TABLES", {Row{"1"}}},
-                     {"SHOW REPLICA STATUS", {}},
-                     {"SHOW FULL COLUMNS", {column("id", "bigint"), column("content", "text")}},
-                     {"GENERATION_EXPRESSION", {Row{"id", "", ""}, Row{"content", "", ""}}},
-                     {"REFERENTIAL_CONSTRAINTS", {}},
-                     {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
-                     {"IS_NULLABLE", {Row{"NO"}}}};
-  const std::vector<std::pair<std::string, std::string>> variables = {{"log_bin", "ON"},
-                                                                      {"gtid_mode", "ON"},
-                                                                      {"binlog_transaction_compression", "OFF"},
-                                                                      {"binlog_row_image", "FULL"},
-                                                                      {"binlog_format", "ROW"},
-                                                                      {"binlog_checksum", "CRC32"},
-                                                                      {"binlog_row_value_options", ""},
-                                                                      {"binlog_row_metadata", "FULL"}};
-  for (const auto& [name, value] : variables) {
-    session.answers.push_back({mygramdb::utils::EncodeMySQLStringLiteral(name), {Row{name, value}}});
-  }
-  return session;
-}
-
 /// A source that is lost as soon as it receives @p statement.
 FakeMysqlServer::Session SessionLostAt(const char* statement) {
-  auto session = AnsweringSession();
+  auto session = ReplicationSourceSession();
   session.unanswered.clear();
   session.match = statement;
   return session;
@@ -129,10 +96,10 @@ class BinlogReaderStartTest : public ::testing::Test {
 
 TEST_F(BinlogReaderStartTest, StopIsNotHeldByAMetadataQueryTheSourceDoesNotAnswer) {
   constexpr const char* kSilentStatement = "SHOW FULL COLUMNS";
-  auto silent = AnsweringSession();
+  auto silent = ReplicationSourceSession();
   silent.unanswered = kSilentStatement;
   // The main connection, then the metadata and the binlog connection of Start().
-  FakeMysqlServer source({AnsweringSession(), silent, AnsweringSession()});
+  FakeMysqlServer source({ReplicationSourceSession(), silent, ReplicationSourceSession()});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
 
   auto starting = std::async(std::launch::async, [&]() { return reader_->Start(); });
@@ -149,9 +116,9 @@ TEST_F(BinlogReaderStartTest, StopIsNotHeldByAMetadataQueryTheSourceDoesNotAnswe
 }
 
 TEST_F(BinlogReaderStartTest, StartDoesNotWaitForAMainConnectionThatStoppedAnswering) {
-  auto silent = AnsweringSession();
+  auto silent = ReplicationSourceSession();
   silent.unanswered = "gtid_mode";
-  auto refusing = AnsweringSession();
+  auto refusing = ReplicationSourceSession();
   refusing.match = "gtid_mode";
   refusing.error_code = 1227;  // ER_SPECIFIC_ACCESS_DENIED_ERROR ends the start right after the question
   FakeMysqlServer source({silent, refusing});
@@ -166,7 +133,7 @@ TEST_F(BinlogReaderStartTest, StartDoesNotWaitForAMainConnectionThatStoppedAnswe
 }
 
 TEST_F(BinlogReaderStartTest, AnUnreachableSourceIsReportedAsDisconnected) {
-  auto source = std::make_unique<FakeMysqlServer>(std::vector<FakeMysqlServer::Session>{AnsweringSession()});
+  auto source = std::make_unique<FakeMysqlServer>(std::vector<FakeMysqlServer::Session>{ReplicationSourceSession()});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(*source));
   source.reset();
 
@@ -181,7 +148,7 @@ TEST_F(BinlogReaderStartTest, AnUnreachableSourceIsReportedAsDisconnected) {
 TEST_F(BinlogReaderStartTest, RefusedCredentialsAreReportedAsSuchAfterTheMainConnectionIsGone) {
   FakeMysqlServer::Session refused;
   refused.login_error = 1045;  // ER_ACCESS_DENIED_ERROR
-  FakeMysqlServer source({AnsweringSession(), refused});
+  FakeMysqlServer source({ReplicationSourceSession(), refused});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
   connection_->Close();
 
@@ -192,16 +159,11 @@ TEST_F(BinlogReaderStartTest, RefusedCredentialsAreReportedAsSuchAfterTheMainCon
 }
 
 TEST_F(BinlogReaderStartTest, ReplicationStartNamesWhyTheStreamWasRefused) {
-  const auto covering = [] {
-    auto session = AnsweringSession();
-    session.answers.insert(session.answers.begin(), {"GTID_SUBSET", {Row{"1", ""}}});
-    return session;
-  };
-  auto refusing = covering();
+  auto refusing = ReplicationSourceSession();
   refusing.match = "SET @source_binlog_checksum";
   refusing.error_code = 1227;  // ER_SPECIFIC_ACCESS_DENIED_ERROR
   // The main connection, then the metadata and the binlog connection of the start.
-  FakeMysqlServer source({covering(), covering(), refusing});
+  FakeMysqlServer source({ReplicationSourceSession(), ReplicationSourceSession(), refusing});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
   reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-5");
 
@@ -223,11 +185,12 @@ TEST_F(BinlogReaderStartTest, ReplicationStartNamesWhyTheStreamWasRefused) {
 }
 
 TEST_F(BinlogReaderStartTest, AStartWhoseStreamIsRefusedCanBeRepeated) {
-  auto refusing = AnsweringSession();
+  auto refusing = ReplicationSourceSession();
   refusing.match = "SET @source_binlog_checksum";
   refusing.error_code = 1227;  // ER_SPECIFIC_ACCESS_DENIED_ERROR
   // The main connection, then the metadata and the binlog connection of each start.
-  FakeMysqlServer source({AnsweringSession(), AnsweringSession(), refusing, AnsweringSession()});
+  FakeMysqlServer source(
+      {ReplicationSourceSession(), ReplicationSourceSession(), refusing, ReplicationSourceSession()});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
 
   const auto started_at = std::chrono::steady_clock::now();
@@ -246,11 +209,11 @@ TEST_F(BinlogReaderStartTest, AStartWhoseStreamIsRefusedCanBeRepeated) {
 
 TEST_F(BinlogReaderStartTest, AStreamThatOpensAfterTheTimeoutKeepsTheReasonOfTheFailedStart) {
   // Start() waits 30 s. The 11 bytes of the answer take 33 s, each within the 5 s the connection waits for data.
-  auto slow = AnsweringSession();
+  auto slow = ReplicationSourceSession();
   slow.trickled = "SET @source_binlog_checksum";
   slow.trickle_interval = seconds(3);
   // The main connection, then the metadata and the binlog connection of the start.
-  FakeMysqlServer source({AnsweringSession(), AnsweringSession(), slow});
+  FakeMysqlServer source({ReplicationSourceSession(), ReplicationSourceSession(), slow});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
 
   const auto started = reader_->Start();
@@ -265,9 +228,9 @@ TEST_F(BinlogReaderStartTest, AStreamThatOpensAfterTheTimeoutKeepsTheReasonOfThe
 TEST_F(BinlogReaderStartTest, AReaderSurvivesASourceLostRepeatedlyAfterTheLogin) {
   // Every login is accepted; the source is then lost at a different statement of the session setup.
   const auto lost_stream = SessionLostAt(FakeMysqlServer::kBinlogDump);
-  FakeMysqlServer source({AnsweringSession(), lost_stream, lost_stream, SessionLostAt("time_zone"),
+  FakeMysqlServer source({ReplicationSourceSession(), lost_stream, lost_stream, SessionLostAt("time_zone"),
                           SessionLostAt("sql_mode"), SessionLostAt("gtid_binlog_pos"), SessionLostAt("wait_timeout"),
-                          AnsweringSession()});
+                          ReplicationSourceSession()});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
   const auto started = reader_->Start();
   ASSERT_TRUE(started) << started.error().to_string();
@@ -283,7 +246,8 @@ TEST_F(BinlogReaderStartTest, AReaderSurvivesADumpTheSourceInterrupts) {
   auto interrupted = SessionLostAt(FakeMysqlServer::kBinlogDump);
   interrupted.error_code = 1317;  // ER_QUERY_INTERRUPTED
   // The main connection, then the metadata and the binlog connection of the start.
-  FakeMysqlServer source({AnsweringSession(), AnsweringSession(), interrupted, AnsweringSession()});
+  FakeMysqlServer source(
+      {ReplicationSourceSession(), ReplicationSourceSession(), interrupted, ReplicationSourceSession()});
   ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
   const auto started = reader_->Start();
   ASSERT_TRUE(started) << started.error().to_string();

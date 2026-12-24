@@ -164,6 +164,29 @@ TEST_F(BinlogReaderFixture, AlterOnAConfiguredTableIsComparedAgainstTheStartupBa
   EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
 }
 
+/// Such a failure does not count towards the repeat limit, so it must not be named as its cause.
+TEST_F(BinlogReaderFixture, ATransientWorkerFailureIsNotKeptForTheRepeatLimit) {
+  ReaderAccess::ConfiguredSchemaBaselines(*reader_).emplace(table_config_.name, ConfiguredTableSchema{});
+  auto alter =
+      std::make_unique<BinlogEvent>(BinlogEvent::CreateDDL(table_config_, "ALTER TABLE articles ADD COLUMN note INT"));
+  alter->gtid = "ffffffff-0000-0000-0000-000000000001:61";
+  {
+    std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+    ReaderAccess::EventQueue(*reader_).push(std::move(alter));
+  }
+  // The comparison needs the metadata connection, which this fixture has not opened.
+  reader_->SetAfterProcessingFailurePublishedHookForTest(
+      [this]() { ReaderAccess::ShouldStop(*reader_).store(true, std::memory_order_release); });
+  std::thread worker([this]() { ReaderAccess::WorkerThreadFunc(*reader_); });
+  worker.join();
+  reader_->SetAfterProcessingFailurePublishedHookForTest({});
+
+  EXPECT_EQ(ReaderAccess::ProcessingFailureReconnectRequested(*reader_).load(std::memory_order_acquire),
+            ReaderAccess::ProcessingFailureKind::kTransientTransport);
+  EXPECT_FALSE(ReaderAccess::WorkerFailure(*reader_).has_value());
+  ReaderAccess::ShouldStop(*reader_).store(false, std::memory_order_release);
+}
+
 TEST_F(BinlogReaderFixture, ADropStopsReplicationAndKeepsTheIndexedRows) {
   ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "50", 1)));
   ASSERT_EQ(index_.SearchAnd({"he"}).size(), 1U);
@@ -468,6 +491,14 @@ TEST_F(BinlogReaderFixture, ProcessingFailureRejectsConcurrentCommitBeforeWorker
   EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kStorageWriteError);
   EXPECT_NE(reader_->GetLastError().find("normalized_text length 16777233"), std::string::npos)
       << reader_->GetLastError();
+  {
+    std::lock_guard<std::mutex> lock(ReaderAccess::QueueMutex(*reader_));
+    const auto& failure = ReaderAccess::WorkerFailure(*reader_);
+    const auto recorded = failure.value_or(ReaderAccess::FailedEvent{});
+    EXPECT_EQ(recorded.table, table_config_.name);
+    EXPECT_EQ(recorded.error.code(), mygram::utils::ErrorCode::kStorageWriteError);
+    EXPECT_EQ(recorded.error.message(), reader_->GetLastError());
+  }
 
   failure_published.Release();
   ReaderAccess::ShouldStop(*reader_).store(true, std::memory_order_release);

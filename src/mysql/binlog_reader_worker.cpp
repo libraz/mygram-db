@@ -83,7 +83,8 @@ void BinlogReader::WorkerThreadFunc() {
       }
 
       ProcessingFailureKind failure_kind = ProcessingFailureKind::kDeterministic;
-      if (!ProcessQueuedEvent(*event, &failure_kind)) {
+      mygram::utils::Error failure_error;
+      if (!ProcessQueuedEvent(*event, &failure_kind, &failure_error)) {
         mygram::utils::StructuredLog()
             .Event("binlog_error")
             .Field("type", "event_processing_failed")
@@ -106,7 +107,10 @@ void BinlogReader::WorkerThreadFunc() {
             // GTID is not updated on a retryable failure. Publish the reconnect
             // request while holding queue_mutex_ so PushEvent cannot enqueue a
             // later commit between queue draining and failure publication.
-            worker_failure_table_ = event->table_name;
+            // Only a deterministic failure counts towards the repeat limit.
+            if (failure_kind == ProcessingFailureKind::kDeterministic) {
+              worker_failure_ = FailedEvent{event->table_name, std::move(failure_error)};
+            }
             PublishProcessingFailure(failure_kind);
           }
         }
@@ -139,7 +143,8 @@ void BinlogReader::WorkerThreadFunc() {
   mygram::utils::StructuredLog().Event("binlog_worker_thread_stopped").Info();
 }
 
-bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailureKind* failure_kind) {
+bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailureKind* failure_kind,
+                                      mygram::utils::Error* failure_error) {
   if (failure_kind != nullptr) {
     *failure_kind = ProcessingFailureKind::kDeterministic;
   }
@@ -149,9 +154,11 @@ bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailur
     {
       std::scoped_lock lock(gtid_mutex_);
       if (!position_state_.CommitGTIDMatchesPending(event.gtid)) {
-        SetLastError(mygram::utils::MakeError(
-            mygram::utils::ErrorCode::kMySQLBinlogError,
-            "COMMIT GTID does not match the applied transaction; refusing to advance replication position"));
+        PublishEventFailure(
+            mygram::utils::MakeError(
+                mygram::utils::ErrorCode::kMySQLBinlogError,
+                "COMMIT GTID does not match the applied transaction; refusing to advance replication position"),
+            failure_error);
         return false;
       }
       const std::string& commit_gtid = position_state_.ResolveCommitGTID(event.gtid);
@@ -164,7 +171,7 @@ bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailur
       }
     }
     if (!advanced) {
-      SetLastError(advanced.error());
+      PublishEventFailure(advanced.error(), failure_error);
       return false;
     }
     return ClearReachedReplayWatermarks(*advanced);
@@ -177,7 +184,7 @@ bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailur
   }
   if (*suppress_replay) {
     processed_events_++;
-    return AcknowledgeAppliedEvent(event);
+    return AcknowledgeAppliedEvent(event, failure_error);
   }
 
   if (event.type == BinlogEventType::DDL) {
@@ -193,23 +200,30 @@ bool BinlogReader::ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailur
   mygram::utils::Error process_error;
   if (!ProcessEvent(event, &process_error)) {
     if (process_error.is_error()) {
-      SetLastError(process_error);
+      PublishEventFailure(process_error, failure_error);
     }
     return false;
   }
 
   processed_events_++;
-  return AcknowledgeAppliedEvent(event);
+  return AcknowledgeAppliedEvent(event, failure_error);
 }
 
-bool BinlogReader::AcknowledgeAppliedEvent(const BinlogEvent& event) {
+void BinlogReader::PublishEventFailure(const mygram::utils::Error& error, mygram::utils::Error* failure_error) {
+  SetLastError(error);
+  if (failure_error != nullptr) {
+    *failure_error = error;
+  }
+}
+
+bool BinlogReader::AcknowledgeAppliedEvent(const BinlogEvent& event, mygram::utils::Error* failure_error) {
   if (event.gtid.empty()) {
     return true;
   }
   if (event.type == BinlogEventType::DDL && !event.gtid_continues) {
     auto advanced = UpdateCurrentGTID(event.gtid);
     if (!advanced) {
-      SetLastError(advanced.error());
+      PublishEventFailure(advanced.error(), failure_error);
       return false;
     }
     return true;

@@ -28,6 +28,7 @@ namespace mygramdb::mysql {
  * A function here forwards to the member of the same name. A test that can use a public call does.
  */
 struct BinlogReaderTestAccess {
+  using FailedEvent = BinlogReader::FailedEvent;
   using ProcessingFailureKind = BinlogReader::ProcessingFailureKind;
   using DDLSchemaCheck = BinlogReader::DDLSchemaCheck;
   using PositionEventAction = BinlogReader::PositionEventAction;
@@ -181,6 +182,7 @@ struct BinlogReaderTestAccess {
   static auto& StreamStartupMutex(BinlogReader& reader) { return reader.stream_startup_mutex_; }
   static auto& StartupState(BinlogReader& reader) { return reader.stream_startup_state_; }
   static auto& TableContexts(BinlogReader& reader) { return reader.table_contexts_; }
+  static auto& WorkerFailure(BinlogReader& reader) { return reader.worker_failure_; }
   static auto& WorkerThread(BinlogReader& reader) { return reader.worker_thread_; }
 };
 

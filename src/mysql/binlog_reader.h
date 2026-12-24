@@ -436,6 +436,12 @@ class BinlogReader final : public IBinlogReader {
   /** Recovery class published by reader/worker processing paths. */
   enum class ProcessingFailureKind : uint8_t { kNone = 0, kTransientTransport = 1, kDeterministic = 2 };
 
+  /** An event that failed deterministically, as the repeat limit reports it. */
+  struct FailedEvent {
+    std::string table;           ///< Empty when the event names none or could not be tied to one
+    mygram::utils::Error error;  ///< Success when the failure left no error
+  };
+
   Connection& connection_;                           // Main connection, externally owned; only its settings are used
   std::unique_ptr<Connection> binlog_connection_;    // Dedicated connection for binlog reading (internally owned)
   std::unique_ptr<Connection> metadata_connection_;  // Dedicated connection for metadata queries (internally owned)
@@ -471,8 +477,8 @@ class BinlogReader final : public IBinlogReader {
   // Event queue (using unique_ptr to avoid copying large BinlogEvent objects)
   std::queue<std::unique_ptr<BinlogEvent>> event_queue_;
   mutable std::mutex queue_mutex_;
-  /// Table of the event the worker failed on, empty when it has none; guarded by queue_mutex_.
-  std::optional<std::string> worker_failure_table_;
+  /// The event the worker failed on, until the reader consumes the failure; guarded by queue_mutex_.
+  std::optional<FailedEvent> worker_failure_;
   std::condition_variable queue_cv_;
   std::condition_variable queue_full_cv_;
   std::mutex processing_failure_hook_mutex_;
@@ -604,9 +610,12 @@ class BinlogReader final : public IBinlogReader {
 
   /**
    * @brief Process one queued worker event and update replication position when safe.
+   * @param[out] failure_kind How a failure is recovered
+   * @param[out] failure_error Error published for a deterministic failure
    * @return false when processing failed and reconnect is required
    */
-  bool ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailureKind* failure_kind = nullptr);
+  bool ProcessQueuedEvent(const BinlogEvent& event, ProcessingFailureKind* failure_kind = nullptr,
+                          mygram::utils::Error* failure_error = nullptr);
 
   /**
    * @brief Fail closed for an event type that cannot be decoded safely.
@@ -745,11 +754,9 @@ class BinlogReader final : public IBinlogReader {
   /**
    * @brief Publish the error and the replay obstacle of an event that failed on every retry.
    *
-   * @param worker_table Table of the worker's failed event ("" for none), or nullopt when the reader failed
-   * @param reader_table Table of the reader's failed event, or "" when unknown
+   * The code of the failure is kept, so it does not change between the first failure and the stop.
    */
-  void PublishRepeatLimit(const std::string& applied_gtid, const std::optional<std::string>& worker_table,
-                          const std::string& reader_table);
+  void PublishRepeatLimit(const std::string& applied_gtid, const FailedEvent& failed);
 
   /** Reset processing backoff only when the worker-owned applied position advances. */
   static void ResetProcessingBackoffAfterProgress(const std::string& applied_gtid, std::string& last_recovery_gtid,
@@ -793,8 +800,11 @@ class BinlogReader final : public IBinlogReader {
    */
   bool ReconnectUntilValidated(const std::string& reason, bool silent, int& attempt);
 
+  /** Set the last error and hand it to the caller, as the reader may replace the last error at any time. */
+  void PublishEventFailure(const mygram::utils::Error& error, mygram::utils::Error* failure_error);
+
   /** Advance or stage the applied position for one applied (or snapshot-covered) event. */
-  bool AcknowledgeAppliedEvent(const BinlogEvent& event);
+  bool AcknowledgeAppliedEvent(const BinlogEvent& event, mygram::utils::Error* failure_error);
 
   /**
    * @brief Record a retryable processing failure and stop after repeated replay at one position.
