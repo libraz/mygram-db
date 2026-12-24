@@ -25,6 +25,7 @@ foreach(client_test
     mygramclient_test
     protocol_framing_test
     mygramclient_connection_test
+    mygramclient_validation_test
 )
   add_executable(${client_test} ${client_test}.cpp)
   target_link_libraries(${client_test}
