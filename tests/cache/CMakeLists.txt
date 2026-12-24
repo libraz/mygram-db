@@ -172,6 +172,23 @@ mygramdb_add_split_gtests(query_cache_eviction_test
     QueryCacheTest.RefreshLRUStatsAlwaysUpdated
 )
 
+# Counters of misses, rejections and decompression failures
+add_executable(query_cache_statistics_test
+  query_cache_statistics_test.cpp
+)
+
+target_link_libraries(query_cache_statistics_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+# RESOURCE_LOCK: Prevent parallel execution to avoid cache state conflicts
+gtest_discover_tests(query_cache_statistics_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK cache_state
+)
+
 # CacheManager test
 add_executable(cache_manager_test
   cache_manager_test.cpp
