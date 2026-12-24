@@ -8,6 +8,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <new>
 #include <string>
@@ -121,6 +122,7 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 #include <map>
 #include <memory>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 #include <unordered_map>
 #include <utility>
@@ -859,6 +861,220 @@ TEST_F(ConnectionTeardownTest, ShuttingATransportDownNeedsNoMemory) {
     EndMemoryGone();
     EXPECT_FALSE(threw) << "level " << static_cast<int>(level);
   }
+}
+
+/**
+ * @brief A SYNC whose worker runs out of memory outside the snapshot build is reported, and the process lives on
+ */
+class SyncWorkerAllocationFailureTest : public ::testing::Test {
+ protected:
+  void SetUp() override { UseTable("articles"); }
+
+  void UseTable(const std::string& name) {
+    table_.name = name;
+    table_.config.name = "articles";
+    table_.config.database = "app";
+    table_.config.primary_key = "id";
+    table_.config.text_source.column = "content";
+    table_.index = std::make_unique<index::Index>(2);
+    table_.doc_store = std::make_unique<storage::DocumentStore>();
+    tables_ = {{name, &table_}};
+  }
+
+  void UseSource(const mygramdb::mysql::testing::FakeMysqlServer& source) {
+    config_.mysql.host = "127.0.0.1";
+    config_.mysql.port = source.port();
+    config_.mysql.user = "test";
+    config_.mysql.database = "app";
+  }
+
+  /// Runs a SYNC whose worker throws @p failure with no memory left, and returns SYNC STATUS.
+  template <typename Failure>
+  std::string StatusAfter(const Failure& failure) {
+    server::SyncOperationManager manager(tables_, &config_, nullptr);
+    manager.SetBeforeWorkerStartHookForTest([&failure] {
+      BeginMemoryGone();
+      throw failure;
+    });
+    EXPECT_TRUE(manager.StartSync(table_.name));
+    EXPECT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+    EndMemoryGone();
+    return manager.GetSyncStatus();
+  }
+
+  config::Config config_;
+  server::TableContext table_;
+  std::unordered_map<std::string, server::TableContext*> tables_;
+};
+
+TEST_F(SyncWorkerAllocationFailureTest, AFailureWhoseLogLineCannotBeBuiltIsReported) {
+  const std::string status = StatusAfter(std::bad_alloc());
+  EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
+}
+
+TEST_F(SyncWorkerAllocationFailureTest, AFailureWhoseMessageCannotBeCopiedIsReportedAsOutOfMemory) {
+  const std::string status = StatusAfter(std::runtime_error(std::string(1000, 'x')));
+  EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
+  EXPECT_NE(status.find("error=\"out of memory\""), std::string::npos) << status;
+}
+
+TEST_F(SyncWorkerAllocationFailureTest, AnOutcomeThatCannotBeHandedOverDoesNotEndTheProcess) {
+  mygramdb::mysql::testing::FakeMysqlServer::Session refusing;
+  refusing.login_error = 1045;
+  mygramdb::mysql::testing::FakeMysqlServer source({refusing});
+  UseSource(source);
+  server::SyncOperationManager manager(tables_, &config_, nullptr);
+  std::atomic<int> outcomes{0};
+  manager.SetOutcomeObserver([&outcomes](const server::SyncOutcome&) {
+    ++outcomes;
+    BeginMemoryGone();
+    throw std::bad_alloc();
+  });
+  ASSERT_TRUE(manager.StartSync(table_.name));
+  ASSERT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+  EndMemoryGone();
+  EXPECT_EQ(outcomes.load(), 1);
+}
+
+/// The snapshot query fails after the running reader was stopped, so the worker restarts the reader.
+class SyncReaderRestartAllocationFailureTest : public SyncWorkerAllocationFailureTest {
+ protected:
+  /// Runs a SYNC that calls @p on_start with the number of each start of the reader, and returns SYNC STATUS.
+  template <typename OnStart>
+  std::string StatusAfterRestart(OnStart on_start) {
+    using Row = std::vector<std::optional<std::string>>;
+    mygramdb::mysql::testing::FakeMysqlServer::Session session;
+    session.match = "FROM `app`.`articles`";
+    session.error_code = 1146;
+    session.answers = {{"gtid_mode", {Row{"ON"}}},
+                       {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                       {"IS_NULLABLE", {Row{"NO"}}},
+                       {"gtid_executed", {Row{kAppliedGtid}}}};
+    mygramdb::mysql::testing::FakeMysqlServer source({session});
+    UseSource(source);
+    config_.replication.enable = true;
+    reader_.SetGtidForTest(kAppliedGtid);
+    reader_.SetRunningForTest(true);
+    reader_.SetOnStart([this, on_start] { on_start(++starts_); });
+    server::SyncOperationManager manager(tables_, &config_, &reader_);
+    EXPECT_TRUE(manager.StartSync(table_.name));
+    EXPECT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+    reached_ = g_allowance.exchange(-1) == -1;
+    EndMemoryGone();
+    EXPECT_EQ(reader_.GetCurrentGTID(), kAppliedGtid);
+    return manager.GetSyncStatus();
+  }
+
+  server::MockBinlogReader reader_;
+  int starts_ = 0;
+  bool reached_ = false;  ///< Whether an allocation the test planned to fail was made
+};
+
+TEST_F(SyncReaderRestartAllocationFailureTest, AReaderWithoutTheMemoryToRestartIsReported) {
+  const std::string status = StatusAfterRestart([](int /*start*/) {
+    BeginMemoryGone();
+    throw std::bad_alloc();
+  });
+  EXPECT_GE(starts_, 1) << status;
+  EXPECT_FALSE(reader_.IsRunning());
+  EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
+  EXPECT_NE(status.find("error=\"out of memory\" replication=FAILED"), std::string::npos) << status;
+}
+
+/// Every copy of the failure's message fails in turn. None of them keeps the reader stopped.
+TEST_F(SyncReaderRestartAllocationFailureTest, AMessageThatCannotBeCopiedDoesNotKeepTheReaderStopped) {
+  constexpr size_t kMessageLength = 20000;
+  const std::runtime_error failure(std::string(kMessageLength, 'x'));
+  constexpr int64_t kMaxCopies = 100;
+  int64_t copies = 0;
+  for (reached_ = true; reached_ && copies < kMaxCopies; ++copies) {
+    SCOPED_TRACE("copy " + std::to_string(copies));
+    starts_ = 0;
+    const std::string status = StatusAfterRestart([&failure, copies](int start) {
+      if (start == 1) {
+        g_failing_thread = &t_thread_mark;
+        FailAllocation(StringOfLength(kMessageLength), copies);
+        throw failure;
+      }
+    });
+    EXPECT_EQ(starts_, 2);
+    EXPECT_TRUE(reader_.IsRunning());
+    EXPECT_NE(status.find("status=FAILED"), std::string::npos);
+    EXPECT_EQ(status.find("replication=FAILED"), std::string::npos);
+  }
+  EXPECT_LT(copies, kMaxCopies);
+  // At least the message, its copy for SYNC STATUS and the one for the outcome.
+  EXPECT_GT(copies, 3);
+}
+
+/// Every copy of the table's name fails in turn. The SYNC is refused, or it runs and reports its outcome.
+TEST_F(SyncWorkerAllocationFailureTest, NoCopyOfTheTableNameEndsTheProcess) {
+  mygramdb::mysql::testing::FakeMysqlServer::Session refusing;
+  refusing.login_error = 1045;
+  mygramdb::mysql::testing::FakeMysqlServer source({refusing});
+  UseSource(source);
+  constexpr size_t kNameLength = 30000;
+  UseTable(std::string(kNameLength, 'n'));
+  constexpr int64_t kMaxCopies = 200;
+  int refused = 0;
+  int ran = 0;
+  int64_t copies = 0;
+  for (bool reached = true; reached && copies < kMaxCopies; ++copies) {
+    SCOPED_TRACE("copy " + std::to_string(copies));
+    server::SyncOperationManager manager(tables_, &config_, nullptr);
+    std::atomic<int> outcomes{0};
+    manager.SetOutcomeObserver([&outcomes](const server::SyncOutcome&) { ++outcomes; });
+    bool started = false;
+    FailAllocation(StringOfLength(kNameLength), copies);
+    try {
+      started = manager.StartSync(table_.name).has_value();
+    } catch (const std::bad_alloc&) {
+      // Refused.
+    }
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+    while (started && outcomes == 0 && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    reached = g_allowance.exchange(-1) == -1;
+    EXPECT_EQ(outcomes.load(), started ? 1 : 0);
+    EXPECT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+    EXPECT_FALSE(manager.IsAnySyncing());
+    ++(started ? ran : refused);
+  }
+  EXPECT_LT(copies, kMaxCopies);
+  EXPECT_GT(refused, 0);
+  EXPECT_GT(ran, 1);
+}
+
+using SyncWorkerAllocationFailureDeathTest = SyncWorkerAllocationFailureTest;
+
+TEST_F(SyncWorkerAllocationFailureDeathTest, ASwapThatCannotBeUndoneEndsTheProcess) {
+  const auto sync_with_a_rollback_that_throws = [this] {
+    using Row = std::vector<std::optional<std::string>>;
+    const std::string snapshot_gtid = "ffffffff-0000-0000-0000-000000000001:1-9";
+    mygramdb::mysql::testing::FakeMysqlServer::Session session;
+    session.answers = {{"gtid_mode", {Row{"ON"}}},
+                       {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                       {"IS_NULLABLE", {Row{"NO"}}},
+                       {"gtid_executed", {Row{snapshot_gtid}}},
+                       {"SHOW BINARY LOG STATUS", {Row{snapshot_gtid}}, {"Executed_Gtid_Set"}},
+                       {"FROM `app`.`articles`", {Row{"1", "new text"}}, {"id", "content"}}};
+    mygramdb::mysql::testing::FakeMysqlServer source({session});
+    UseSource(source);
+    config_.replication.enable = true;
+    server::MockBinlogReader reader;
+    reader.SetGtidForTest(kAppliedGtid);
+    reader.SetStartErrorForTest(
+        mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError, "reader could not start"));
+    // The reader was not running, so the only stops are those of the rollback.
+    reader.SetOnStop([] { throw std::bad_alloc(); });
+    server::SyncOperationManager manager(tables_, &config_, &reader);
+    static_cast<void>(manager.StartSync(table_.name));
+    static_cast<void>(manager.WaitForCompletion(/*timeout_sec=*/20));
+    std::fputs(manager.GetSyncStatus().c_str(), stderr);
+    std::_Exit(0);
+  };
+  EXPECT_EXIT(sync_with_a_rollback_that_throws(), ::testing::KilledBySignal(SIGABRT), "");
 }
 
 }  // namespace

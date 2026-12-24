@@ -240,10 +240,14 @@ mygram::utils::Expected<std::string, mygram::utils::Error> SyncOperationManager:
       state.replication_status.clear();
       state.end_time.reset();
 
+      SyncOutcome outcome;
+      outcome.table = table_name;
+      outcome.origin = origin;
       auto& thread_slot = sync_threads_[table_name];
-      thread_slot = std::thread([this, table_name, origin, token = std::move(operation_token)]() mutable {
-        BuildSnapshotAsync(table_name, origin);
-      });
+      thread_slot =
+          std::thread([this, table_name, outcome = std::move(outcome), token = std::move(operation_token)]() mutable {
+            BuildSnapshotAsync(table_name, std::move(outcome));
+          });
     } catch (const std::exception& e) {
       state.is_running = false;
       state.status = "FAILED";

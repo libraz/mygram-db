@@ -401,9 +401,9 @@ class SyncOperationManager {
   /**
    * @brief Build initial data load asynchronously for a table
    * @param table_name Table to synchronize
-   * @param origin Who started the SYNC; copied into its outcome
+   * @param outcome The outcome to report, with its table and origin set. Allocated by the caller, who can still refuse.
    */
-  void BuildSnapshotAsync(const std::string& table_name, SyncOrigin origin);
+  void BuildSnapshotAsync(const std::string& table_name, SyncOutcome outcome);
 
   /**
    * @brief Read one coherent configuration snapshot for a SYNC operation.
