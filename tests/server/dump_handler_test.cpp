@@ -30,6 +30,7 @@
 #include "query/query_parser.h"
 #include "server/handlers/search_handler.h"
 #include "server/operation_coordinator.h"
+#include "server/replication_pause_counter.h"
 #include "server/response_formatter.h"
 #include "server/statistics_service.h"
 #include "server/table_catalog.h"
@@ -38,6 +39,7 @@
 #include "storage/dump_format_v2.h"
 #include "support/cache_insert.h"
 #include "support/deterministic_gate.h"
+#include "support/handler_context.h"
 
 #ifdef USE_MYSQL
 #include "mysql/binlog_reader_interface.h"
@@ -76,20 +78,11 @@ class DumpHandlerTest : public ::testing::Test {
 
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = test_dump_dir_.string(),
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-        .replication_pause_counter = &replication_pause_counter_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-    });
+    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
+        *stats_, config_.get(), test_dump_dir_.string(), dump_load_in_progress_, dump_save_in_progress_,
+        optimization_in_progress_, replication_paused_for_dump_));
+    handler_ctx_->table_catalog = table_catalog_.get();
+    handler_ctx_->replication_pause_counter = &replication_pause_counter_;
 
     // Create handler
     handler_ = std::make_unique<DumpHandler>(*handler_ctx_);
@@ -811,20 +804,11 @@ TEST_F(DumpHandlerTest, SaveLoadRoundTripPreservesAllData) {
 
 TEST_F(DumpHandlerTest, DumpSaveWithNullConfig) {
   // Create handler context with null config
-  HandlerContext null_config_ctx{
-      .table_catalog = table_catalog_.get(),
-      .stats = *stats_,
-      .full_config = nullptr,  // Null config
-      .dump_dir = "/tmp",
-      .dump_load_in_progress = dump_load_in_progress_,
-      .dump_save_in_progress = dump_save_in_progress_,
-      .optimization_in_progress = optimization_in_progress_,
-      .replication_paused_for_dump = replication_paused_for_dump_,
-      .replication_pause_counter = &replication_pause_counter_,
-#ifdef USE_MYSQL
-      .sync_manager = nullptr,
-#endif
-  };
+  auto null_config_ctx = mygramdb::testing::MakeHandlerContext(*stats_, /*full_config=*/nullptr, "/tmp",
+                                                               dump_load_in_progress_, dump_save_in_progress_,
+                                                               optimization_in_progress_, replication_paused_for_dump_);
+  null_config_ctx.table_catalog = table_catalog_.get();
+  null_config_ctx.replication_pause_counter = &replication_pause_counter_;
 
   DumpHandler null_config_handler(null_config_ctx);
 
@@ -1528,19 +1512,12 @@ class DumpHandlerGtidTest : public ::testing::Test {
 
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = test_dump_dir_.string(),
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-        .replication_pause_counter = &replication_pause_counter_,
-        .binlog_reader = mock_binlog_reader_.get(),
-        .sync_manager = nullptr,
-    });
+    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
+        *stats_, config_.get(), test_dump_dir_.string(), dump_load_in_progress_, dump_save_in_progress_,
+        optimization_in_progress_, replication_paused_for_dump_));
+    handler_ctx_->table_catalog = table_catalog_.get();
+    handler_ctx_->replication_pause_counter = &replication_pause_counter_;
+    handler_ctx_->binlog_reader = mock_binlog_reader_.get();
 
     handler_ = std::make_unique<DumpHandler>(*handler_ctx_);
 
@@ -2421,10 +2398,6 @@ TEST_F(DumpHandlerGtidTest, DumpLoadClearsLoadingFlagOnError) {
 
 #ifdef USE_MYSQL
 
-#include "server/replication_pause_counter.h"
-
-namespace mygramdb::server {
-
 /**
  * @brief Direct unit test of a replication-pause counter instance.
  *
@@ -2525,8 +2498,6 @@ TEST(ReplicationPauseCounterTest, UnbalancedReleaseReturnsFalseAndKeepsCounterNo
   EXPECT_FALSE(counter.IsPaused());
 }
 
-}  // namespace mygramdb::server
-
 #endif  // USE_MYSQL
 
 // ============================================================================
@@ -2571,21 +2542,12 @@ class DumpHandlerAsyncTest : public ::testing::Test {
 
     table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
 
-    handler_ctx_ = std::make_unique<HandlerContext>(HandlerContext{
-        .table_catalog = table_catalog_.get(),
-        .stats = *stats_,
-        .full_config = config_.get(),
-        .dump_dir = test_dump_dir_.string(),
-        .dump_load_in_progress = dump_load_in_progress_,
-        .dump_save_in_progress = dump_save_in_progress_,
-        .optimization_in_progress = optimization_in_progress_,
-        .replication_paused_for_dump = replication_paused_for_dump_,
-        .replication_pause_counter = &replication_pause_counter_,
-#ifdef USE_MYSQL
-        .sync_manager = nullptr,
-#endif
-        .dump_progress = dump_progress_.get(),  // Enable async behavior
-    });
+    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
+        *stats_, config_.get(), test_dump_dir_.string(), dump_load_in_progress_, dump_save_in_progress_,
+        optimization_in_progress_, replication_paused_for_dump_));
+    handler_ctx_->table_catalog = table_catalog_.get();
+    handler_ctx_->replication_pause_counter = &replication_pause_counter_;
+    handler_ctx_->dump_progress = dump_progress_.get();  // Enable async behavior
 
     handler_ = std::make_unique<DumpHandler>(*handler_ctx_);
 
