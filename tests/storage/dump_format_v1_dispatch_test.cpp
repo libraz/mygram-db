@@ -143,6 +143,35 @@ TEST(DumpFormatV2Test, DispatchReadsV1File) {
   cleanup();
 }
 
+TEST(DumpFormatV2Test, IndexWithOtherTokenizerSettingsIsRefusedAsAVersionMismatchInBothFormats) {
+  const Config cfg = MakeTestConfig();
+  Index bigram_index(2);
+  DocumentStore documents;
+  const std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> contexts{
+      {"articles", {&bigram_index, &documents}}};
+
+  for (const bool write_v1 : {true, false}) {
+    SCOPED_TRACE(write_v1 ? "V1" : "V2");
+    const auto filepath = TempFilePath("tokenizer_mismatch");
+    ScopedCleanup cleanup(filepath);
+    const auto written = write_v1 ? dump_v1::WriteDumpV1(filepath, "GTID:1", cfg, contexts)
+                                  : WriteDump(filepath, "GTID:1", cfg, contexts);
+    ASSERT_TRUE(written.has_value()) << written.error().message();
+
+    Index trigram_index(3);
+    DocumentStore restored;
+    std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> targets{
+        {"articles", {&trigram_index, &restored}}};
+    std::string gtid;
+    Config loaded_config;
+    const auto result = ReadDump(filepath, gtid, loaded_config, targets);
+
+    ASSERT_FALSE(result.has_value());
+    EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageVersionMismatch);
+    EXPECT_NE(result.error().message().find("ngram_size mismatch"), std::string::npos) << result.error().message();
+  }
+}
+
 TEST(DumpFormatV2Test, V1LoadFailsWhenConfiguredTableIsMissingFromDump) {
   auto filepath = TempFilePath("v1_missing_configured_table");
   ScopedCleanup cleanup(filepath);

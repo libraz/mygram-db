@@ -468,6 +468,10 @@ std::unique_ptr<index::Index> MakeStagedIndex(const index::Index& target) {
 Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream) {
   auto loaded_index = MakeStagedIndex(*pending.index);
   if (auto result = loaded_index->LoadFromStream(index_stream); !result) {
+    // The dump disagrees with the running configuration; it is not damaged.
+    if (result.error().code() == ErrorCode::kStorageVersionMismatch) {
+      return MakeUnexpected(result.error());
+    }
     return MakeUnexpected(
         MakeError(ErrorCode::kStorageDumpReadError, "LoadFromStream failed for index", result.error().message()));
   }
