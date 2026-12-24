@@ -7,6 +7,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
@@ -274,6 +275,77 @@ TEST_F(ResultSorterOrderingTest, ComparatorPartialSortAgreesWithPrecomputedKeys)
   }
 }
 #endif
+
+/**
+ * @brief A column holding every stored type sorts alike on both paths, in both directions
+ *
+ * Integers sort by value whatever their type; values of different kinds sort by the text of their keys.
+ */
+TEST_F(ResultSorterOrderingTest, SmallAndLargeResultSetsAgreeOnAColumnOfEveryStoredType) {
+  const std::vector<FilterValue> values{
+      std::monostate{},
+      false,
+      true,
+      std::numeric_limits<int64_t>::min(),
+      int64_t{-1},
+      int8_t{-1},
+      uint8_t{0},
+      int32_t{0},
+      int16_t{300},
+      uint32_t{70000},
+      std::numeric_limits<int64_t>::max(),
+      static_cast<uint64_t>(std::numeric_limits<int64_t>::max()),
+      static_cast<uint64_t>(std::numeric_limits<int64_t>::max()) + 1,
+      std::numeric_limits<uint64_t>::max(),
+      TimeValue{-3600},
+      TimeValue{3600},
+      -std::numeric_limits<double>::infinity(),
+      -1.5,
+      -0.0,
+      0.0,
+      1e-300,
+      2.5,
+      std::numeric_limits<double>::quiet_NaN(),
+      std::string(),
+      std::string("0"),
+      std::string("09223372036854775808"),
+      std::string("1"),
+      std::string("text"),
+  };
+  std::vector<DocId> docs;
+  for (size_t i = 0; i < kLargeResultCount; ++i) {
+    FilterMap filters;
+    if (i % (values.size() + 1) < values.size()) {
+      filters["c"] = values[i % (values.size() + 1)];
+    }
+    const auto doc_id = doc_store_.AddDocument(std::to_string(i), filters);
+    ASSERT_TRUE(doc_id.has_value());
+    docs.push_back(*doc_id);
+  }
+  const auto sort = [&](std::vector<DocId> input, SortOrder order, uint32_t limit) {
+    Query query;
+    query.type = QueryType::SEARCH;
+    query.table = "test";
+    query.search_text = "test";
+    query.limit = limit;
+    query.order_by = OrderByClause{"c", order};
+    auto result = ResultSorter::SortAndPaginate(input, doc_store_, query);
+    EXPECT_TRUE(result.has_value());
+    return result.has_value() ? *result : std::vector<DocId>{};
+  };
+
+  for (SortOrder order : {SortOrder::ASC, SortOrder::DESC}) {
+    const auto sorted = sort(docs, order, kLargeResultCount);
+    ASSERT_EQ(sorted.size(), kLargeResultCount);
+    for (size_t i = 0; i < sorted.size(); ++i) {
+      for (size_t j = i + 1; j < sorted.size(); ++j) {
+        ASSERT_EQ(sort({sorted[j], sorted[i]}, order, 2).front(), sorted[i]) << i << " and " << j;
+      }
+    }
+    constexpr uint32_t kTopK = 40;
+    EXPECT_EQ(sort(docs, order, kTopK), std::vector<DocId>(sorted.begin(), sorted.begin() + kTopK));
+  }
+}
 
 /**
  * @brief A purely numeric primary key keeps its numeric order on both paths
