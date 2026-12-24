@@ -99,13 +99,14 @@ void* operator new[](size_t size, std::align_val_t alignment, const std::nothrow
   return ::operator new(size, alignment, tag);
 }
 
-void operator delete(void* ptr) noexcept {
+// Not inlined: GCC would see free() on a pointer from operator new and warn of a mismatch.
+[[gnu::noinline]] void operator delete(void* ptr) noexcept {
   std::free(ptr);
 }
 void operator delete[](void* ptr) noexcept {
   std::free(ptr);
 }
-void operator delete(void* ptr, size_t) noexcept {
+[[gnu::noinline]] void operator delete(void* ptr, size_t) noexcept {
   std::free(ptr);
 }
 void operator delete[](void* ptr, size_t) noexcept {

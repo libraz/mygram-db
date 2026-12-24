@@ -94,13 +94,15 @@ void* operator new[](size_t size, const std::nothrow_t& tag) noexcept {
   return ::operator new(size, tag);
 }
 
-void operator delete(void* ptr) noexcept {
+// Not inlined: GCC would see free() on a pointer from operator new, and a read of the
+// header in front of it, and warn of a mismatch and of an access out of bounds.
+[[gnu::noinline]] void operator delete(void* ptr) noexcept {
   TrackedRelease(ptr);
 }
 void operator delete[](void* ptr) noexcept {
   TrackedRelease(ptr);
 }
-void operator delete(void* ptr, size_t) noexcept {
+[[gnu::noinline]] void operator delete(void* ptr, size_t) noexcept {
   TrackedRelease(ptr);
 }
 void operator delete[](void* ptr, size_t) noexcept {
