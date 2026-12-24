@@ -250,7 +250,7 @@ class MygramClientTest : public ::testing::Test {
   void TearDown() override {
     client_.reset();
     if (server_ && server_->IsRunning()) {
-      server_->Stop();
+      EXPECT_TRUE(server_->Stop());
     }
     server_.reset();
   }
@@ -270,26 +270,26 @@ class MygramClientTest : public ::testing::Test {
 
     // Add documents with filters
     // Note: Normalize text before adding to index (server does this on search)
-    doc_store_->AddDocument("1", filters_active);
+    EXPECT_TRUE(doc_store_->AddDocument("1", filters_active));
     std::string text1 = mygram::utils::NormalizeText("Hello world example", true, "keep", true);
     index_->AddDocument(1, text1);
 
-    doc_store_->AddDocument("2", filters_active);
+    EXPECT_TRUE(doc_store_->AddDocument("2", filters_active));
     std::string text2 = mygram::utils::NormalizeText("Hello programming", true, "keep", true);
     index_->AddDocument(2, text2);
 
-    doc_store_->AddDocument("3", filters_inactive);
+    EXPECT_TRUE(doc_store_->AddDocument("3", filters_inactive));
     std::string text3 = mygram::utils::NormalizeText("World news today", true, "keep", true);
     index_->AddDocument(3, text3);
   }
 
   void AddGroupedBooleanTestDocuments() {
     AddTestDocuments();
-    doc_store_->AddDocument("4", {});
+    EXPECT_TRUE(doc_store_->AddDocument("4", {}));
     index_->AddDocument(4, mygram::utils::NormalizeText("alpha xqz", true, "keep", true));
-    doc_store_->AddDocument("5", {});
+    EXPECT_TRUE(doc_store_->AddDocument("5", {}));
     index_->AddDocument(5, mygram::utils::NormalizeText("alpha jkv", true, "keep", true));
-    doc_store_->AddDocument("6", {});
+    EXPECT_TRUE(doc_store_->AddDocument("6", {}));
     index_->AddDocument(6, mygram::utils::NormalizeText("alpha other", true, "keep", true));
   }
 
@@ -653,7 +653,7 @@ TEST_F(MygramClientTest, BasicSearch) {
 
 TEST_F(MygramClientTest, TypedSearchQuotesStandaloneReservedWord) {
   AddTestDocuments();
-  doc_store_->AddDocument("4", {});
+  EXPECT_TRUE(doc_store_->AddDocument("4", {}));
   index_->AddDocument(4, mygram::utils::NormalizeText("FILTER", true, "keep", true));
   ASSERT_TRUE(client_->Connect());
 
@@ -796,7 +796,7 @@ TEST(MygramClientCApiV2Test, RejectsUnsupportedConfigVersion) {
 
 TEST_F(MygramClientTest, SearchCountGetAndFacetAcceptDatabaseQualifiedTableName) {
   client_.reset();
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
   server_.reset();
 
   table_context_.config.name = "test";
@@ -877,12 +877,12 @@ TEST_F(MygramClientTest, ConnectsToIpv6Loopback) {
   EXPECT_TRUE(ipv6_client.Info());
 
   ipv6_client.Disconnect();
-  ipv6_server->Stop();
+  EXPECT_TRUE(ipv6_server->Stop());
 }
 
 TEST_F(MygramClientTest, CApiSearchAndCountAcceptDatabaseQualifiedTableName) {
   client_.reset();
-  server_->Stop();
+  EXPECT_TRUE(server_->Stop());
   server_.reset();
 
   table_context_.config.name = "test";
@@ -1643,7 +1643,7 @@ TEST_F(MygramClientTest, GetDocument) {
 TEST_F(MygramClientTest, GetPreservesStringFilterValuesWithSpaces) {
   storage::FilterMap filters;
   filters["display_name"] = std::string("Alice Smith");
-  doc_store_->AddDocument("space_doc", filters);
+  EXPECT_TRUE(doc_store_->AddDocument("space_doc", filters));
   index_->AddDocument(1, "hello");
 
   ASSERT_TRUE(client_->Connect());
@@ -2640,7 +2640,7 @@ TEST_F(MygramClientTest, CApiSearchEmptyResultSucceeds) {
 TEST_F(MygramClientTest, CApiGetPreservesStringFilterValuesWithSpaces) {
   storage::FilterMap filters;
   filters["display_name"] = std::string("Alice Smith");
-  doc_store_->AddDocument("space_doc", filters);
+  EXPECT_TRUE(doc_store_->AddDocument("space_doc", filters));
   index_->AddDocument(1, "hello");
 
   MygramClientConfig_C config = {};
@@ -2893,15 +2893,15 @@ TEST_F(MygramClientTest, MoveSemantics) {
  */
 TEST_F(MygramClientTest, EmojiInSearch) {
   // Add documents with emojis
-  doc_store_->AddDocument("1", {});
+  EXPECT_TRUE(doc_store_->AddDocument("1", {}));
   std::string text1 = mygram::utils::NormalizeText("Hello😀World", true, "keep", true);
   index_->AddDocument(1, text1);
 
-  doc_store_->AddDocument("2", {});
+  EXPECT_TRUE(doc_store_->AddDocument("2", {}));
   std::string text2 = mygram::utils::NormalizeText("😀🎉👍", true, "keep", true);
   index_->AddDocument(2, text2);
 
-  doc_store_->AddDocument("3", {});
+  EXPECT_TRUE(doc_store_->AddDocument("3", {}));
   std::string text3 = mygram::utils::NormalizeText("Tutorial😀学習", true, "keep", true);
   index_->AddDocument(3, text3);
 
@@ -2922,11 +2922,11 @@ TEST_F(MygramClientTest, EmojiInSearch) {
  */
 TEST_F(MygramClientTest, MultipleEmojisInSearch) {
   // Add documents
-  doc_store_->AddDocument("1", {});
+  EXPECT_TRUE(doc_store_->AddDocument("1", {}));
   std::string text1 = mygram::utils::NormalizeText("😀🎉", true, "keep", true);
   index_->AddDocument(1, text1);
 
-  doc_store_->AddDocument("2", {});
+  EXPECT_TRUE(doc_store_->AddDocument("2", {}));
   std::string text2 = mygram::utils::NormalizeText("😀👍", true, "keep", true);
   index_->AddDocument(2, text2);
 
@@ -2950,11 +2950,11 @@ TEST_F(MygramClientTest, MultipleEmojisInSearch) {
  */
 TEST_F(MygramClientTest, EmojiWithAndSearch) {
   // Add documents
-  doc_store_->AddDocument("1", {});
+  EXPECT_TRUE(doc_store_->AddDocument("1", {}));
   std::string text1 = mygram::utils::NormalizeText("😀ABC", true, "keep", true);
   index_->AddDocument(1, text1);
 
-  doc_store_->AddDocument("2", {});
+  EXPECT_TRUE(doc_store_->AddDocument("2", {}));
   std::string text2 = mygram::utils::NormalizeText("😀XYZ", true, "keep", true);
   index_->AddDocument(2, text2);
 
@@ -2989,7 +2989,7 @@ TEST_F(MygramClientTest, LargeResponseHandling) {
   for (int i = 1; i <= num_docs; i++) {
     storage::FilterMap filters;
     filters["doc_num"] = static_cast<int64_t>(i);
-    doc_store_->AddDocument("doc_" + std::to_string(i), filters);
+    EXPECT_TRUE(doc_store_->AddDocument("doc_" + std::to_string(i), filters));
 
     // Add same search term to all documents so they all match
     std::string text = mygram::utils::NormalizeText("test document " + std::to_string(i), true, "keep", true);
@@ -3462,7 +3462,7 @@ TEST_F(MygramClientTest, RejectsProtocolDelimitersInBareIdentifiers) {
   EXPECT_EQ(sort_result.error().code(), mygram::utils::ErrorCode::kClientInvalidArgument);
 
   options = {};
-  options.filters.push_back({.key = "status' FILTER injected", .op = FilterOp::kEqual, .value = "active"});
+  options.filters.push_back({"status' FILTER injected", FilterOp::kEqual, "active"});
   const auto filter_result = client_->Search("testdb.test", "hello", options);
   ASSERT_FALSE(filter_result);
   EXPECT_EQ(filter_result.error().code(), mygram::utils::ErrorCode::kClientInvalidArgument);
@@ -3627,8 +3627,7 @@ TEST(MygramClientLocaleTest, NumericSearchAndFacetCommandsUseClassicLocaleOnWire
     options.limit = 1234;
     options.offset = 5678;
     options.fuzzy_distance = 2;
-    options.highlight =
-        HighlightOptions{.open_tag = "<b>", .close_tag = "</b>", .snippet_length = 10000, .max_fragments = 100};
+    options.highlight = HighlightOptions{"<b>", "</b>", 10000, 100};
 
     const auto search = client.Search("t", "q", options);
     EXPECT_TRUE(search) << (search ? std::string{} : search.error().message());
@@ -3953,7 +3952,7 @@ TEST_F(MygramClientTest, CApiLastErrorSnapshotIsThreadSafe) {
   std::vector<std::thread> threads;
   threads.reserve(kThreads);
   for (int thread_index = 0; thread_index < kThreads; ++thread_index) {
-    threads.emplace_back([&, thread_index] {
+    threads.emplace_back([&] {
       while (!start.load(std::memory_order_acquire)) {
         std::this_thread::yield();
       }
