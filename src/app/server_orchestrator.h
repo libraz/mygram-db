@@ -350,6 +350,8 @@ class ServerOrchestrator {
   Expected<void, mygram::utils::Error> InitializeBinlogReader();
   Expected<void, mygram::utils::Error> InitializeServers();
   Expected<void, mygram::utils::Error> StartInternal();
+  /// Actions for the components that exist now, shared by Stop() and the startup rollback.
+  ServerShutdownActions BuildShutdownActions();
   void RollbackPartialStartup() noexcept;
   void RegisterRuntimeCallbacks();
   void LogServerReadyOnce();

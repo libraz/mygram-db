@@ -393,36 +393,7 @@ void ServerOrchestrator::LogServerReadyOnce() {
       .Info();
 }
 
-void ServerOrchestrator::RollbackPartialStartup() noexcept {
-  startup_restore_slot_.Release();
-  ServerShutdownActions actions;
-  if (http_server_ && http_server_->IsRunning()) {
-    actions.stop_http_server = [this]() { http_server_->Stop(); };
-  }
-  if (tcp_server_) {
-    actions.stop_tcp_server = [this]() { return tcp_server_->Stop(); };
-  }
-#ifdef USE_MYSQL
-  actions.stop_binlog_reader = MakeBinlogReaderStopAction(binlog_reader_.get());
-  if (mysql_connection_) {
-    actions.close_mysql_connection = [this]() { mysql_connection_->Close(); };
-  }
-#endif
-  (void)StopServerComponentsBestEffort(actions);
-  started_ = false;
-}
-
-Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
-  mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_components").Debug();
-
-  // After Join the loader starts no SYNC; operator SYNCs are refused only once the TCP server stops.
-  if (startup_loader_) {
-    startup_loader_->RequestStop();
-    startup_loader_->Join();
-  }
-  // Still held when the loader stopped before its restore; the TCP server waits for it to drain.
-  startup_restore_slot_.Release();
-
+ServerShutdownActions ServerOrchestrator::BuildShutdownActions() {
   ServerShutdownActions actions;
   if (http_server_ && http_server_->IsRunning()) {
     actions.stop_http_server = [this]() {
@@ -439,8 +410,27 @@ Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
     actions.close_mysql_connection = [this]() { mysql_connection_->Close(); };
   }
 #endif
+  return actions;
+}
 
-  auto stop_result = StopServerComponentsBestEffort(actions);
+void ServerOrchestrator::RollbackPartialStartup() noexcept {
+  startup_restore_slot_.Release();
+  (void)StopServerComponentsBestEffort(BuildShutdownActions());
+  started_ = false;
+}
+
+Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
+  mygram::utils::StructuredLog().Event("server_debug").Field("action", "stopping_components").Debug();
+
+  // After Join the loader starts no SYNC; operator SYNCs are refused only once the TCP server stops.
+  if (startup_loader_) {
+    startup_loader_->RequestStop();
+    startup_loader_->Join();
+  }
+  // Still held when the loader stopped before its restore; the TCP server waits for it to drain.
+  startup_restore_slot_.Release();
+
+  auto stop_result = StopServerComponentsBestEffort(BuildShutdownActions());
 
   // Table contexts will be automatically destroyed
   started_ = false;
