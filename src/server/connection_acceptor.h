@@ -162,6 +162,12 @@ class ConnectionAcceptor {
   bool IsUnixSocket() const { return !unix_socket_path_.empty(); }
 
  private:
+  /// Bind and listen on `config_.unix_socket_path`, replacing only a stale socket. Returns the listening fd.
+  mygram::utils::Expected<int, mygram::utils::Error> OpenUnixListener();
+
+  /// Bind and listen on the first usable address of `config_.host`. Returns the listening fd.
+  mygram::utils::Expected<int, mygram::utils::Error> OpenTcpListener();
+
   /**
    * @brief Accept loop (runs in separate thread)
    */
