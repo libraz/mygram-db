@@ -30,8 +30,9 @@ RUN apt-get update && apt-get install -y \
     && update-alternatives --install /usr/bin/clang-format clang-format /usr/bin/clang-format-18 100 \
     && update-alternatives --install /usr/bin/clang-tidy clang-tidy /usr/bin/clang-tidy-18 100
 
-# Configure ccache
-RUN ccache --set-config=max_size=500M
+# The make targets run the container as the calling user, who has no home directory here
+ENV HOME=/tmp
+ENV CCACHE_MAXSIZE=500M
 
 # Set working directory
 WORKDIR /workspace
