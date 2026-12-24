@@ -34,6 +34,10 @@ namespace {
 
 constexpr auto kOrphanDumpTempMaxAge = std::chrono::hours(1);
 
+void LogComponentInitialized(const char* component) {
+  mygram::utils::StructuredLog().Event("server_component_initialized").Field("component", component).Debug();
+}
+
 }  // namespace
 
 mygram::utils::Expected<std::unique_ptr<ServerLifecycleManager>, mygram::utils::Error> ServerLifecycleManager::Create(
@@ -114,8 +118,6 @@ ServerLifecycleManager::ServerLifecycleManager(
 }
 
 mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifecycleManager::Initialize() {
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
   using mygram::utils::MakeUnexpected;
 
   InitializedComponents components;
@@ -126,39 +128,17 @@ mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifec
   mygram::utils::SweepOrphanDumpTempFiles(dump_dir_,
                                           std::chrono::duration_cast<std::chrono::seconds>(kOrphanDumpTempMaxAge));
 
-  // Step 1: Initialize ThreadPool (no dependencies)
-  {
-    auto thread_pool_result = InitThreadPool();
-    if (!thread_pool_result) {
-      return MakeUnexpected(thread_pool_result.error());
-    }
-    components.thread_pool = std::move(*thread_pool_result);
-    mygram::utils::StructuredLog().Event("server_component_initialized").Field("component", "ThreadPool").Debug();
+  components.thread_pool = InitThreadPool();
+  LogComponentInitialized("ThreadPool");
+
+  components.table_catalog = InitTableCatalog();
+  LogComponentInitialized("TableCatalog");
+
+  components.cache_manager = InitCacheManager();
+  if (components.cache_manager) {
+    LogComponentInitialized("CacheManager");
   }
 
-  // Step 2: Initialize TableCatalog (no dependencies)
-  {
-    auto table_catalog_result = InitTableCatalog();
-    if (!table_catalog_result) {
-      return MakeUnexpected(table_catalog_result.error());
-    }
-    components.table_catalog = std::move(*table_catalog_result);
-    mygram::utils::StructuredLog().Event("server_component_initialized").Field("component", "TableCatalog").Debug();
-  }
-
-  // Step 3: Initialize CacheManager (depends on config)
-  {
-    auto cache_manager_result = InitCacheManager();
-    if (!cache_manager_result) {
-      return MakeUnexpected(cache_manager_result.error());
-    }
-    components.cache_manager = std::move(*cache_manager_result);
-    if (components.cache_manager) {
-      mygram::utils::StructuredLog().Event("server_component_initialized").Field("component", "CacheManager").Debug();
-    }
-  }
-
-  // Step 3.5: Initialize RuntimeVariableManager (depends on config)
   if (full_config_ != nullptr) {
     auto variable_manager_result = config::RuntimeVariableManager::Create(*full_config_);
     if (!variable_manager_result) {
@@ -171,31 +151,19 @@ mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifec
       components.variable_manager->SetCacheManager(components.cache_manager.get());
     }
 
-    mygram::utils::StructuredLog()
-        .Event("server_component_initialized")
-        .Field("component", "RuntimeVariableManager")
-        .Debug();
+    LogComponentInitialized("RuntimeVariableManager");
   }
 
-  // Step 4: Initialize HandlerContext (depends on catalog, cache, variable_manager)
-  {
-    auto handler_context_result = InitHandlerContext(components.table_catalog.get(), components.cache_manager.get(),
-                                                     components.variable_manager.get());
-    if (!handler_context_result) {
-      return MakeUnexpected(handler_context_result.error());
-    }
-    components.handler_context = std::move(*handler_context_result);
-    mygram::utils::StructuredLog().Event("server_component_initialized").Field("component", "HandlerContext").Debug();
-  }
+  components.handler_context = InitHandlerContext(components.table_catalog.get(), components.cache_manager.get(),
+                                                  components.variable_manager.get());
+  LogComponentInitialized("HandlerContext");
 
-  // Step 5: Initialize Handlers (depend on HandlerContext)
   {
     auto handlers_result = InitHandlers(*components.handler_context);
     if (!handlers_result) {
       return MakeUnexpected(handlers_result.error());
     }
 
-    // Move handlers into components
     components.search_handler = std::move(handlers_result->search_handler);
     components.facet_handler = std::move(handlers_result->facet_handler);
     components.document_handler = std::move(handlers_result->document_handler);
@@ -208,10 +176,9 @@ mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifec
 #ifdef USE_MYSQL
     components.sync_handler = std::move(handlers_result->sync_handler);
 #endif
-    mygram::utils::StructuredLog().Event("server_component_initialized").Field("component", "CommandHandlers").Debug();
+    LogComponentInitialized("CommandHandlers");
   }
 
-  // Step 6: Initialize Dispatcher (depends on handlers)
   {
     auto dispatcher_result = InitDispatcher(*components.handler_context, components);
     if (!dispatcher_result) {
@@ -224,38 +191,21 @@ mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifec
         dispatcher->UpdateApiConfig(default_limit, max_query_length);
       });
     }
-    mygram::utils::StructuredLog()
-        .Event("server_component_initialized")
-        .Field("component", "RequestDispatcher")
-        .Debug();
+    LogComponentInitialized("RequestDispatcher");
   }
 
-  // Step 7: Initialize Acceptor (depends on thread pool)
   {
     auto acceptor_result = InitAcceptor();
     if (!acceptor_result) {
       return MakeUnexpected(acceptor_result.error());
     }
     components.acceptor = std::move(*acceptor_result);
-    mygram::utils::StructuredLog()
-        .Event("server_component_initialized")
-        .Field("component", "ConnectionAcceptor")
-        .Debug();
+    LogComponentInitialized("ConnectionAcceptor");
   }
 
-  // Step 8: Initialize Scheduler (depends on catalog)
-  {
-    auto scheduler_result = InitScheduler(components.table_catalog.get());
-    if (!scheduler_result) {
-      return MakeUnexpected(scheduler_result.error());
-    }
-    components.scheduler = std::move(*scheduler_result);
-    if (components.scheduler) {
-      mygram::utils::StructuredLog()
-          .Event("server_component_initialized")
-          .Field("component", "SnapshotScheduler")
-          .Debug();
-    }
+  components.scheduler = InitScheduler(components.table_catalog.get());
+  if (components.scheduler) {
+    LogComponentInitialized("SnapshotScheduler");
   }
 
   mygram::utils::StructuredLog()
@@ -265,8 +215,7 @@ mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifec
   return components;
 }
 
-mygram::utils::Expected<std::unique_ptr<ThreadPool>, mygram::utils::Error> ServerLifecycleManager::InitThreadPool()
-    const {
+std::unique_ptr<ThreadPool> ServerLifecycleManager::InitThreadPool() const {
   const size_t queue_size =
       config_.thread_pool_queue_size > 0 ? static_cast<size_t>(config_.thread_pool_queue_size) : 0;
   mygram::utils::StructuredLog()
@@ -279,16 +228,14 @@ mygram::utils::Expected<std::unique_ptr<ThreadPool>, mygram::utils::Error> Serve
   return pool;
 }
 
-mygram::utils::Expected<std::unique_ptr<TableCatalog>, mygram::utils::Error>
-ServerLifecycleManager::InitTableCatalog() {
+std::unique_ptr<TableCatalog> ServerLifecycleManager::InitTableCatalog() {
   auto catalog = std::make_unique<TableCatalog>(table_contexts_);
   return catalog;
 }
 
-mygram::utils::Expected<std::unique_ptr<cache::CacheManager>, mygram::utils::Error>
-ServerLifecycleManager::InitCacheManager() {
+std::unique_ptr<cache::CacheManager> ServerLifecycleManager::InitCacheManager() {
   if (full_config_ == nullptr) {
-    return std::unique_ptr<cache::CacheManager>(nullptr);
+    return nullptr;
   }
 
   // Build NgramConfigMap from table_contexts for cache invalidation
@@ -304,9 +251,8 @@ ServerLifecycleManager::InitCacheManager() {
   return cache_manager;
 }
 
-mygram::utils::Expected<std::unique_ptr<HandlerContext>, mygram::utils::Error>
-ServerLifecycleManager::InitHandlerContext(TableCatalog* table_catalog, cache::CacheManager* cache_manager,
-                                           config::RuntimeVariableManager* variable_manager) {
+std::unique_ptr<HandlerContext> ServerLifecycleManager::InitHandlerContext(
+    TableCatalog* table_catalog, cache::CacheManager* cache_manager, config::RuntimeVariableManager* variable_manager) {
   // HandlerContext has reference members. Initialize its required references
   // in declaration order, then set the optional dependencies by name.
   HandlerContext context{
@@ -479,23 +425,10 @@ ServerLifecycleManager::InitAcceptor() {
   return acceptor;
 }
 
-mygram::utils::Expected<std::unique_ptr<SnapshotScheduler>, mygram::utils::Error> ServerLifecycleManager::InitScheduler(
-    TableCatalog* table_catalog) {
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
+std::unique_ptr<SnapshotScheduler> ServerLifecycleManager::InitScheduler(TableCatalog* table_catalog) {
   // Scheduler is optional (depends on config)
   if (full_config_ == nullptr || full_config_->dump.interval_sec <= 0) {
-    return std::unique_ptr<SnapshotScheduler>(nullptr);
-  }
-
-  // Precondition: SnapshotScheduler dereferences table_catalog during snapshots,
-  // so we reject construction with a null catalog at the call site rather than
-  // letting it crash later. This replaces the previous null check that was
-  // silently logged inside SnapshotScheduler's constructor.
-  if (table_catalog == nullptr) {
-    return MakeUnexpected(MakeError(ErrorCode::kInternalError, "TableCatalog must not be null for SnapshotScheduler"));
+    return nullptr;
   }
 
   SyncOperationManager* sync_manager = nullptr;

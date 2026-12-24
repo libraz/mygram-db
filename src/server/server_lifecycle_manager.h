@@ -141,11 +141,12 @@ class ServerLifecycleManager {
    * 2. ThreadPool (no dependencies)
    * 3. TableCatalog (no dependencies)
    * 4. CacheManager (depends on config)
-   * 5. HandlerContext (depends on catalog, cache)
-   * 6. Handlers (depend on HandlerContext)
-   * 7. Dispatcher (depends on handlers)
-   * 8. Acceptor (binds/listens, accept loop starts later)
-   * 9. Scheduler (constructed here, started after startup wiring)
+   * 5. RuntimeVariableManager (depends on config, cache)
+   * 6. HandlerContext (depends on catalog, cache, variable manager)
+   * 7. Handlers (depend on HandlerContext)
+   * 8. Dispatcher (depends on handlers)
+   * 9. Acceptor (binds/listens, accept loop starts later)
+   * 10. Scheduler (constructed here, started after startup wiring)
    *
    * @return Expected with initialized components or error
    */
@@ -192,19 +193,17 @@ class ServerLifecycleManager {
   OperationCoordinator* operation_coordinator_;
   InitialDataHooks initial_data_;
 
-  // Initialization steps (each returns Expected<unique_ptr<T>, Error>)
-  mygram::utils::Expected<std::unique_ptr<ThreadPool>, mygram::utils::Error> InitThreadPool() const;
-  mygram::utils::Expected<std::unique_ptr<TableCatalog>, mygram::utils::Error> InitTableCatalog();
-  mygram::utils::Expected<std::unique_ptr<cache::CacheManager>, mygram::utils::Error> InitCacheManager();
-  mygram::utils::Expected<std::unique_ptr<HandlerContext>, mygram::utils::Error> InitHandlerContext(
-      TableCatalog* table_catalog, cache::CacheManager* cache_manager,
-      config::RuntimeVariableManager* variable_manager);
+  // Initialization steps. Those that can fail return Expected.
+  std::unique_ptr<ThreadPool> InitThreadPool() const;
+  std::unique_ptr<TableCatalog> InitTableCatalog();
+  std::unique_ptr<cache::CacheManager> InitCacheManager();
+  std::unique_ptr<HandlerContext> InitHandlerContext(TableCatalog* table_catalog, cache::CacheManager* cache_manager,
+                                                     config::RuntimeVariableManager* variable_manager);
   mygram::utils::Expected<InitializedComponents, mygram::utils::Error> InitHandlers(HandlerContext& handler_context);
   mygram::utils::Expected<std::unique_ptr<RequestDispatcher>, mygram::utils::Error> InitDispatcher(
       HandlerContext& handler_context, const InitializedComponents& handlers);
   mygram::utils::Expected<std::unique_ptr<ConnectionAcceptor>, mygram::utils::Error> InitAcceptor();
-  mygram::utils::Expected<std::unique_ptr<SnapshotScheduler>, mygram::utils::Error> InitScheduler(
-      TableCatalog* table_catalog);
+  std::unique_ptr<SnapshotScheduler> InitScheduler(TableCatalog* table_catalog);
 };
 
 }  // namespace mygramdb::server
