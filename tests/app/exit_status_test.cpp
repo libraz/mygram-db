@@ -5,7 +5,11 @@
 
 #include "app/exit_status.h"
 
+#include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 #include <filesystem>
 #include <fstream>
@@ -17,6 +21,7 @@
 #include "app/surface_descriptor.h"
 #include "support/log_capture.h"
 #include "support/root_skip.h"
+#include "utils/fd_guard.h"
 
 namespace mygramdb::app {
 namespace {
@@ -194,6 +199,29 @@ TEST_F(ProcessExitStatus, ConfigurationTestReportsItsResult) {
     EXPECT_NE(refused.err.find("synonyms.file"), std::string::npos) << mode << refused.err;
   }
   EXPECT_FALSE(std::filesystem::exists(dumps)) << "a configuration test touches no data directory";
+}
+
+TEST_F(ProcessExitStatus, TcpPortInUseExitsOne) {
+  MYGRAMDB_SKIP_AS_ROOT();
+  // Another process on the TCP port.
+  mygramdb::utils::FDGuard occupied(::socket(AF_INET, SOCK_STREAM, 0));
+  ASSERT_GE(occupied.Get(), 0);
+  sockaddr_in address{};
+  address.sin_family = AF_INET;
+  address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  socklen_t length = sizeof(address);
+  ASSERT_EQ(::bind(occupied.Get(), reinterpret_cast<sockaddr*>(&address), length), 0);
+  ASSERT_EQ(::listen(occupied.Get(), 1), 0);
+  ASSERT_EQ(::getsockname(occupied.Get(), reinterpret_cast<sockaddr*>(&address), &length), 0);
+
+  const auto result = RunProcess(
+      {"-c", WriteConfig(Path("dumps"), "",
+                         "api:\n  tcp:\n    bind: 127.0.0.1\n    port: " + std::to_string(ntohs(address.sin_port)) +
+                             "\n  http:\n    enable: false\n")});
+  EXPECT_EQ(result.status, 1);
+  EXPECT_NE(result.log.find("server_startup_failed"), std::string::npos) << result.log;
+  EXPECT_NE(result.log.find("Failed to bind"), std::string::npos) << result.log;
+  EXPECT_EQ(result.log.find("server_listening"), std::string::npos) << result.log;
 }
 
 TEST_F(ProcessExitStatus, FailedServerStartExitsWithTheStatusOfItsStage) {
