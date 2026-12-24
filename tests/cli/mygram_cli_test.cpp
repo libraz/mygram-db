@@ -154,20 +154,6 @@ TEST_F(CliConfigTest, DefaultValues) {
   EXPECT_TRUE(config.socket_path.empty());
 }
 
-TEST_F(CliConfigTest, SocketPathOverride) {
-  Config config;
-  config.socket_path = "/tmp/mygramdb.sock";
-  EXPECT_EQ(config.socket_path, "/tmp/mygramdb.sock");
-}
-
-TEST_F(CliConfigTest, WaitReadyRetrySetsMaxRetries) {
-  Config config;
-  config.wait_ready = true;
-  config.retry_count = kMaxWaitReadyRetries;
-  EXPECT_TRUE(config.wait_ready);
-  EXPECT_EQ(config.retry_count, 100);
-}
-
 TEST_F(CliConfigTest, InteractiveBannerAndPromptUseStderr) {
   Config config;
   MygramClient client(config);
@@ -190,19 +176,11 @@ TEST_F(CliConfigTest, InteractiveBannerAndPromptUseStderr) {
 
 class CliConstantsTest : public ::testing::Test {};
 
-TEST_F(CliConstantsTest, BufferSizeIs64KB) {
-  EXPECT_EQ(kReceiveBufferSize, 65536U);
-}
-
 TEST_F(CliConstantsTest, PrefixLengthsMatchProtocol) {
   // Sanity: each prefix offset corresponds to the documented response prefix.
   EXPECT_EQ(kErrorPrefixLength, std::string("ERROR ").length());
   EXPECT_EQ(kOkSavedPrefixLength, std::string("OK SAVED ").length());
   EXPECT_EQ(kOkLoadedPrefixLength, std::string("OK LOADED ").length());
-}
-
-TEST_F(CliConstantsTest, MaxWaitReadyRetries) {
-  EXPECT_EQ(kMaxWaitReadyRetries, 100);
 }
 
 TEST_F(CliConstantsTest, WaitReadyRetryableResponses) {
@@ -1536,7 +1514,7 @@ TEST_F(CliArgumentParsingTest, WaitReadyFlag) {
   ParseResult result = ParseArguments(2, argv);
   EXPECT_FALSE(result.exit_now);
   EXPECT_TRUE(result.config.wait_ready);
-  EXPECT_EQ(result.config.retry_count, kMaxWaitReadyRetries);
+  EXPECT_EQ(result.config.retry_count, 100);
 }
 
 TEST_F(CliArgumentParsingTest, WaitReadyRespectsExplicitRetryIndependentOfArgumentOrder) {

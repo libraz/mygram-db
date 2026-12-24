@@ -53,7 +53,6 @@ namespace lib = mygramdb::client;
 namespace proto = mygramdb::server::protocol;
 
 // Re-exported protocol constants (also referenced from tests)
-[[maybe_unused]] constexpr size_t kReceiveBufferSize = proto::kDefaultClientRecvBufferSize;
 constexpr size_t kErrorPrefixLength = proto::kErrorPrefixLen;
 constexpr size_t kOkSavedPrefixLength = proto::kOkSavedPrefixLen;
 constexpr size_t kOkLoadedPrefixLength = proto::kOkLoadedPrefixLen;
