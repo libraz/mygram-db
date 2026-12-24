@@ -15,6 +15,9 @@
 
 namespace mygramdb::query {
 
+// Documents read per shared lock. With 400k documents and a scan running, p99 writer wait was
+// 0.30-0.40 ms at 1024 and 0.11-0.20 ms at 128, where the scan took up to twice as long: a
+// smaller chunk trades scan time for a wait that is already below a millisecond.
 inline constexpr size_t kNormalizedSubstringChunkSize = 1024;
 
 /**
