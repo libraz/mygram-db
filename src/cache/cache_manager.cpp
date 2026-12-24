@@ -333,7 +333,7 @@ bool CacheManager::InsertIfPending(PendingInsert&& pending, const query::Query& 
   try {
     promote_status = invalidation_mgr_->PromotePendingCacheEntry(pending.identity_, resolved_key->discriminator);
   } catch (...) {
-    // Promotion allocates the resident compatibility-index node before it
+    // Promotion allocates the resident-index node before it
     // changes the pending metadata. On allocation failure, erase the exact
     // payload without a callback, cancel the still-pending registration, and
     // preserve the exception for the caller.

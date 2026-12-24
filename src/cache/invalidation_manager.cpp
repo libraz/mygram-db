@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <set>
-#include <stdexcept>
 #include <tuple>
 
 #include "cache/query_cache.h"
@@ -51,30 +50,8 @@ size_t EstimateRegistrationBytes(const InvalidationMetadata& metadata) {
 
 InvalidationManager::InvalidationManager(QueryCache* cache) : cache_(cache) {}
 
-void InvalidationManager::RegisterCacheEntry(const CacheKey& key, const CacheMetadata& metadata) {
-  std::unique_lock lock(mutex_);
-
-  const auto existing_resident = resident_identities_.find(key);
-  if (existing_resident != resident_identities_.end()) {
-    UnregisterCacheEntryUnlocked(existing_resident->second);
-  }
-
-  const CacheEntryIdentity identity{key, metadata.entry_generation};
-  UnregisterCacheEntryUnlocked(identity);
-  RegisterCacheEntryUnlocked(identity, metadata, false);
-}
-
 bool InvalidationManager::RegisterPendingCacheEntry(const CacheEntryIdentity& identity, CacheMetadata metadata) {
   std::unique_lock lock(mutex_);
-  if (entry_metadata_.find(identity) != entry_metadata_.end()) {
-    return false;
-  }
-  RegisterCacheEntryUnlocked(identity, std::move(metadata), true);
-  return true;
-}
-
-void InvalidationManager::RegisterCacheEntryUnlocked(const CacheEntryIdentity& identity, CacheMetadata metadata,
-                                                     bool pending) {
   // Store minimal invalidation metadata (table + ngrams + ngram settings)
   InvalidationMetadata inv_meta;
   inv_meta.entry_generation = identity.generation;
@@ -86,11 +63,9 @@ void InvalidationManager::RegisterCacheEntryUnlocked(const CacheEntryIdentity& i
   inv_meta.has_filters = !metadata.filters.empty();
   inv_meta.has_not_terms = metadata.has_not_terms;
   inv_meta.invalidate_on_any_text_change = metadata.invalidate_on_any_text_change;
-  inv_meta.pending = pending;
-  if (pending) {
-    inv_meta.pending_discriminator = std::move(metadata.cache_discriminator);
-    inv_meta.pending_filters = std::move(metadata.filters);
-  }
+  inv_meta.pending = true;
+  inv_meta.pending_discriminator = std::move(metadata.cache_discriminator);
+  inv_meta.pending_filters = std::move(metadata.filters);
   const size_t registration_bytes = EstimateRegistrationBytes(inv_meta);
   // Do not publish a memory charge until every index insertion has succeeded.
   // The rollback guard below can then remove partially-created memberships
@@ -98,7 +73,7 @@ void InvalidationManager::RegisterCacheEntryUnlocked(const CacheEntryIdentity& i
   inv_meta.estimated_bytes = 0;
   const auto [metadata_it, inserted] = entry_metadata_.emplace(identity, std::move(inv_meta));
   if (!inserted) {
-    throw std::logic_error("cache invalidation identity is already registered");
+    return false;
   }
   auto rollback = mygramdb::utils::ScopeGuard([this, &identity]() noexcept { UnregisterCacheEntryUnlocked(identity); });
   RunRegistrationStepHookForTest();
@@ -123,12 +98,6 @@ void InvalidationManager::RegisterCacheEntryUnlocked(const CacheEntryIdentity& i
     RunRegistrationStepHookForTest();
   }
 
-  if (!pending) {
-    RunBeforeResidentIdentityInsertHookForTest();
-    resident_identities_.try_emplace(identity.key, identity);
-    RunRegistrationStepHookForTest();
-  }
-
   // Track per-table ngram settings for O(1) lookup during invalidation
   if (stored_meta.ngram_size > 0) {
     auto settings_key =
@@ -141,6 +110,7 @@ void InvalidationManager::RegisterCacheEntryUnlocked(const CacheEntryIdentity& i
   metadata_it->second.estimated_bytes = registration_bytes;
   estimated_bytes_.fetch_add(registration_bytes, std::memory_order_relaxed);
   rollback.Release();
+  return true;
 }
 
 InvalidationManager::PendingRegistrationStatus InvalidationManager::PromotePendingCacheEntry(
@@ -164,7 +134,7 @@ InvalidationManager::PendingRegistrationStatus InvalidationManager::PromotePendi
     return PendingRegistrationStatus::kResidentConflict;
   }
 
-  // Allocate the compatibility-index node before mutating pending metadata.
+  // Allocate the resident-index node before mutating pending metadata.
   // If allocation throws, the registration remains fully pending and can be
   // cancelled by its owner or retried without losing its invalidation data.
   RunBeforeResidentIdentityInsertHookForTest();
@@ -487,14 +457,6 @@ void InvalidationManager::UnregisterCacheEntryUnlocked(const CacheEntryIdentity&
   estimated_bytes_.fetch_sub(removed_estimate, std::memory_order_relaxed);
 }
 
-void InvalidationManager::UnregisterCacheEntry(const CacheKey& key) {
-  std::unique_lock lock(mutex_);
-  const auto resident_it = resident_identities_.find(key);
-  if (resident_it != resident_identities_.end()) {
-    UnregisterCacheEntryUnlocked(resident_it->second);
-  }
-}
-
 void InvalidationManager::UnregisterCacheEntry(const CacheEntryIdentity& identity) {
   std::unique_lock lock(mutex_);
   UnregisterCacheEntryUnlocked(identity);
@@ -647,7 +609,7 @@ size_t InvalidationManager::DiagnosticMemoryUsage() const {
   account_table_index(table_to_filtered_entry_identities_);
   account_table_index(table_to_text_sensitive_entry_identities_);
 
-  // Resident compatibility lookup used by legacy key-only unregister calls.
+  // Resident identity per key.
   total += resident_identities_.bucket_count() * sizeof(void*);
   total +=
       resident_identities_.size() * (sizeof(CacheKey) + sizeof(CacheEntryIdentity) + sizeof(void*) + sizeof(size_t));

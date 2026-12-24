@@ -87,14 +87,7 @@ class InvalidationManager {
   InvalidationManager(InvalidationManager&&) = delete;
   InvalidationManager& operator=(InvalidationManager&&) = delete;
 
-  /**
-   * @brief Register cache entry with ngrams for invalidation tracking
-   * @param key Cache key
-   * @param metadata Query metadata including ngrams
-   */
-  void RegisterCacheEntry(const CacheKey& key, const CacheMetadata& metadata);
-
-  /** Register a query whose execution is in progress. */
+  /** Register a query whose execution is in progress. Returns false if the identity is already registered. */
   bool RegisterPendingCacheEntry(const CacheEntryIdentity& identity, CacheMetadata metadata);
 
   /** Promote a still-valid pending registration to a resident entry. */
@@ -154,9 +147,8 @@ class InvalidationManager {
    *
    * Called when entry is evicted or explicitly erased from cache.
    *
-   * @param key Resident cache key to unregister
+   * @param identity Resident or pending identity to unregister
    */
-  void UnregisterCacheEntry(const CacheKey& key);
   void UnregisterCacheEntry(const CacheEntryIdentity& identity);
 
   /** Unregister a batch of entry identities under a single mutex acquisition; missing identities are ignored. */
@@ -215,8 +207,8 @@ class InvalidationManager {
   // incarnation of the same canonical key.
   std::unordered_map<CacheEntryIdentity, InvalidationMetadata> entry_metadata_;
 
-  // Compatibility index for legacy key-only unregister APIs. It contains
-  // residents only; pending registrations are always addressed by identity.
+  // The resident generation of each key. Promotion refuses a second one; pending
+  // registrations are not listed here.
   std::unordered_map<CacheKey, CacheEntryIdentity> resident_identities_;
 
   // Reverse index: table -> set of resident and pending entry identities.
@@ -255,11 +247,10 @@ class InvalidationManager {
 
   /**
    * @brief Internal helper: unregister cache entry without locking
-   * @param key Resident cache key to unregister
+   * @param identity Resident or pending identity to unregister
    * @note Assumes mutex_ is already held by caller
    */
   void UnregisterCacheEntryUnlocked(const CacheEntryIdentity& identity);
-  void RegisterCacheEntryUnlocked(const CacheEntryIdentity& identity, CacheMetadata metadata, bool pending);
   void RunRegistrationStepHookForTest();
   void RunBeforeResidentIdentityInsertHookForTest();
 
