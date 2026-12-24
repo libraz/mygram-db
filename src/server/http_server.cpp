@@ -34,7 +34,6 @@ constexpr auto kHttpServerReadyTimeout = std::chrono::seconds(5);
 
 using mygram::utils::Error;
 using mygram::utils::ErrorCode;
-using mygram::utils::Expected;
 using mygram::utils::MakeError;
 using mygram::utils::MakeUnexpected;
 
@@ -165,8 +164,6 @@ int HttpStatusForError(const Error& error) {
 }
 
 }  // namespace
-
-using storage::DocId;
 
 HttpServer::HttpServer(HttpServerConfig config, std::unordered_map<std::string, TableContext*> table_contexts,
                        const config::Config* full_config, mysql::IBinlogReader* binlog_reader,
@@ -536,10 +533,6 @@ void HttpServer::SetupCors() {
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
   EnsureStandaloneRateLimiter();
 
   std::unique_lock<std::mutex> lifecycle_lock(lifecycle_mutex_);
