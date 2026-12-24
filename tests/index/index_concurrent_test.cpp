@@ -375,14 +375,9 @@ TEST(IndexConcurrentTest, ConcurrentOptimizeExclusion) {
 /**
  * @brief Test OPTIMIZE with concurrent document additions
  *
- * This test verifies that OptimizeInBatches properly blocks concurrent writes
- * using exclusive locking. The optimization acquires an exclusive lock that
- * blocks all Add/Update/Remove operations during the optimization process,
- * ensuring thread safety.
- *
- * NOTE: Due to the exclusive lock, additions will be blocked during optimization
- * and will only complete after optimization finishes. This is the intended behavior
- * to prevent race conditions.
+ * Writes go on while posting lists are cloned; only the short publish step of a
+ * batch excludes them. A term that changed meanwhile keeps its live posting
+ * list, so no added document is lost.
  */
 TEST(IndexConcurrentTest, OptimizeWithConcurrentAdditions) {
   Index index(1);
@@ -425,15 +420,10 @@ TEST(IndexConcurrentTest, OptimizeWithConcurrentAdditions) {
   EXPECT_EQ(results_abc.size(), 5000);
 
   auto results_xyz = index.SearchAnd({"x"});
-  // With exclusive locking, all 200 additions complete after optimization finishes
-  // (2 threads * 100 additions each = 200 total)
+  // 2 threads * 100 additions each
   EXPECT_EQ(results_xyz.size(), 200);
 
-  // Note: additions_during_optimize may vary depending on optimization speed.
-  // With exclusive locking, AddDocument calls are properly synchronized and
-  // no race conditions occur. The counter just tracks timing of thread execution.
-  // What matters is that all 200 documents are safely added without crashes.
-  (void)additions_during_optimize;  // Timing-dependent, not critical for correctness
+  (void)additions_during_optimize;  // Depends on timing, so it is not checked
 }
 
 /**

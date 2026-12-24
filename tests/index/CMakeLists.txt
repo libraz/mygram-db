@@ -287,10 +287,20 @@ else()
   )
 endif()
 
-# Load tests: RemoveDuring* tests (80+ seconds each) and PerformanceComparison (benchmark)
+# These hold the optimization open through a test hook, so they need no large index
+gtest_discover_tests(optimize_concurrency_test
+  TEST_FILTER "*RemoveDuring*"
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    LABELS "CONCURRENCY"
+    RESOURCE_LOCK optimize_concurrent_lock
+)
+
+# Load test: PerformanceComparison (benchmark)
 gtest_discover_tests(optimize_concurrency_test
   TEST_PREFIX "OptimizeConcurrencyLoad."
-  TEST_FILTER "*RemoveDuring*:*PerformanceComparison*"
+  TEST_FILTER "*PerformanceComparison*"
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
   PROPERTIES
