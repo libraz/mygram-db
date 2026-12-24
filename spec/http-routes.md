@@ -159,9 +159,9 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 | 400 | Bad `sort` | `kQueryInvalidSort` (3007) | `ParseSortFromJson`, `src/server/http_server.cpp` |
 | 400 | Bad `highlight` / `fuzzy` | `kQuerySyntaxError` (3000) | `ParseHighlightFromJson` / `ParseFuzzyFromJson`, `src/server/http_server.cpp` |
 | 400 | `HIGHLIGHT` requested but normalized text storage is off | `kNotImplemented` (4) | `HttpServer::HandleSearch`, `src/server/http_server.cpp` |
-| 400 | `sort._score` with BM25 disabled | `kQueryInvalidSort` (3007) | `src/server/search_pipeline.cpp` |
-| 400 | `sort._score` with normalized text storage off | `kNotImplemented` (4) | `src/server/search_pipeline.cpp` |
-| 404 | `sort._score` when the table's index or BM25 statistics are missing | `kTableNotFound` (4007) | `src/server/search_pipeline.cpp` |
+| 400 | `sort._score` with BM25 disabled | `kQueryInvalidSort` (3007) | `src/server/search_ordering.cpp` |
+| 400 | `sort._score` with normalized text storage off | `kNotImplemented` (4) | `src/server/search_ordering.cpp` |
+| 404 | `sort._score` when the table's index or BM25 statistics are missing | `kTableNotFound` (4007) | `src/server/search_ordering.cpp` |
 | 400 | Any other pipeline / sorter error | error's own code | `src/server/search_pipeline.cpp` |
 | 404 | Table not resolvable, including a bare name under multi-database configuration | `kTableNotFound` (4007) | `src/server/http_server.cpp` |
 | 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) | `src/server/http_server.cpp` |

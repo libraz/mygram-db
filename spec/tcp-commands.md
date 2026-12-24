@@ -464,8 +464,8 @@ cache hit (`src/server/response_formatter.cpp`, `src/server/handlers/search_hand
 | A `SYNC` gates reads of this table | `ERROR 6029 Table '<database>.<table>' is synchronizing, please try again later` | `src/server/handlers/command_handler.cpp` |
 | Configured table has no initial data yet | `ERROR 6029 Table '<database>.<table>' has no initial data yet, please try again later` | `src/server/handlers/command_handler.cpp` |
 | `HIGHLIGHT` when normalized text is unavailable in the document store | `ERROR 4 HIGHLIGHT requires normalized text in the document store. memory.verify_text controls substring post-filtering only; it does not enable text retention.` | `src/server/handlers/search_handler.cpp` |
-| `SORT _score` with BM25 disabled | `ERROR 3007 SORT _score requires BM25 to be enabled in configuration` | `src/server/search_pipeline.cpp` |
-| `SORT _score` when normalized text is unavailable in the document store | `ERROR 4 SORT _score requires normalized text in the document store. memory.verify_text controls substring post-filtering only; it does not enable text retention.` | `src/server/search_pipeline.cpp` |
+| `SORT _score` with BM25 disabled | `ERROR 3007 SORT _score requires BM25 to be enabled in configuration` | `src/server/search_ordering.cpp` |
+| `SORT _score` when normalized text is unavailable in the document store | `ERROR 4 SORT _score requires normalized text in the document store. memory.verify_text controls substring post-filtering only; it does not enable text retention.` | `src/server/search_ordering.cpp` |
 | `SORT <col>` where `<col>` is neither a filter column of the resolved table nor its primary key | `ERROR 3007 Sort column '<col>' not found. Column does not exist as filter column or primary key. Check column name spelling.` | `ResultSorter::SortAndPaginate` (`src/query/result_sorter.cpp`) |
 | Index or document store unavailable | `ERROR 5 Index not available` / `ERROR 5 Document store not available` | `src/server/handlers/search_handler.cpp` |
 | A search term too short to produce n-grams, when normalized text is unavailable for substring fallback | `ERROR 4000 Query term is too short for n-gram search and requires normalized text for substring fallback. memory.verify_text controls substring post-filtering only; it does not enable text retention.` | `src/server/search_pipeline.cpp` |
@@ -479,7 +479,7 @@ served by `ResultSorter::PrimaryKeyOrderPage` (`src/query/result_sorter.cpp`), w
 only the matches whose primary key is out of document-id order and merges them with the
 rest. The page is the one the general sorter would return. When a primary key cannot be
 read (a concurrent delete), the request falls back to the general sorter
-(`SortAndPaginateResults`, `src/server/search_pipeline.cpp`).
+(`SortAndPaginateResults`, `src/server/search_ordering.cpp`).
 
 A primary key that reads as an integer sorts by its numeric value; every other key sorts by its
 bytes. A key reads as an integer when it is an optional `-` followed only by decimal digits and its
@@ -491,7 +491,7 @@ integers precede non-negative ones, which compare with string keys by their 20-d
 form (`src/query/result_sorter.cpp`).
 
 **The sort-column check is result-set dependent.** `SortAndPaginateResults`
-(`src/server/search_pipeline.cpp`) routes every `SEARCH` sorted by another column through
+(`src/server/search_ordering.cpp`) routes every `SEARCH` sorted by another column through
 `ResultSorter::SortAndPaginate` (`src/query/result_sorter.cpp`), which returns an empty page
 before validating the column when the result set is empty. The same misspelled sort column
 therefore answers `OK RESULTS 0` on a query that matches nothing and `ERROR 3007` on a query
