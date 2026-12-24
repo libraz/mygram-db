@@ -607,15 +607,6 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigForValidationWit
     const std::string& path, const std::string& custom_schema);
 
 /**
- * @brief Load configuration from YAML file (legacy compatibility)
- *
- * @param path Path to YAML configuration file
- * @return Expected<Config, Error> with configuration or error
- * @deprecated Use LoadConfig() which auto-detects format
- */
-mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigYaml(const std::string& path);
-
-/**
  * @brief Load configuration from JSON file
  *
  * @param path Path to JSON configuration file

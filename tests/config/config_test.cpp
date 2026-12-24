@@ -730,30 +730,6 @@ TEST(ConfigTest, JSONConfigWithUnknownKeys) {
 }
 
 /**
- * @brief Test LoadConfigYaml legacy function
- */
-TEST(ConfigTest, LoadConfigYamlLegacy) {
-  std::ofstream f("legacy.yaml");
-  f << "mysql:\n";
-  f << "  host: localhost\n";
-  f << "  user: legacy_user\n";
-  f << "  password: pass\n";
-  f << "  database: testdb\n";
-  f << "replication:\n";
-  f << "  enable: false\n";
-  f << "tables:\n";
-  f << "  - name: test\n";
-  f << "    text_source:\n";
-  f << "      column: text\n";
-  f.close();
-
-  auto config_result = LoadConfigYaml("legacy.yaml");
-  ASSERT_TRUE(config_result) << "Failed to load config: " << config_result.error().to_string();
-  Config config = *config_result;
-  EXPECT_EQ(config.mysql.user, "legacy_user");
-}
-
-/**
  * @brief Test LoadConfigJson function
  */
 TEST(ConfigTest, LoadConfigJsonFunction) {

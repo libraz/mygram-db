@@ -231,10 +231,6 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::
 
 }  // namespace
 
-mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigYaml(const std::string& path) {
-  return LoadYamlConfig(path, "", false);
-}
-
 mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigJson(const std::string& path,
                                                                      const std::string& schema_path) {
   auto custom_schema = ReadCustomSchema(schema_path);
