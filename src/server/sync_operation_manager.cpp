@@ -780,7 +780,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
   std::unique_ptr<index::Index> candidate_index;
   std::unique_ptr<storage::DocumentStore> candidate_doc_store;
   bool live_state_swapped = false;
-  bool replay_watermark_published = false;
+  bool replication_handed_off = false;
   bool reader_repositioned = false;
   uint64_t previous_bm25_total_length = 0;
   uint64_t previous_bm25_doc_count = 0;
@@ -809,6 +809,43 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
       replication_pause_scope->Release();
     }
   });
+
+  // Puts the reader back to its pre-SYNC position and state. Returns why it could not restart, if it could not.
+  const auto restore_reader = [&](const std::string& restart_reason) -> std::optional<std::string> {
+    if (!replication_was_running) {
+      if (reader_repositioned) {
+        reader->SetCurrentGTID(saved_gtid);
+      }
+      return std::nullopt;
+    }
+    auto restarted = RestartReplicationFromGtid(reader, saved_gtid, table_name, restart_reason);
+    if (!restarted) {
+      return restarted.error().message();
+    }
+    return std::nullopt;
+  };
+  // Swaps the previous live state back and restores the reader to the position that state was applied up to.
+  const auto roll_back_swap = [&](const std::string& restart_reason) -> std::optional<std::string> {
+    if (replication_handed_off) {
+      reader->Stop();
+    }
+    {
+      std::unique_lock<std::shared_mutex> generation_lock(*live_ctx->generation_mutex);
+      live_ctx->index->ReplaceWithLoaded(*candidate_index);
+      live_ctx->doc_store->ReplaceWithLoaded(*candidate_doc_store);
+      live_ctx->bm25_stats.SetCorpusStats(previous_bm25_total_length, previous_bm25_doc_count);
+      std::lock_guard<std::mutex> replay_lock(live_ctx->replay_watermark->mutex);
+      live_ctx->replay_watermark->snapshot_gtid.clear();
+    }
+    live_state_swapped = false;
+    update_state([](SyncState& state) { state.replication_status.clear(); });
+    // Searches during the hand-off may have cached results computed from the discarded snapshot.
+    auto* rollback_cache = cache_manager_.load(std::memory_order_acquire);
+    if (rollback_cache != nullptr) {
+      rollback_cache->ClearTable(table_name);
+    }
+    return restore_reader(restart_reason);
+  };
 
   try {
     if (before_worker_start_hook_) {
@@ -1060,7 +1097,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         ctx->doc_store->ReplaceWithLoaded(*candidate_doc_store);
         ctx->bm25_stats.SetCorpusStats(candidate_total_length, candidate_doc_count);
       }
-      replay_watermark_published = current_config->replication.enable && reader != nullptr && !gtid.empty();
+      replication_handed_off = current_config->replication.enable && reader != nullptr;
       live_state_swapped = true;
 
       // Restart from the drained pre-SYNC position when the shared reader was
@@ -1094,42 +1131,6 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
                    "synced to pick up what that interval wrote")
             .Warn();
       }
-      const bool replication_handed_off = current_config->replication.enable && reader != nullptr;
-      // Swap the previous live state back and leave the reader at the position
-      // that state was applied up to. Returns why replication could not restart, if it could not.
-      const auto roll_back_swap = [&](const std::string& restart_reason) -> std::optional<std::string> {
-        if (replication_handed_off) {
-          reader->Stop();
-        }
-        {
-          std::unique_lock<std::shared_mutex> generation_lock(*ctx->generation_mutex);
-          ctx->index->ReplaceWithLoaded(*candidate_index);
-          ctx->doc_store->ReplaceWithLoaded(*candidate_doc_store);
-          ctx->bm25_stats.SetCorpusStats(previous_bm25_total_length, previous_bm25_doc_count);
-          std::lock_guard<std::mutex> replay_lock(ctx->replay_watermark->mutex);
-          ctx->replay_watermark->snapshot_gtid.clear();
-        }
-        replay_watermark_published = false;
-        live_state_swapped = false;
-        update_state([](SyncState& state) { state.replication_status.clear(); });
-        // Searches during the hand-off may have cached results computed from the discarded snapshot.
-        auto* rollback_cache = cache_manager_.load(std::memory_order_acquire);
-        if (rollback_cache != nullptr) {
-          rollback_cache->ClearTable(table_name);
-        }
-        if (!replication_handed_off) {
-          return std::nullopt;
-        }
-        if (!replication_was_running) {
-          reader->SetCurrentGTID(saved_gtid);
-          return std::nullopt;
-        }
-        auto rollback_restart = RestartReplicationFromGtid(reader, saved_gtid, table_name, restart_reason);
-        if (!rollback_restart) {
-          return rollback_restart.error().message();
-        }
-        return std::nullopt;
-      };
       const auto publish_cancelled_after_rollback = [&](const std::optional<std::string>& restart_error) {
         const bool shutting_down = shutdown_requested_.load(std::memory_order_acquire);
         publish_cancelled(shutting_down, restart_error);
@@ -1208,7 +1209,6 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
           std::lock_guard<std::mutex> replay_lock(ctx->replay_watermark->mutex);
           ctx->replay_watermark->snapshot_gtid.clear();
         }
-        replay_watermark_published = false;
         update_state([](SyncState& state) { state.replication_status = "STARTED"; });
         mygram::utils::StructuredLog()
             .Event("sync_completed")
@@ -1315,39 +1315,12 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
   } catch (const std::exception& e) {
     std::string error_msg = e.what();
 
-    if (live_state_swapped && live_ctx != nullptr && candidate_index && candidate_doc_store) {
-      if (reader != nullptr) {
-        reader->Stop();
-      }
-      {
-        std::unique_lock<std::shared_mutex> generation_lock(*live_ctx->generation_mutex);
-        live_ctx->index->ReplaceWithLoaded(*candidate_index);
-        live_ctx->doc_store->ReplaceWithLoaded(*candidate_doc_store);
-        live_ctx->bm25_stats.SetCorpusStats(previous_bm25_total_length, previous_bm25_doc_count);
-        std::lock_guard<std::mutex> replay_lock(live_ctx->replay_watermark->mutex);
-        live_ctx->replay_watermark->snapshot_gtid.clear();
-      }
-      live_state_swapped = false;
+    // Restore the pre-SYNC state first: the terminal state reports how that went.
+    const auto restart_error = live_state_swapped ? roll_back_swap("sync_exception") : restore_reader("sync_exception");
+    if (restart_error.has_value()) {
+      error_msg += "; replication restart failed: " + *restart_error;
     }
-    if (replay_watermark_published && live_ctx != nullptr && live_ctx->replay_watermark != nullptr) {
-      std::lock_guard<std::mutex> replay_lock(live_ctx->replay_watermark->mutex);
-      live_ctx->replay_watermark->snapshot_gtid.clear();
-      replay_watermark_published = false;
-    }
-
-    // Restore the pre-SYNC position first: the terminal state reports how that went.
-    if (!replication_was_running && reader_repositioned && reader != nullptr) {
-      reader->SetCurrentGTID(saved_gtid);
-    }
-    bool restart_failed = false;
-    if (replication_was_running) {
-      auto restart_result = RestartReplicationFromGtid(reader, saved_gtid, table_name, "sync_exception");
-      if (!restart_result) {
-        restart_failed = true;
-        error_msg += "; replication restart failed: " + restart_result.error().message();
-      }
-    }
-    publish_failure(ErrorCode::kInternalError, error_msg, restart_failed);
+    publish_failure(ErrorCode::kInternalError, error_msg, restart_error.has_value());
     mygram::utils::StructuredLog()
         .Event("sync_exception")
         .Field(log_fields::kFieldTable, table_name)

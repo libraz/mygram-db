@@ -15,10 +15,14 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
+#include "cache/cache_key.h"
+#include "cache/cache_manager.h"
 #include "config/config.h"
 #include "index/index.h"
 #include "mysql/binlog_reader_interface.h"
@@ -28,6 +32,7 @@
 #include "server/sync_operation_manager.h"
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
+#include "support/cache_insert.h"
 #include "utils/error.h"
 #include "utils/expected.h"
 
@@ -611,6 +616,69 @@ TEST_F(SyncCancelReplicationTest, StopDuringCatchupWaitCancelsInsteadOfCompletin
   EXPECT_EQ(mock_reader_->GetCurrentGTID(), saved);
   EXPECT_EQ(table_contexts_[table]->doc_store->Size(), 0U) << "the previous (empty) live table must be restored";
   manager.reset();
+}
+
+/**
+ * @brief A worker that throws after publishing the snapshot leaves neither it nor results computed from it
+ */
+TEST_F(SyncCancelReplicationTest, AnExceptionAfterTheSwapDropsTheResultsCachedFromTheSnapshot) {
+  using Server = mysql::testing::FakeMysqlServer;
+  using Row = std::vector<std::optional<std::string>>;
+  Server::Session session;
+  session.answers = {
+      {"gtid_mode", {Row{"ON"}}},
+      {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+      {"IS_NULLABLE", {Row{"NO"}}},
+      {"gtid_executed", {Row{"00000000-0000-0000-0000-000000000001:1-9"}}},
+      {"SHOW BINARY LOG STATUS", {Row{"00000000-0000-0000-0000-000000000001:1-9"}}, {"Executed_Gtid_Set"}},
+      {"FROM `app`.`test_table`", {Row{"1", "new text"}, Row{"2", "new text"}}, {"id", "content"}}};
+  Server server({session});
+  config_->mysql.host = "127.0.0.1";
+  config_->mysql.port = server.port();
+  config_->mysql.password.clear();
+
+  auto& live = *table_contexts_["test_table"];
+  live.config.database = "app";
+  live.config.text_source.column = "content";
+  ASSERT_TRUE(live.doc_store->AddDocument("old"));
+
+  config::CacheConfig cache_config;
+  cache_config.enabled = true;
+  cache::CacheManager cache(cache_config, {{"test_table", cache::NgramConfig{2, 1, true}}});
+  query::Query query;
+  query.type = query::QueryType::SEARCH;
+  query.table = "test_table";
+  query.search_text = "new";
+  const auto key = cache::CacheKeyGenerator::Generate("new");
+  query.cache_key = std::make_pair(key.hash_high, key.hash_low);
+  query.cache_key_discriminator = "new";
+  query.cache_key_is_canonical = true;
+
+  const std::string saved = "00000000-0000-0000-0000-000000000001:1-5";
+  mock_reader_->SetRunning(true);
+  mock_reader_->SetGtid(saved);
+  size_t size_after_swap = 0;
+  bool cached = false;
+  mock_reader_->SetOnNextStart([&]() {
+    size_after_swap = live.doc_store->Size();
+    cached = mygramdb::testing::InsertCacheEntry(cache, query, {1, 2}, {"ne", "ew"}, 15.0, 2, 1, true);
+    throw std::runtime_error("reader could not start");
+  });
+
+  SyncOperationManager manager(table_contexts_ptrs_, config_.get(), mock_reader_.get(), nullptr, &cache);
+  ASSERT_TRUE(manager.StartSync("test_table"));
+  ASSERT_TRUE(manager.WaitForCompletion(20));
+
+  const std::string status = manager.GetSyncStatus();
+  ASSERT_EQ(size_after_swap, 2U) << status;
+  ASSERT_TRUE(cached);
+  EXPECT_NE(status.find("status=FAILED"), std::string::npos) << status;
+  EXPECT_NE(status.find("reader could not start"), std::string::npos) << status;
+  EXPECT_FALSE(cache.Lookup(query).has_value());
+  EXPECT_TRUE(live.doc_store->GetDocId("old").has_value());
+  EXPECT_EQ(live.doc_store->Size(), 1U);
+  EXPECT_TRUE(mock_reader_->IsRunning());
+  EXPECT_EQ(mock_reader_->GetCurrentGTID(), saved);
 }
 
 }  // namespace
