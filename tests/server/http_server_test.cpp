@@ -170,6 +170,8 @@ TEST_F(HttpServerStartupTest, StartOnOccupiedPortReturnsError) {
 
   // Verify error message mentions the bind failure
   const auto& error = result.error();
+  EXPECT_EQ(error.code(), mygram::utils::ErrorCode::kNetworkBindFailed);
+  EXPECT_NE(error.to_string().find("Bind failed (6000)"), std::string::npos) << error.to_string();
   EXPECT_TRUE(error.message().find("Failed to bind") != std::string::npos)
       << "Error should mention bind failure, got: " << error.message();
 

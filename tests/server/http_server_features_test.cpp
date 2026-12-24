@@ -396,6 +396,7 @@ TEST_F(HttpServerTest, SharedRateLimiterControlsHttpRequests) {
   auto second = client.Get("/info");
   ASSERT_TRUE(second);
   EXPECT_EQ(second->status, 429);
+  EXPECT_EQ(json::parse(second->body).at("error_code"), static_cast<int>(mygram::utils::ErrorCode::kServerBusy));
   EXPECT_EQ(stats.GetRequestsDeniedRateLimitHttp(), 1U);
 }
 

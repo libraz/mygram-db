@@ -391,6 +391,18 @@ TEST_F(ConnectionAcceptorTcpTest, DestructorStopsAcceptor) {
   EXPECT_GT(port, 0);
 }
 
+TEST_F(ConnectionAcceptorTcpTest, PortInUseIsABindFailure) {
+  ConnectionAcceptor first(MakeConfig(0));
+  ASSERT_TRUE(first.Start().has_value());
+
+  ConnectionAcceptor second(MakeConfig(first.GetPort()));
+  const auto result = second.Start();
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kNetworkBindFailed);
+  EXPECT_NE(result.error().to_string().find("Bind failed (6000)"), std::string::npos) << result.error().to_string();
+  EXPECT_FALSE(second.IsRunning());
+}
+
 // --- Bind address variants ---
 
 TEST_F(ConnectionAcceptorTcpTest, BindToAllInterfaces) {

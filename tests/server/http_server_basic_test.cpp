@@ -751,6 +751,7 @@ TEST_F(HttpServerTest, RejectsRequestsDuringLoading) {
   auto body = json::parse(res->body);
   EXPECT_TRUE(body.contains("error"));
   EXPECT_TRUE(body["error"].get<std::string>().find("loading") != std::string::npos);
+  EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kServerLoading));
 
   // Test GET during loading - should also return 503
   res = client.Get("/tables/test/article_1");
@@ -759,6 +760,7 @@ TEST_F(HttpServerTest, RejectsRequestsDuringLoading) {
   body = json::parse(res->body);
   EXPECT_TRUE(body.contains("error"));
   EXPECT_TRUE(body["error"].get<std::string>().find("loading") != std::string::npos);
+  EXPECT_EQ(body["error_code"], static_cast<int>(mygram::utils::ErrorCode::kServerLoading));
 
   // Both parsed, so both were counted before the refusal.
   EXPECT_EQ(server.GetStats().GetCommandCount(query::QueryType::SEARCH), 2U);
