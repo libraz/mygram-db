@@ -152,7 +152,6 @@ GitHub Actions workflow uses GitHub Actions cache for Docker layers to speed up 
 - `Dockerfile.rpmbuild` - Docker image for RPM build environment
 - `mygramdb.spec` - RPM specification file
 - `test-rpm-build.sh` - Local build and test script (multi-arch support)
-- `build-rpm.sh` - Legacy single-arch script (deprecated)
 - `README.md` - This file
 
 ## Package Contents
