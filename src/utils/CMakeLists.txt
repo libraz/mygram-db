@@ -2,6 +2,7 @@ add_library(mygramdb_utils STATIC
   atomic_file_writer.cpp
   edit_distance.cpp
   string_utils.cpp
+  ngram_sets.cpp
   network_utils.cpp
   memory_utils.cpp
   daemon_utils.cpp

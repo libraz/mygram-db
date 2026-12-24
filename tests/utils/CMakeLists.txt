@@ -12,6 +12,20 @@ gtest_discover_tests(string_utils_test
   DISCOVERY_TIMEOUT 30
 )
 
+add_executable(ngram_sets_test
+  ngram_sets_test.cpp
+)
+
+target_link_libraries(ngram_sets_test PRIVATE
+  mygramdb_utils
+  GTest::gtest_main
+)
+
+gtest_discover_tests(ngram_sets_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 add_executable(network_utils_test
   network_utils_test.cpp
 )
