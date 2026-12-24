@@ -174,7 +174,7 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 | 5009 | `kStorageSnapshotBuildFailed` | Snapshot build failed | `internal` — a source whose GTID mode is disabled, an empty snapshot GTID, a snapshot query that cannot be rendered, a snapshot row whose column lengths are unavailable or that lacks its primary key or text source, an internal batch size mismatch, or cancellation in the loader. Failed source queries and row streams retain their own classified error | `src/loader/initial_loader.cpp` |
 | 5010 | `kStorageDocIdExhausted` | DocID exhausted | `internal` | `src/storage/document_store.cpp` |
 | 5011 | `kStorageDumpReadError` | Storage dump read error | `TCP+` (`DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`), `internal` (startup restore) | `src/storage/dump_format_v2_reader.cpp`, `src/storage/dump_format_v2_integrity.cpp`, `src/storage/dump_format_v1_reader.cpp`, `src/server/handlers/dump_handler.cpp` |
-| 5012 | `kStorageDumpWriteError` | Storage dump write error | `TCP+` (`DUMP SAVE`) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v2_writer.cpp`, `src/storage/dump_format_v1.cpp` |
+| 5012 | `kStorageDumpWriteError` | Storage dump write error | `TCP+` (`DUMP SAVE`) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v2_writer.cpp`, `src/storage/dump_format_v1_writer.cpp` |
 
 ### Network/Server (6000-6999)
 
