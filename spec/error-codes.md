@@ -46,7 +46,7 @@ The Surfaces column uses these terms.
 return MakeError(static_cast<ErrorCode>(*frame->code), std::string(frame->message));
 ```
 
-The resulting `Error` flows into every `Expected<T, Error>` returned by the C++ SDK, into `mygramclient_get_last_error_code()` via `set_last_error` (`src/client/mygramclient_c.cpp`), and into `mygram-cli`'s printed output. Therefore any code the server can place in a TCP `ERROR` frame is automatically observable on the CLI, the C++ SDK, and the C ABI. `TCP+` is the shorthand for that set.
+The resulting `Error` flows into every `Expected<T, Error>` returned by the C++ SDK, into `mygramclient_get_last_error_code()` via `set_last_error` (`src/client/mygramclient_c_internal.h`), and into `mygram-cli`'s printed output. Therefore any code the server can place in a TCP `ERROR` frame is automatically observable on the CLI, the C++ SDK, and the C ABI. `TCP+` is the shorthand for that set.
 
 HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which uses a shared status mapper for the ordinary path. A small set of routes supplies an explicit status for route policy; `POST /optimize` also preserves a code parsed from the TCP error frame (`src/server/http_server.cpp`).
 
@@ -56,7 +56,7 @@ HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which use
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 0 | `kSuccess` | Operation succeeded; not an error | `status field`, `C ABI` | `src/client/mygramclient_c.cpp`, `src/mysql/binlog_reader_interface.h` |
+| 0 | `kSuccess` | Operation succeeded; not an error | `status field`, `C ABI` | `src/client/mygramclient_c_internal.h`, `src/mysql/binlog_reader_interface.h` |
 | 1 | `kUnknown` | Unknown error | `HTTP`, `C ABI` | `src/server/http_server.cpp`, `src/client/mygramclient_c.cpp` |
 | 2 | `kInvalidArgument` | Invalid argument provided | `TCP+`, `HTTP`, `internal` | `src/server/handlers/admin_handler.cpp`, `src/utils/safe_path.cpp`, `src/index/bm25_scorer.cpp`. Not emitted by `SET`: the runtime-variable path reports through the Configuration range (1004, 1008, 1009) |
 | 3 | `kOutOfRange` | Value out of range | `unreferenced` | — |
@@ -227,9 +227,9 @@ Client codes are produced inside the client library and `mygram-cli`; they never
 | 7004 | `kClientInvalidResponse` | Invalid response | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_response.cpp`, `src/client/mygramclient_connection.cpp` |
 | 7005 | `kClientTimeout` | Timeout | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp`, `src/client/mygramclient.cpp` |
 | 7006 | `kClientAlreadyConnected` | Already connected | `C++ SDK`, `C ABI` | `src/client/mygramclient_connection.cpp` |
-| 7007 | `kClientCommandFailed` | Command failed | `C ABI` — allocation and command-dispatch failures inside the C wrapper | `src/client/mygramclient_c.cpp` |
+| 7007 | `kClientCommandFailed` | Command failed | `C ABI` — allocation and command-dispatch failures inside the C wrapper | `src/client/mygramclient_c.cpp`, `src/client/mygramclient_c_internal.h` |
 | 7008 | `kClientConnectionClosed` | Connection closed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_connection.cpp` |
-| 7009 | `kClientInvalidArgument` | Invalid argument | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp`, `src/client/mygramclient_connection.cpp`, `src/client/mygramclient_c.cpp` |
+| 7009 | `kClientInvalidArgument` | Invalid argument | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp`, `src/client/mygramclient_connection.cpp`, `src/client/mygramclient_c_internal.h`, `src/client/mygramclient_c.cpp` |
 | 7010 | `kClientServerError` | Server error | `C++ SDK`, `C ABI`, `CLI` — assigned when a server `ERROR` frame omits a numeric code (`ParseServerErrorResponse`), and when `DUMP SAVE` completion polling reads a `DUMP STATUS` of `FAILED` (`src/client/mygramclient.cpp`) | `src/client/mygramclient_response.cpp`, `src/client/mygramclient.cpp` |
 | 7011 | `kClientProtocolError` | Protocol error | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7012 | `kClientExpressionParseError` | Expression parse error | `C++ SDK` only — the C ABI expression functions are free functions with no client handle, so they return `-1` and a `diagnostic` string, and the code itself is not reachable through `mygramclient_get_last_error_code()` | `src/client/search_expression.cpp` |
@@ -343,11 +343,11 @@ The `<default text>` is `ErrorCodeToString(code)`; for a code outside the enum i
 
 ```
 // Error propagated from the C++ client, stored by the set_last_error overload
-// taking a const Error& (src/client/mygramclient_c.cpp)
+// taking a const Error& (src/client/mygramclient_c_internal.h)
 [<default text for the code> (<code>)] <message> (context: <context>)
 
 // Error constructed inside the C wrapper, stored by the set_last_error overload
-// taking a const std::string& and an ErrorCode (src/client/mygramclient_c.cpp)
+// taking a const std::string& and an ErrorCode (src/client/mygramclient_c_internal.h)
 <message>
 ```
 
