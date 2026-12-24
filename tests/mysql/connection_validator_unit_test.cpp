@@ -337,6 +337,38 @@ TEST(ConnectionValidatorServerTest, ReportsTheOutcomeAndTheServerIdentity) {
   }
 }
 
+TEST(ConnectionValidatorServerTest, TableNamesReachTheServerAsEncodedLiterals) {
+  using mygram::utils::ErrorCode;
+  using Row = std::vector<std::optional<std::string>>;
+  constexpr const char* kUuid = "a1b2c3d4-e5f6-1234-5678-90abcdef1234";
+  const std::string database = "it's";
+  const std::string table = "a\\'b \"記事\"";
+  testing::FakeMysqlServer::Session session;
+  session.answers = {{"@@GLOBAL.server_uuid", {Row{kUuid}}}, {"INFORMATION_SCHEMA.TABLES", {}}};
+  for (const char* name : {"log_bin", "gtid_mode"}) {
+    session.answers.push_back({mygramdb::utils::EncodeMySQLStringLiteral(name), {Row{name, "ON"}}});
+  }
+  testing::FakeMysqlServer server({session});
+  Connection::Config config;
+  config.host = "127.0.0.1";
+  config.port = server.port();
+  config.user = "test";
+  config.connect_timeout = 5;
+  config.read_timeout = 5;
+  config.write_timeout = 5;
+  Connection connection(config);
+  ASSERT_TRUE(connection.Connect());
+
+  const auto result = ConnectionValidator::ValidateServer(
+      connection, std::vector<ConnectionValidator::RequiredTable>{{database, table}}, std::nullopt);
+
+  EXPECT_EQ(result.error_code, ErrorCode::kMySQLTableNotFound) << result.error_message;
+  EXPECT_THAT(server.statements(),
+              ::testing::Contains("SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = " +
+                                  mygramdb::utils::EncodeMySQLStringLiteral(database) + " AND TABLE_NAME = " +
+                                  mygramdb::utils::EncodeMySQLStringLiteral(table) + " LIMIT 1"));
+}
+
 /**
  * @brief Test that ValidateServer returns meaningful error for bad configurations
  * Verifies the Expected-based internal helpers propagate error messages correctly

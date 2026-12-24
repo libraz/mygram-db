@@ -215,7 +215,7 @@ std::string ConnectionValidator::RequiredTable::DisplayName() const {
 
 bool ConnectionValidator::IsValidIdentifier(std::string_view identifier) {
   // MySQL permits quoted identifiers containing spaces, dots, non-ASCII
-  // characters, and punctuation. These names are used as escaped string
+  // characters, and punctuation. These names are used as encoded string
   // values in the INFORMATION_SCHEMA query below, not interpolated as SQL
   // identifiers, so only empty and NUL-containing values are invalid here.
   return !identifier.empty() && identifier.find('\0') == std::string_view::npos;
@@ -350,7 +350,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectionValidator::CheckTa
 
   for (const auto& table : tables) {
     // Reject only values that cannot represent a MySQL name. Punctuation and
-    // non-ASCII names are safe because both values are escaped below before
+    // non-ASCII names are safe because both values are encoded below before
     // being embedded as INFORMATION_SCHEMA string literals.
     if (!IsValidIdentifier(table.database) || !IsValidIdentifier(table.name)) {
       mygram::utils::StructuredLog()
@@ -362,20 +362,10 @@ mygram::utils::Expected<void, mygram::utils::Error> ConnectionValidator::CheckTa
       continue;
     }
 
-    // Use mysql_real_escape_string for defense-in-depth SQL injection prevention
-    MYSQL* handle = conn.GetHandle();
-    std::string escaped_db(table.database.size() * 2 + 1, '\0');
-    std::string escaped_table(table.name.size() * 2 + 1, '\0');
-    auto escaped_db_len =
-        mysql_real_escape_string(handle, escaped_db.data(), table.database.c_str(), table.database.length());
-    auto escaped_table_len =
-        mysql_real_escape_string(handle, escaped_table.data(), table.name.c_str(), table.name.length());
-    escaped_db.resize(escaped_db_len);
-    escaped_table.resize(escaped_table_len);
-
     // Query INFORMATION_SCHEMA to check if table exists
-    std::string query = "SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '" + escaped_db +
-                        "' AND TABLE_NAME = '" + escaped_table + "' LIMIT 1";
+    const std::string query = "SELECT 1 FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = " +
+                              mygramdb::utils::EncodeMySQLStringLiteral(table.database) +
+                              " AND TABLE_NAME = " + mygramdb::utils::EncodeMySQLStringLiteral(table.name) + " LIMIT 1";
 
     auto result = conn.Execute(query);
     if (!result) {
