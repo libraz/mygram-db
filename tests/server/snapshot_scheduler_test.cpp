@@ -26,7 +26,7 @@
 
 #include "config/config.h"
 #include "index/index.h"
-#include "mysql/binlog_reader_interface.h"
+#include "mock_binlog_reader.h"
 #include "server/operation_coordinator.h"
 #include "server/replication_pause_counter.h"
 #include "server/server_stats.h"
@@ -733,94 +733,11 @@ TEST_F(SnapshotSchedulerTest, StartStopConcurrentDoesNotLeakThread) {
 
 #ifdef USE_MYSQL
 
-namespace {
-
-/**
- * @brief Minimal IBinlogReader stub for verifying snapshot replication pause.
- *
- * Records Stop()/Start() invocation counts and captures the value of an
- * externally provided flag at the moment GetCurrentGTID() is called.
- *
- * GetCurrentGTID() is invoked by SnapshotScheduler::TakeSnapshot() *after*
- * Stop() returns and the replication-paused flag has been set, but *before*
- * the scope guard restores it. Observing the flag at GetCurrentGTID() time
- * therefore proves the flag was true while the dump was being written.
- */
-class StubBinlogReader : public mygramdb::mysql::IBinlogReader {
- public:
-  mygram::utils::Expected<void, mygram::utils::Error> Start() override {
-    running_.store(true, std::memory_order_release);
-    start_count_.fetch_add(1, std::memory_order_acq_rel);
-    if (on_start_) {
-      on_start_();
-    }
-    return {};
-  }
-
-  void Stop() override {
-    running_.store(false, std::memory_order_release);
-    stop_count_.fetch_add(1, std::memory_order_acq_rel);
-    if (on_stop_) {
-      on_stop_();
-    }
-  }
-
-  bool IsRunning() const override {
-    bool running = running_.load(std::memory_order_acquire);
-    if (stop_after_true_is_running_.exchange(false, std::memory_order_acq_rel) && running) {
-      running_.store(false, std::memory_order_release);
-    }
-    return running;
-  }
-
-  std::string GetCurrentGTID() const override {
-    if (observed_flag_ != nullptr && observed_flag_->load(std::memory_order_acquire)) {
-      flag_seen_true_at_gtid_.store(true, std::memory_order_release);
-    }
-    get_gtid_count_.fetch_add(1, std::memory_order_acq_rel);
-    return current_gtid_;
-  }
-
-  void SetCurrentGTID(const std::string& gtid) override { current_gtid_ = gtid; }
-
-  std::string GetLastError() const override { return ""; }
-
-  uint64_t GetProcessedEvents() const override { return 0; }
-
-  size_t GetQueueSize() const override { return 0; }
-
-  void SetGtidForTest(const std::string& gtid) { current_gtid_ = gtid; }
-  void SetRunningForTest(bool running) { running_.store(running, std::memory_order_release); }
-  void StopAfterNextTrueIsRunningForTest() { stop_after_true_is_running_.store(true, std::memory_order_release); }
-  void ObserveFlagAtGetGtid(std::atomic<bool>* flag) { observed_flag_ = flag; }
-  void SetOnStop(std::function<void()> on_stop) { on_stop_ = std::move(on_stop); }
-  void SetOnStart(std::function<void()> on_start) { on_start_ = std::move(on_start); }
-
-  int StartCount() const { return start_count_.load(std::memory_order_acquire); }
-  int StopCount() const { return stop_count_.load(std::memory_order_acquire); }
-  int GetGtidCount() const { return get_gtid_count_.load(std::memory_order_acquire); }
-  bool FlagSeenTrueAtGetGtid() const { return flag_seen_true_at_gtid_.load(std::memory_order_acquire); }
-
- private:
-  std::string current_gtid_;
-  mutable std::atomic<bool> running_{false};
-  std::atomic<int> start_count_{0};
-  std::atomic<int> stop_count_{0};
-  mutable std::atomic<int> get_gtid_count_{0};
-  mutable std::atomic<bool> flag_seen_true_at_gtid_{false};
-  mutable std::atomic<bool> stop_after_true_is_running_{false};
-  std::atomic<bool>* observed_flag_ = nullptr;
-  std::function<void()> on_stop_;
-  std::function<void()> on_start_;
-};
-
-}  // namespace
-
 /**
  * @brief COMPLETED is published only once replication runs again.
  */
 TEST_F(SnapshotSchedulerTest, SnapshotOutcomeIsPublishedAfterReplicationResumes) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(true);
   DumpProgress dump_progress;
@@ -847,7 +764,7 @@ TEST_F(SnapshotSchedulerTest, SnapshotOutcomeIsPublishedAfterReplicationResumes)
  * racing with Index::Add().
  */
 TEST_F(SnapshotSchedulerTest, TakeSnapshotPausesAndResumesReplication) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(true);
   stub.ObserveFlagAtGetGtid(&replication_paused_for_dump_);
@@ -891,7 +808,7 @@ TEST_F(SnapshotSchedulerTest, TakeSnapshotPausesAndResumesReplication) {
 }
 
 TEST_F(SnapshotSchedulerTest, EmptyGtidSnapshotResumesReplication) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetRunningForTest(true);
 
   DumpConfig dump_config;
@@ -912,7 +829,7 @@ TEST_F(SnapshotSchedulerTest, EmptyGtidSnapshotResumesReplication) {
 }
 
 TEST_F(SnapshotSchedulerTest, TakeSnapshotDoesNotRestartReplicationDuringServerShutdown) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(true);
   std::atomic<bool> shutdown_requested{false};
@@ -995,7 +912,7 @@ TEST_F(SnapshotSchedulerTest, FinishedSnapshotLeavesTheNextOperationsStatusAlone
 }
 
 TEST_F(SnapshotSchedulerTest, ShutdownCancelsARunningSnapshot) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(true);
   std::atomic<bool> shutdown_requested{false};
@@ -1027,7 +944,7 @@ TEST_F(SnapshotSchedulerTest, ShutdownCancelsARunningSnapshot) {
  * replication if it was running before the dump began.
  */
 TEST_F(SnapshotSchedulerTest, TakeSnapshotSkipsReplicationControlWhenStopped) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(false);  // Replication already stopped
 
@@ -1049,7 +966,7 @@ TEST_F(SnapshotSchedulerTest, TakeSnapshotSkipsReplicationControlWhenStopped) {
 }
 
 TEST_F(SnapshotSchedulerTest, AutoSnapshotDoesNotRestartIfManualStopWinsRaceBeforePause) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(true);
   stub.StopAfterNextTrueIsRunningForTest();
@@ -1084,7 +1001,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotDoesNotRestartIfManualStopWinsRaceBefo
 }
 
 TEST_F(SnapshotSchedulerTest, AutoSnapshotRejectsEmptyGtidAfterManualStopRace) {
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("");
   stub.SetRunningForTest(true);
   stub.StopAfterNextTrueIsRunningForTest();
@@ -1140,7 +1057,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotDoesNotRestartWhenAnotherOperationHold
   ASSERT_TRUE(counter.RequestPause()) << "Test pre-condition: counter should start at 0";
   counter.PublishDrainedGTID("00000000-0000-0000-0000-000000000000:1-1");
 
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(false);  // The "other operation" already stopped it.
   // The "other operation" also asserted the observable flag; mirror that
@@ -1191,7 +1108,7 @@ TEST_F(SnapshotSchedulerTest, AutoSnapshotPauseResumeStillWorksOnCleanCounter) {
   replication_pause::Counter counter;
   ASSERT_FALSE(counter.IsPaused()) << "Pre-condition: counter starts at 0";
 
-  StubBinlogReader stub;
+  MockBinlogReader stub;
   stub.SetGtidForTest("00000000-0000-0000-0000-000000000000:1-1");
   stub.SetRunningForTest(true);
 
