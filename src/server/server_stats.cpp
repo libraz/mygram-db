@@ -21,8 +21,8 @@ ServerStats::ServerStats(std::chrono::steady_clock::time_point steady_start_time
 ServerStats::~ServerStats() = default;
 
 // Per-command counters cover hot-path commands; less common commands accumulate
-// in cmd_other_. Always update GetTotalCommands and aggregate stats together
-// when adding a new specific counter.
+// in cmd_other_. Add a new specific counter to the total in
+// GetStatistics as well.
 void ServerStats::IncrementCommand(query::QueryType type) {
   // These are independent counters with no happens-before relationship.
   // relaxed ordering is sufficient because no cross-counter invariant
@@ -63,7 +63,7 @@ void ServerStats::IncrementCommand(query::QueryType type) {
     case query::QueryType::UNKNOWN:
       cmd_unknown_.fetch_add(1, std::memory_order_relaxed);
       break;
-    // Less-common commands aggregate into cmd_other_ so GetTotalCommands and
+    // Less-common commands aggregate into cmd_other_ so the command total and
     // total_requests reflect their occurrence.
     case query::QueryType::DUMP_SAVE:
     case query::QueryType::DUMP_LOAD:
@@ -187,12 +187,6 @@ void ServerStats::RecordDumpSuccess() {
 uint64_t ServerStats::GetUptimeSeconds() const {
   const auto elapsed = std::chrono::steady_clock::now() - steady_start_time_;
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count());
-}
-
-uint64_t ServerStats::GetTotalCommands() const {
-  return cmd_search_.load() + cmd_count_.load() + cmd_get_.load() + cmd_info_.load() + cmd_save_.load() +
-         cmd_load_.load() + cmd_replication_status_.load() + cmd_replication_stop_.load() +
-         cmd_replication_start_.load() + cmd_config_.load() + cmd_other_.load() + cmd_unknown_.load();
 }
 
 uint64_t ServerStats::GetCommandCount(query::QueryType type) const {

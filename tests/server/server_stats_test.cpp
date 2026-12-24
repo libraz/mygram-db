@@ -345,7 +345,7 @@ TEST_F(ServerStatsTest, CombinedStatisticsScenario) {
 }
 
 /**
- * @brief Every QueryType increments GetTotalCommands exactly once.
+ * @brief Every QueryType increments the total of commands exactly once.
  *
  * All values of QueryType must be covered by either a specific counter or the
  * cmd_other_ aggregate counter.
@@ -389,19 +389,16 @@ TEST_F(ServerStatsTest, AllQueryTypesAreCounted) {
 
   uint64_t expected_total = 0;
   for (QueryType type : kAllTypes) {
-    uint64_t before = stats_->GetTotalCommands();
+    uint64_t before = stats_->GetStatistics().total_commands_processed;
     stats_->IncrementCommand(type);
-    uint64_t after = stats_->GetTotalCommands();
-    EXPECT_EQ(after, before + 1) << "IncrementCommand did not increment GetTotalCommands "
+    uint64_t after = stats_->GetStatistics().total_commands_processed;
+    EXPECT_EQ(after, before + 1) << "IncrementCommand did not increment the total "
                                     "for QueryType value "
                                  << static_cast<int>(type);
     ++expected_total;
   }
 
-  EXPECT_EQ(stats_->GetTotalCommands(), expected_total);
-  // Sanity check via the snapshot path too.
-  Statistics snapshot = stats_->GetStatistics();
-  EXPECT_EQ(snapshot.total_commands_processed, expected_total);
+  EXPECT_EQ(stats_->GetStatistics().total_commands_processed, expected_total);
 }
 
 /**

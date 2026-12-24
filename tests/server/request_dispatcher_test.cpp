@@ -766,14 +766,16 @@ TEST_F(RequestDispatcherTest, AuthenticationAttemptsAreCountedWhetherOrNotTheySu
   config.admin_token = "correct horse battery staple";
   RequestDispatcher dispatcher(*ctx_, config);
 
-  const uint64_t before = ctx_->stats.GetTotalCommands();
+  const uint64_t before = ctx_->stats.GetStatistics().total_commands_processed;
   ConnectionContext conn_ctx;
 
   EXPECT_TRUE(dispatcher.Dispatch("AUTH wrong-token", conn_ctx).find("ERROR") == 0);
-  EXPECT_EQ(ctx_->stats.GetTotalCommands(), before + 1) << "a rejected authentication left no trace";
+  EXPECT_EQ(ctx_->stats.GetStatistics().total_commands_processed, before + 1)
+      << "a rejected authentication left no trace";
 
   EXPECT_TRUE(dispatcher.Dispatch("AUTH 'correct horse battery staple'", conn_ctx).find("OK AUTHENTICATED") == 0);
-  EXPECT_EQ(ctx_->stats.GetTotalCommands(), before + 2) << "a successful authentication left no trace";
+  EXPECT_EQ(ctx_->stats.GetStatistics().total_commands_processed, before + 2)
+      << "a successful authentication left no trace";
 
   EXPECT_EQ(ctx_->stats.GetCommandCount(QueryType::AUTH), 2U);
 }

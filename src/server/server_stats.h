@@ -191,11 +191,6 @@ class ServerStats {
   uint64_t GetUptimeSeconds() const;
 
   /**
-   * @brief Get total commands processed
-   */
-  uint64_t GetTotalCommands() const;
-
-  /**
    * @brief Get command count for specific type
    * @param type Command type
    */
