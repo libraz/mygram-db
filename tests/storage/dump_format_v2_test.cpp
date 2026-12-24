@@ -2441,30 +2441,51 @@ TEST(DumpFormatV2Test, LargeRestoreStaysWithinConfiguredStagingBudget) {
   CleanupFile(filepath);
 }
 
-TEST(DumpFormatV2Test, V1RejectsTableStatisticsAboveDedicatedCeilingBeforeAllocation) {
-  const auto base_filepath = TempFilePath("v1_table_stats_ceiling_base");
+TEST(DumpFormatV2Test, V1RejectsMetadataSectionsAboveTheirCeilingBeforeAllocation) {
+  const auto base_filepath = TempFilePath("v1_metadata_ceiling_base");
   ScopedCleanup base_cleanup(base_filepath);
   WriteTestV1Dump(base_filepath);
-  auto bytes = ReadFileBytes(base_filepath);
-  const auto offsets = LocateV1SectionLengths(bytes);
-  const uint32_t oversized_length = dump_v1::kMaxStatsSectionLength + 1;
-  std::memcpy(bytes.data() + offsets.table_statistics, &oversized_length, sizeof(oversized_length));
-  RewriteV1FileCrc(bytes);
+  const auto base_bytes = ReadFileBytes(base_filepath);
+  const auto offsets = LocateV1SectionLengths(base_bytes);
 
-  const auto filepath = TempFilePath("v1_table_stats_ceiling");
-  ScopedCleanup cleanup(filepath);
-  WriteFileBytes(filepath, bytes);
+  struct Ceiling {
+    const char* name;
+    size_t offset;
+    uint32_t limit;
+    const char* refusal;
+  };
+  const std::array<Ceiling, 3> ceilings{{
+      {"config", offsets.config, dump_v1::kMaxConfigSectionLength, "Config section too large"},
+      {"statistics", offsets.statistics, dump_v1::kMaxStatsSectionLength, "Statistics section exceeds maximum size"},
+      {"table_statistics", offsets.table_statistics, dump_v1::kMaxStatsSectionLength,
+       "Table statistics section exceeds maximum size"},
+  }};
+  for (const auto& ceiling : ceilings) {
+    // At the limit the length passes its ceiling and is refused for the bytes the file lacks.
+    for (const uint32_t excess : {0U, 1U}) {
+      SCOPED_TRACE(std::string(ceiling.name) + " limit + " + std::to_string(excess));
+      auto bytes = base_bytes;
+      const uint32_t length = ceiling.limit + excess;
+      std::memcpy(bytes.data() + ceiling.offset, &length, sizeof(length));
+      RewriteV1FileCrc(bytes);
+      const auto filepath = TempFilePath(std::string("v1_metadata_ceiling_") + ceiling.name);
+      ScopedCleanup cleanup(filepath);
+      WriteFileBytes(filepath, bytes);
 
-  std::string gtid;
-  Config loaded_config;
-  Index live_index;
-  DocumentStore live_store;
-  ASSERT_TRUE(live_store.AddDocument("live", {}, "live"));
-  std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> contexts{{"articles", {&live_index, &live_store}}};
-  auto result = ReadDump(filepath, gtid, loaded_config, contexts);
-  ASSERT_FALSE(result.has_value());
-  EXPECT_NE(result.error().message().find("Table statistics section exceeds maximum size"), std::string::npos);
-  EXPECT_TRUE(live_store.GetDocId("live").has_value());
+      std::string gtid;
+      Config loaded_config;
+      Index live_index;
+      DocumentStore live_store;
+      ASSERT_TRUE(live_store.AddDocument("live", {}, "live"));
+      std::unordered_map<std::string, std::pair<Index*, DocumentStore*>> contexts{
+          {"articles", {&live_index, &live_store}}};
+      const auto result = ReadDump(filepath, gtid, loaded_config, contexts);
+      ASSERT_FALSE(result.has_value());
+      const char* const expected = excess == 0 ? "length exceeds bytes remaining" : ceiling.refusal;
+      EXPECT_NE(result.error().message().find(expected), std::string::npos) << result.error().message();
+      EXPECT_TRUE(live_store.GetDocId("live").has_value());
+    }
+  }
 }
 
 TEST(DumpFormatV2Test, SaveRejectsLiveDatasetAboveRestoreBudgetWithoutReplacingTarget) {
