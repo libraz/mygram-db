@@ -60,8 +60,8 @@ HTTP error codes are carried in an `Error` to `HttpServer::SendError`, which use
 | 1 | `kUnknown` | Unknown error | `HTTP`, `C ABI` | `src/server/http_server.cpp`, `src/client/mygramclient_c.cpp` |
 | 2 | `kInvalidArgument` | Invalid argument provided | `TCP+`, `HTTP`, `internal` | `src/server/handlers/admin_handler.cpp`, `src/utils/safe_path.cpp`, `src/index/bm25_scorer.cpp`. Not emitted by `SET`: the runtime-variable path reports through the Configuration range (1004, 1008, 1009) |
 | 3 | `kOutOfRange` | Value out of range | `unreferenced` | — |
-| 4 | `kNotImplemented` | Feature not implemented | `TCP+`, `HTTP` | `src/server/handlers/replication_handler.cpp`, `src/server/response_formatter.cpp`, `src/server/http_server.cpp` |
-| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_filters.cpp`, `src/server/search_pipeline.cpp` |
+| 4 | `kNotImplemented` | Feature not implemented | `TCP+`, `HTTP` | `src/server/handlers/replication_handler.cpp`, `src/server/response_formatter.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_server.cpp` |
+| 5 | `kInternalError` | Internal error | `TCP+`, `HTTP`, `internal` | `src/server/handlers/search_handler.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_server.cpp`, `src/server/search_filters.cpp`, `src/server/search_pipeline.cpp` |
 | 6 | `kIOError` | I/O error (file read/write) | `internal` — startup configuration | `src/app/configuration_manager.cpp`, `src/app/application.cpp` |
 | 7 | `kPermissionDenied` | Permission denied | `TCP+` (AUTH), `HTTP` (CIDR allow-list, bearer token), `internal` (privilege drop, MySQL grants) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/app/application.cpp` |
 | 8 | `kNotFound` | Resource not found | `TCP+` | `src/server/sync_operation_manager.cpp`, `src/server/handlers/admin_handler.cpp`. A document lookup that finds nothing reports 4004 instead |
@@ -122,16 +122,16 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 
 | Code | Symbolic name | Meaning | Surfaces | Emitting site(s) |
 |------|---------------|---------|----------|------------------|
-| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_query_request.cpp`, `src/server/http_server.cpp` |
-| 3001 | `kQueryInvalidToken` | Invalid token | `TCP+`, `HTTP` | `src/server/http_server.cpp`, `src/server/search_pipeline.cpp` |
+| 3000 | `kQuerySyntaxError` | Query syntax error | `TCP+`, `HTTP` | `src/query/query_parser.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_query_request.cpp`, `src/server/http_query_handlers.cpp`, `src/server/http_server.cpp` |
+| 3001 | `kQueryInvalidToken` | Invalid token | `TCP+`, `HTTP` | `src/server/http_query_handlers.cpp`, `src/server/search_pipeline.cpp` |
 | 3002 | `kQueryUnexpectedToken` | Unexpected token | `unreferenced` | — |
 | 3003 | `kQueryMissingOperand` | Missing operand | `unreferenced` | — |
 | 3004 | `kQueryInvalidOperator` | Invalid operator | `unreferenced` | — |
-| 3005 | `kQueryTooLong` | Query too long | `TCP+`, `HTTP` — the only construction site is in `QueryParser`; both surfaces reach it by configuring that parser with `api.max_query_length` and forwarding its error (`src/server/request_dispatcher.cpp`, `src/server/http_query_request.cpp`, `src/server/http_server.cpp`) | `src/query/query_parser.cpp` |
-| 3006 | `kQueryInvalidFilter` | Invalid filter | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_query_request.cpp`, `src/server/http_server.cpp` |
+| 3005 | `kQueryTooLong` | Query too long | `TCP+`, `HTTP` — the only construction site is in `QueryParser`; both surfaces reach it by configuring that parser with `api.max_query_length` and forwarding its error (`src/server/request_dispatcher.cpp`, `src/server/http_query_request.cpp`, `src/server/http_query_handlers.cpp`) | `src/query/query_parser.cpp` |
+| 3006 | `kQueryInvalidFilter` | Invalid filter | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_query_request.cpp`, `src/server/http_query_handlers.cpp` |
 | 3007 | `kQueryInvalidSort` | Invalid sort | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/query/query_parser_commands.cpp`, `src/server/http_query_request.cpp`, `src/query/result_sorter.cpp` |
-| 3008 | `kQueryInvalidLimit` | Invalid limit | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` |
-| 3009 | `kQueryInvalidOffset` | Invalid offset | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_server.cpp` |
+| 3008 | `kQueryInvalidLimit` | Invalid limit | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_query_handlers.cpp` |
+| 3009 | `kQueryInvalidOffset` | Invalid offset | `TCP+`, `HTTP` | `src/query/query_parser_clauses.cpp`, `src/server/http_query_handlers.cpp` |
 | 3010 | `kQueryExpressionParseError` | Expression parse error | `TCP+`, `HTTP` | `src/server/search_pipeline.cpp` |
 | 3011 | `kQueryASTBuildError` | AST build error | `unreferenced` | — |
 
@@ -143,10 +143,10 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 | 4001 | `kIndexCorrupted` | Index corrupted | `unreferenced` | — |
 | 4002 | `kIndexSerializationFailed` | Index serialization failed | `internal` — masked into 5012 by `src/storage/dump_format_v2_writer.cpp` | `src/index/index_serialization.cpp` |
 | 4003 | `kIndexDeserializationFailed` | Index deserialization failed | `internal` — masked into 5011 by `src/storage/dump_format_internal.cpp` | `src/index/index_serialization.cpp` |
-| 4004 | `kIndexDocumentNotFound` | Document not found | `TCP+` (`GET`), `HTTP` (`GET /tables/{table}/{primary_key}`) | `src/server/response_formatter.cpp`, `src/server/handlers/document_handler.cpp`, `src/server/http_server.cpp` |
+| 4004 | `kIndexDocumentNotFound` | Document not found | `TCP+` (`GET`), `HTTP` (`GET /tables/{table}/{primary_key}`) | `src/server/response_formatter.cpp`, `src/server/handlers/document_handler.cpp`, `src/server/http_query_handlers.cpp` |
 | 4005 | `kIndexInvalidDocID` | Invalid document ID | `unreferenced` | — |
 | 4006 | `kIndexFull` | Index full | `unreferenced` | — |
-| 4007 | `kTableNotFound` | Table not found in catalog | `TCP+`, `HTTP` (404) | `src/server/handlers/command_handler.cpp`, `src/server/http_server.cpp`, `src/server/search_ordering.cpp` |
+| 4007 | `kTableNotFound` | Table not found in catalog | `TCP+`, `HTTP` (404) | `src/server/handlers/command_handler.cpp`, `src/server/http_query_handlers.cpp`, `src/server/search_ordering.cpp` |
 | 4008 | `kCatalogNotInitialized` | Table catalog not initialized | `TCP+` | `src/server/handlers/command_handler.cpp`, `src/server/handlers/admin_handler.cpp`, `src/server/handlers/debug_handler.cpp` |
 | 4010 | `kSyncTableNotFound` | Table not found for SYNC | `TCP+` (`SYNC`) | `src/server/sync_operation_manager.cpp` |
 | 4011 | `kSyncAlreadyInProgress` | SYNC already in progress | `TCP+` (`SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START`) | `src/server/operation_coordinator.cpp`: a `SYNC` refused because another long operation, including a `SYNC` of any table, is running, or another command refused by a `SYNC`; `src/server/sync_operation_manager.cpp`: `CheckNoSyncInProgress` when another command meets an in-flight `SYNC`. `REPLICATION STOP` answers 6030 instead |
@@ -189,7 +189,7 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 | 6004 | `kNetworkConnectionClosed` | Connection closed | `unreferenced` | — |
 | 6005 | `kNetworkSendFailed` | Send failed | `unreferenced` | — |
 | 6006 | `kNetworkReceiveFailed` | Receive failed | `unreferenced` | — |
-| 6007 | `kNetworkInvalidRequest` | Invalid request | `TCP+` (oversized request frame), `HTTP` (415 on a non-JSON `Content-Type` or a `Content-Encoding` other than `identity`) | `src/server/reactor_connection.cpp`, `src/server/http_server.cpp` |
+| 6007 | `kNetworkInvalidRequest` | Invalid request | `TCP+` (oversized request frame), `HTTP` (415 on a non-JSON `Content-Type` or a `Content-Encoding` other than `identity`) | `src/server/reactor_connection.cpp`, `src/server/http_server.cpp`, `src/server/http_query_handlers.cpp` |
 | 6008 | `kNetworkProtocolError` | Protocol error | `unreferenced` | — |
 | 6010 | `kNetworkServerNotStarted` | Server not started | `internal` | `src/server/connection_acceptor.cpp`, `src/server/io_reactor.cpp` |
 | 6011 | `kNetworkAlreadyRunning` | Server already running | `internal` — startup and periodic-worker guards | `src/server/connection_acceptor.cpp`, `src/server/tcp_server.cpp`, `src/server/http_server.cpp` |
@@ -208,8 +208,8 @@ Codes 6000-6025 are lifecycle and socket-layer failures raised before or outside
 | 6025 | `kNetworkAcceptorNoHandler` | Acceptor reactor handler not installed | `internal` — startup | `src/server/connection_acceptor.cpp` |
 | 6026 | `kServerInitMissingDependency` | Server initialization missing required dependency | `TCP+`, `HTTP` (503 on `GET /config` and `POST /optimize`), `internal` (startup) | `src/server/handlers/admin_handler.cpp`, `src/server/handlers/variable_handler.cpp`, `src/server/http_server.cpp` |
 | 6027 | `kServerShuttingDown` | Server is shutting down | `TCP+` (`SYNC`, `DUMP SAVE`, `DUMP LOAD`, `OPTIMIZE`, `REPLICATION START`, `REPLICATION STOP`), `internal` (TCP shutdown) | `src/server/operation_coordinator.cpp`, `src/server/sync_operation_manager.cpp`, `src/server/tcp_server.cpp` |
-| 6028 | `kServerLoading` | Server is loading | `TCP+`, `HTTP` (503) | `src/server/handlers/command_handler.cpp`, `src/server/search_pipeline.cpp`, `src/server/http_server.cpp` |
-| 6029 | `kServerNotReady` | Server is not ready | `TCP+`, `HTTP` (503). Query and document reads use this code for a synchronizing table or a configured table whose initial data is unavailable. TCP also uses it for the dump and replication prerequisites | `src/server/handlers/command_handler.cpp`, `src/server/handlers/dump_handler.cpp`, `src/server/handlers/replication_handler.cpp`, `src/server/http_server.cpp` |
+| 6028 | `kServerLoading` | Server is loading | `TCP+`, `HTTP` (503) | `src/server/handlers/command_handler.cpp`, `src/server/search_pipeline.cpp`, `src/server/http_query_handlers.cpp` |
+| 6029 | `kServerNotReady` | Server is not ready | `TCP+`, `HTTP` (503). Query and document reads use this code for a synchronizing table or a configured table whose initial data is unavailable. TCP also uses it for the dump and replication prerequisites | `src/server/handlers/command_handler.cpp`, `src/server/handlers/dump_handler.cpp`, `src/server/handlers/replication_handler.cpp`, `src/server/http_query_handlers.cpp` |
 | 6030 | `kServerBusy` | Server is busy | `TCP+` (rate limit, long-operation conflict, backpressure), `HTTP` (429 on rate limit) | `src/server/request_dispatcher.cpp`, `src/server/http_server.cpp`, `src/server/handlers/dump_handler.cpp` |
 
 6009 and 6022 are not assigned.

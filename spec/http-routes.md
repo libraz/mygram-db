@@ -23,7 +23,7 @@ The HTTP surface is served by `HttpServer`, which embeds cpp-httplib at the vers
 | GET | `/metrics` | `HandleMetrics` | none | yes | yes | no |
 | OPTIONS | `.*` | CORS preflight, only when CORS is active | none | yes | no when served, yes when denied | no |
 
-Every entry in this table is implemented in `src/server/http_server.cpp`.
+The handlers of the `/tables/` routes are in `src/server/http_query_handlers.cpp`; every other entry in this table is implemented in `src/server/http_server.cpp`.
 
 `OPTIONS .*` is registered only when `enable_cors` is true **and** `cors_allow_origin` is non-empty (`src/server/http_server.cpp`).
 
@@ -50,7 +50,7 @@ The *Auth* column is the descriptor's `requires_admin_token` flag, declared in t
 
 ## POST /tables/{identity}/search
 
-Full-text search. Request body must be a JSON object; `Content-Type` must be `application/json` (parameters after `;` are ignored, matching is ASCII-case-insensitive) — `src/server/http_server.cpp`.
+Full-text search. Request body must be a JSON object; `Content-Type` must be `application/json` (parameters after `;` are ignored, matching is ASCII-case-insensitive) — `src/server/http_query_handlers.cpp`.
 
 ### Request body fields
 
@@ -65,7 +65,7 @@ Full-text search. Request body must be a JSON object; `Content-Type` must be `ap
 | `highlight` | object | no | — | `ParseHighlightFromJson` |
 | `fuzzy` | integer | no | — | Must be an integer; must be `1` or `2` |
 
-The values of `mode`, `filters`, `sort`, `highlight` and `fuzzy` are parsed in `src/server/http_query_request.cpp`; the other checks in this table are in `src/server/http_server.cpp` unless the cell names another file.
+The values of `mode`, `filters`, `sort`, `highlight` and `fuzzy` are parsed in `src/server/http_query_request.cpp`; the other checks in this table are in `src/server/http_query_handlers.cpp` unless the cell names another file.
 
 Unknown fields are ignored on this route (there is no allowlist check; contrast `/optimize`, `src/server/http_server.cpp`).
 
@@ -112,7 +112,7 @@ Every citation in this table is `src/server/http_query_request.cpp`. The default
 - `mode: "boolean"`: the command is `SEARCH "<identity>" <q>` with `q` unquoted, run through `QueryParser::Parse` like the TCP command. A `q` that carries a clause a body field already owns (`FILTER`, `SORT`, `LIMIT`, `OFFSET`, `HIGHLIGHT`, `FUZZY`) is rejected with 400 `kQuerySyntaxError` (`src/server/http_query_request.cpp`).
 - `q` absent: the command is `SEARCH "<identity>"` with no search text, whatever `mode` says (`mode` is still validated). The rows covered, the cache bypass and the clauses refused without search text are those of the TCP command (`spec/tcp-commands.md` §8.1, *Queries without search text*).
 
-After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, highlight and fuzzy, refuses `highlight`, `fuzzy` and `sort.column: "_score"` on a query without search text (`QueryParser::ValidateTextlessClauses`, shared with TCP, in that order), then validates the assembled query against `api.max_query_length` via `QueryParser::ValidateQueryLength` (`src/server/http_server.cpp`, `src/query/query_parser.cpp`). This is the only length check on the route, and it counts code points, not bytes (`src/query/query_parser.cpp`).
+After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, highlight and fuzzy, refuses `highlight`, `fuzzy` and `sort.column: "_score"` on a query without search text (`QueryParser::ValidateTextlessClauses`, shared with TCP, in that order), then validates the assembled query against `api.max_query_length` via `QueryParser::ValidateQueryLength` (`src/server/http_query_handlers.cpp`, `src/query/query_parser.cpp`). This is the only length check on the route, and it counts code points, not bytes (`src/query/query_parser.cpp`).
 
 ### Success response
 
@@ -133,11 +133,11 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 }
 ```
 
-- `count` is the pre-pagination total, or the top-N total when that optimization applied (`src/server/http_server.cpp`).
-- `limit` and `offset` echo the effective values (`src/server/http_server.cpp`).
-- `filters` is present only when the document has at least one filter value (`src/server/http_server.cpp`). `std::monostate` serializes as `null`, `TimeValue` as its integer `seconds`, everything else as its native JSON type (`src/server/http_server.cpp`).
-- `highlight` is present only when the request carried `highlight`; it is `""` when the document has neither original nor normalized stored text (`src/server/http_server.cpp`).
-- Documents that fail to load are skipped (`src/server/http_server.cpp`), so `results.length` can be smaller than `limit` even when `count` is larger.
+- `count` is the pre-pagination total, or the top-N total when that optimization applied (`src/server/http_query_handlers.cpp`).
+- `limit` and `offset` echo the effective values (`src/server/http_query_handlers.cpp`).
+- `filters` is present only when the document has at least one filter value (`src/server/http_query_handlers.cpp`). `std::monostate` serializes as `null`, `TimeValue` as its integer `seconds`, everything else as its native JSON type (`src/server/http_query_handlers.cpp`).
+- `highlight` is present only when the request carried `highlight`; it is `""` when the document has neither original nor normalized stored text (`src/server/http_query_handlers.cpp`).
+- Documents that fail to load are skipped (`src/server/http_query_handlers.cpp`), so `results.length` can be smaller than `limit` even when `count` is larger.
 
 ### Error responses
 
@@ -145,32 +145,32 @@ After construction, `ApplyHttpQueryOptions` applies pagination, filters, sort, h
 |---|---|---|---|
 | 400 | Invalid JSON body, or nesting deeper than 32 levels | `kQuerySyntaxError` (3000) | `src/server/http_query_request.cpp` |
 | 400 | Body is not a JSON object | `kQuerySyntaxError` (3000) | `ParseHttpJsonBody`, `src/server/http_query_request.cpp` |
-| 400 | Non-string `q`, bad `mode` | `kQuerySyntaxError` (3000) | `src/server/http_server.cpp`, `src/server/http_query_request.cpp` |
-| 400 | `q` contains `\r`/`\n`/`\0` | `kQueryInvalidToken` (3001) | `src/server/http_server.cpp` |
-| 400 | `q` present but empty or only whitespace — `Field 'q' must be non-empty` | `kQuerySyntaxError` (3000) | `HttpServer::ValidateHttpQueryText`, `src/server/http_server.cpp` |
+| 400 | Non-string `q`, bad `mode` | `kQuerySyntaxError` (3000) | `src/server/http_query_handlers.cpp`, `src/server/http_query_request.cpp` |
+| 400 | `q` contains `\r`/`\n`/`\0` | `kQueryInvalidToken` (3001) | `src/server/http_query_handlers.cpp` |
+| 400 | `q` present but empty or only whitespace — `Field 'q' must be non-empty` | `kQuerySyntaxError` (3000) | `HttpServer::ValidateHttpQueryText`, `src/server/http_query_handlers.cpp` |
 | 400 | `highlight` / `fuzzy` without `q` — `HIGHLIGHT requires search text` / `FUZZY requires search text` | `kQuerySyntaxError` (3000), matching TCP | `QueryParser::ValidateTextlessClauses`, `src/query/query_parser_commands.cpp` |
 | 400 | `sort.column: "_score"` without `q` — `SORT _score requires search text`, checked before BM25 | `kQueryInvalidSort` (3007), matching TCP | `QueryParser::ValidateTextlessClauses`, `src/query/query_parser_commands.cpp` |
 | 400 | Assembled query exceeds `api.max_query_length` characters | `kQueryTooLong` (3005) | `src/query/query_parser.cpp` |
-| 400 | `limit` is not an integer or is below 1 | `kQueryInvalidLimit` (3008) | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
-| 400 | `limit` exceeds 1000 | `kQuerySyntaxError` (3000), matching TCP | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
-| 400 | Bad `offset` | `kQueryInvalidOffset` (3009) | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_server.cpp` |
-| 400 | `filters` not an object / bad condition | `kQueryInvalidFilter` (3006) | `HttpServer::ApplyHttpQueryOptions` and `ParseFiltersFromJson`, `src/server/http_server.cpp`, `src/server/http_query_request.cpp` |
+| 400 | `limit` is not an integer or is below 1 | `kQueryInvalidLimit` (3008) | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_query_handlers.cpp` |
+| 400 | `limit` exceeds 1000 | `kQuerySyntaxError` (3000), matching TCP | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_query_handlers.cpp` |
+| 400 | Bad `offset` | `kQueryInvalidOffset` (3009) | `HttpServer::ApplyHttpQueryOptions`, `src/server/http_query_handlers.cpp` |
+| 400 | `filters` not an object / bad condition | `kQueryInvalidFilter` (3006) | `HttpServer::ApplyHttpQueryOptions` and `ParseFiltersFromJson`, `src/server/http_query_handlers.cpp`, `src/server/http_query_request.cpp` |
 | 400 | More than 64 filter conditions | `kQuerySyntaxError` (3000), matching TCP | `ParseFiltersFromJson`, `src/server/http_query_request.cpp` |
 | 400 | Bad `sort` | `kQueryInvalidSort` (3007) | `ParseSortFromJson`, `src/server/http_query_request.cpp` |
 | 400 | Bad `highlight` / `fuzzy` | `kQuerySyntaxError` (3000) | `ParseHighlightFromJson` / `ParseFuzzyFromJson`, `src/server/http_query_request.cpp` |
-| 400 | `HIGHLIGHT` requested but normalized text storage is off | `kNotImplemented` (4) | `HttpServer::HandleSearch`, `src/server/http_server.cpp` |
+| 400 | `HIGHLIGHT` requested but normalized text storage is off | `kNotImplemented` (4) | `HttpServer::HandleSearch`, `src/server/http_query_handlers.cpp` |
 | 400 | `sort._score` with BM25 disabled | `kQueryInvalidSort` (3007) | `src/server/search_ordering.cpp` |
 | 400 | `sort._score` with normalized text storage off | `kNotImplemented` (4) | `src/server/search_ordering.cpp` |
 | 404 | `sort._score` when the table's index or BM25 statistics are missing | `kTableNotFound` (4007) | `src/server/search_ordering.cpp` |
 | 400 | Any other pipeline / sorter error | error's own code | `src/server/search_pipeline.cpp` |
-| 404 | Table not resolvable, including a bare name under multi-database configuration | `kTableNotFound` (4007) | `src/server/http_server.cpp` |
-| 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) | `src/server/http_server.cpp` |
+| 404 | Table not resolvable, including a bare name under multi-database configuration | `kTableNotFound` (4007) | `src/server/http_query_handlers.cpp` |
+| 415 | `Content-Type` not `application/json` | `kNetworkInvalidRequest` (6007) | `src/server/http_query_handlers.cpp` |
 | 415 | `Content-Encoding` other than `identity` | `kNetworkInvalidRequest` (6007) | `HasEncodedBody`, `src/server/http_server.cpp` |
-| 500 | Resolved table has a null index or document store | `kInternalError` (5) | `HttpServer::ResolveHttpTableContext`, `src/server/http_server.cpp` |
+| 500 | Resolved table has a null index or document store | `kInternalError` (5) | `HttpServer::ResolveHttpTableContext`, `src/server/http_query_handlers.cpp` |
 | 500 | Unhandled exception in the handler | `kInternalError` (5) | `HttpServer::InvokeRoute`, `src/server/http_server.cpp` |
-| 503 | Server loading a dump | `kServerLoading` (6028) | `HttpServer::AcquireHttpTable`, `src/server/http_server.cpp` |
-| 503 | Table is synchronizing | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
-| 503 | Configured table has no initial data yet | `kServerNotReady` (6029) | `src/server/http_server.cpp` |
+| 503 | Server loading a dump | `kServerLoading` (6028) | `HttpServer::AcquireHttpTable`, `src/server/http_query_handlers.cpp` |
+| 503 | Table is synchronizing | `kServerNotReady` (6029) | `src/server/http_query_handlers.cpp` |
+| 503 | Configured table has no initial data yet | `kServerNotReady` (6029) | `src/server/http_query_handlers.cpp` |
 
 The request is parsed first: a fault in the `Content-Type`, the body or its fields is reported before the table is looked at, and only a request that parsed is counted as a command. The table checks then run in the same order as on TCP: dump load (503, 6028), table resolution (404, 4007, for an unknown name or a bare name under a multi-database configuration), synchronization (503, 6029), then initial data (503, 6029). A request that fails resolution therefore never reaches either 6029 check. Both 6029 messages name the table by its catalog-resolved `<database>.<table>` key, whether the request used the qualified or the bare name. The initial-data check returns `{"error":"Table '<database>.<table>' has no initial data yet, please try again later","error_code":6029}`. It applies in both automatic and manual loading modes. With replication enabled, an active `SYNC` gates reads of every configured table. With replication disabled, it gates only the table being synchronized. The same checks apply to `/count`, `/facet`, and the document route.
 
@@ -184,9 +184,9 @@ Error bodies always have exactly two fields (`src/server/http_server.cpp`):
 
 ## POST /tables/{identity}/count
 
-Same preamble, table resolution, `q`, `mode` and `filters` handling as `/search` (`src/server/http_server.cpp` calls `PrepareHttpSearchQuery` with `apply_pagination=false`). Without `q` the count covers every indexed row narrowed by `filters`, like TCP `COUNT <table>`.
+Same preamble, table resolution, `q`, `mode` and `filters` handling as `/search` (`src/server/http_query_handlers.cpp` calls `PrepareHttpSearchQuery` with `apply_pagination=false`). Without `q` the count covers every indexed row narrowed by `filters`, like TCP `COUNT <table>`.
 
-Additional validation: the fields `limit`, `offset`, `sort`, `highlight` and `fuzzy` are **rejected**, each with `kQuerySyntaxError` and status 400 (`src/server/http_server.cpp`). Because `apply_pagination` is false, no default limit is applied and `sort`/`highlight`/`fuzzy` parsing is skipped (`src/server/http_server.cpp`).
+Additional validation: the fields `limit`, `offset`, `sort`, `highlight` and `fuzzy` are **rejected**, each with `kQuerySyntaxError` and status 400 (`src/server/http_query_handlers.cpp`). Because `apply_pagination` is false, no default limit is applied and `sort`/`highlight`/`fuzzy` parsing is skipped (`src/server/http_query_handlers.cpp`).
 
 Success: `200`, `application/json`.
 
@@ -194,7 +194,7 @@ Success: `200`, `application/json`.
 { "count": 42 }
 ```
 
-`count` is the full match count with no pagination applied (`src/server/http_server.cpp`).
+`count` is the full match count with no pagination applied (`src/server/http_query_handlers.cpp`).
 
 Error responses are the same set as `/search` minus the pagination, sort, highlight and fuzzy rows, plus the rejected-field row above.
 
@@ -202,7 +202,7 @@ Error responses are the same set as `/search` minus the pagination, sort, highli
 
 ## POST /tables/{identity}/facet
 
-Facet value counts. Body parsing and table resolution are those of `/search` (`HttpServer::ParseHttpJsonRequest` and `HttpServer::BindHttpQuery`, `src/server/http_server.cpp`).
+Facet value counts. Body parsing and table resolution are those of `/search` (`HttpServer::ParseHttpJsonRequest` and `HttpServer::BindHttpQuery`, `src/server/http_query_handlers.cpp`).
 
 ### Request body fields
 
@@ -211,13 +211,13 @@ Facet value counts. Body parsing and table resolution are those of `/search` (`H
 | `column` | string | yes | — | Presence; type; `IsSafeColumnName` |
 | `q` | string | no | — | Same rules as `/search`: absent lists facet values over every indexed row; present must be a string without control characters and not empty or only whitespace (400, 3000 `Field 'q' must be non-empty`) |
 | `mode` | string | no | `"literal"` | Must be a string, and exactly `"literal"` or `"boolean"` (`ParseHttpQueryMode`) |
-| `limit` | integer | no | `api.default_limit` | Same rules as `/search` (`src/server/http_server.cpp` passes `apply_pagination=true`) |
+| `limit` | integer | no | `api.default_limit` | Same rules as `/search` (`src/server/http_query_handlers.cpp` passes `apply_pagination=true`) |
 | `offset` | integer | no | `0` | Same rules as `/search` |
 | `filters` | object | no | — | Same rules as `/search` |
 
-The values of `mode` and `filters` are parsed in `src/server/http_query_request.cpp`; every other citation in this table is `src/server/http_server.cpp`.
+The values of `mode` and `filters` are parsed in `src/server/http_query_request.cpp`; every other citation in this table is `src/server/http_query_handlers.cpp`.
 
-`sort`, `highlight` and `fuzzy` are rejected with `kQuerySyntaxError` / 400 (`src/server/http_server.cpp`).
+`sort`, `highlight` and `fuzzy` are rejected with `kQuerySyntaxError` / 400 (`src/server/http_query_handlers.cpp`).
 
 The facet query is built exactly as for `/search`: the command `FACET "<identity>" <column> [<q>]` is run through `QueryParser::Parse`, with `q` quoted in literal mode and passed unquoted in boolean mode, where the same clause-keyword rejection applies (`src/server/http_query_request.cpp`).
 
@@ -238,16 +238,16 @@ Success: `200`, `application/json`.
 }
 ```
 
-- `count` is the number of returned facet entries after pagination (`src/server/http_server.cpp`).
+- `count` is the number of returned facet entries after pagination (`src/server/http_query_handlers.cpp`).
 - `facets` is in the order `FACET` lists values (`spec/tcp-commands.md` §8.4).
-- `total_count` is the number of distinct values before pagination (`src/server/http_server.cpp`, `src/server/search_pipeline.cpp`).
+- `total_count` is the number of distinct values before pagination (`src/server/http_query_handlers.cpp`, `src/server/search_pipeline.cpp`).
 
 Errors: as `/search`, plus three of this route's own (all 400):
 
 | Condition | `error_code` | Citation |
 |---|---|---|
-| Missing / non-string `column` | `kQuerySyntaxError` (3000) | `PrepareHttpFacetQuery`, `src/server/http_server.cpp` |
-| `column` fails `IsSafeColumnName` — `Invalid facet column` | `kQuerySyntaxError` (3000), matching TCP | `PrepareHttpFacetQuery`, `src/server/http_server.cpp` |
+| Missing / non-string `column` | `kQuerySyntaxError` (3000) | `PrepareHttpFacetQuery`, `src/server/http_query_handlers.cpp` |
+| `column` fails `IsSafeColumnName` — `Invalid facet column` | `kQuerySyntaxError` (3000), matching TCP | `PrepareHttpFacetQuery`, `src/server/http_query_handlers.cpp` |
 | `column` is well-formed but resolves to no configured filter column — `Facet column "…" not found` | `kIndexNotFound` (4000) | `ExecuteFacetPipeline`, `src/server/search_pipeline.cpp` |
 
 The last of these is raised inside the pipeline and is mapped to HTTP 400 by `HttpServer::SendError(res, Error)` (`src/server/http_server.cpp`).
@@ -256,9 +256,9 @@ The last of these is raised inside the pipeline and is mapped to HTTP 400 by `Ht
 
 ## GET /tables/{identity}/{primary_key}
 
-Fetch one document by primary key. No body, no `Content-Type` requirement (`src/server/http_server.cpp`).
+Fetch one document by primary key. No body, no `Content-Type` requirement (`src/server/http_query_handlers.cpp`).
 
-Both path segments are percent-decoded by cpp-httplib before matching. `{identity}` goes through the same qualification / catalog resolution as the POST routes; an unknown name is `kTableNotFound` / 404 (`src/server/http_server.cpp`). `{primary_key}` is everything after the table segment, used verbatim with no validation (`src/server/http_server.cpp`); because decoding happens before matching and the route's key group is greedy, a key containing `/` is reachable as `%2F`.
+Both path segments are percent-decoded by cpp-httplib before matching. `{identity}` goes through the same qualification / catalog resolution as the POST routes; an unknown name is `kTableNotFound` / 404 (`src/server/http_query_handlers.cpp`). `{primary_key}` is everything after the table segment, used verbatim with no validation (`src/server/http_query_handlers.cpp`); because decoding happens before matching and the route's key group is greedy, a key containing `/` is reachable as `%2F`.
 
 Success: `200`, `application/json`.
 
@@ -269,7 +269,7 @@ Success: `200`, `application/json`.
 }
 ```
 
-`filters` is omitted when the document has none (`src/server/http_server.cpp`).
+`filters` is omitted when the document has none (`src/server/http_query_handlers.cpp`).
 
 | Status | Condition | `error_code` |
 |---|---|---|
@@ -280,7 +280,7 @@ Success: `200`, `application/json`.
 | 503 | Table synchronizing | `kServerNotReady` (6029) |
 | 503 | Configured table has no initial data yet | `kServerNotReady` (6029) |
 
-Every row in this table is implemented in `src/server/http_server.cpp`.
+Unhandled exceptions are answered in `src/server/http_server.cpp`; every other row in this table is implemented in `src/server/http_query_handlers.cpp`.
 
 ---
 
@@ -635,7 +635,7 @@ The body must be a JSON object (`src/server/http_server.cpp`) and **any field ot
 | 503 | No optimize callback wired | `kServerInitMissingDependency` (6026) |
 | 503 | Any other `ERROR` frame from the callback: `SYNC` in flight (4011), another long operation, critical or insufficient memory (6030), shutdown (6027), no configured table (4007), catalog missing (4008) | the frame's own code |
 
-The JSON text is parsed in `src/server/http_query_request.cpp`; every other row in this table is implemented in `src/server/http_server.cpp`. The body carries the handler's own code and message in every case.
+The JSON text is parsed in `src/server/http_query_request.cpp` and the `Content-Type` is checked in `src/server/http_query_handlers.cpp`; every other row in this table is implemented in `src/server/http_server.cpp`. The body carries the handler's own code and message in every case.
 
 ---
 
@@ -731,7 +731,7 @@ Every row in this table is implemented in `src/server/http_server.cpp`.
 
 The preflight response is `204` with no body (`src/server/http_server.cpp`).
 
-No other security headers are emitted: there is no `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`, `Referrer-Policy`, or `Access-Control-Allow-Credentials` anywhere in `src/server/http_server.cpp`. TLS is not terminated by this server; only `httplib::Server` (plain HTTP) is instantiated (`src/server/http_server.cpp`).
+No other security headers are emitted: there is no `Strict-Transport-Security`, `X-Content-Type-Options`, `X-Frame-Options`, `Content-Security-Policy`, `Referrer-Policy`, or `Access-Control-Allow-Credentials` anywhere in `src/server/http_server.cpp` or `src/server/http_query_handlers.cpp`. TLS is not terminated by this server; only `httplib::Server` (plain HTTP) is instantiated (`src/server/http_server.cpp`).
 
 ## Status-code mapping
 
@@ -758,7 +758,7 @@ A small set of handlers supplies a status explicitly because the transport or op
 | Optimize callback missing | 503 | `kServerInitMissingDependency` (6026) |
 | Not ready (`/health/ready`) | 503 | — (health body has no `error_code`) |
 
-Every row in these tables is implemented in `src/server/http_server.cpp`. The JSON error envelope remains exactly `{"error": ..., "error_code": ...}`; an explicit HTTP status does not replace or rewrite the error code.
+The wrong `Content-Type` is answered in `src/server/http_query_handlers.cpp`; every other row in these tables is implemented in `src/server/http_server.cpp`. The JSON error envelope remains exactly `{"error": ..., "error_code": ...}`; an explicit HTTP status does not replace or rewrite the error code.
 
 By error-code range (ranges from the project's error taxonomy, `src/utils/error.h`):
 
@@ -773,7 +773,7 @@ By error-code range (ranges from the project's error taxonomy, `src/utils/error.
 
 The TCP surface is normative. Remaining differences are listed below; shared validation errors and HTTP status mapping are described in the route tables above.
 
-In every table of this section, the *HTTP behaviour* column describes the HTTP server unless the cell names another file: request bodies are parsed in `src/server/http_query_request.cpp`, and everything else is in `src/server/http_server.cpp`.
+In every table of this section, the *HTTP behaviour* column describes the HTTP server unless the cell names another file: request bodies are parsed in `src/server/http_query_request.cpp`, the `/tables/` routes are handled in `src/server/http_query_handlers.cpp`, and everything else is in `src/server/http_server.cpp`.
 
 ### Authentication and authorization
 
