@@ -21,6 +21,8 @@
 
 #include <arpa/inet.h>
 #include <gtest/gtest.h>
+#include <spdlog/sinks/callback_sink.h>
+#include <spdlog/spdlog.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -33,6 +35,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 #include <vector>
 
@@ -43,6 +46,7 @@
 #include "mysql/binlog_reader_interface.h"
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
+#include "support/deterministic_gate.h"
 #include "tcp_server_test_helpers.h"
 
 namespace mygramdb::server {
@@ -379,10 +383,53 @@ TEST_F(TcpServerLifecycleTest, RestartAfterSuccessfulStopReopensAdmissionForReal
   const std::string response =
       server_->GetDispatcher()->Dispatch("DUMP SAVE restart_after_stop.dmp", connection_context);
   EXPECT_EQ(response.rfind("OK DUMP_STARTED ", 0), 0U) << response;
+  EXPECT_TRUE(coordinator->WaitForIdle(std::chrono::seconds(10))) << "Stop() would cancel the save";
 
   auto stopped_again = server_->Stop();
   ASSERT_TRUE(stopped_again) << stopped_again.error().to_string();
   EXPECT_TRUE(std::filesystem::exists(test_dump_dir_ / "restart_after_stop.dmp"));
+}
+
+TEST_F(TcpServerLifecycleTest, StopCancelsARunningDumpSaveInsteadOfWaitingForIt) {
+  config::Config full_config;
+  full_config.dump.interval_sec = 0;
+  config::TableConfig table_config;
+  table_config.name = "test";
+  table_config.ngram_size = 1;
+  full_config.tables.push_back(table_config);
+  ASSERT_TRUE(table_context_.doc_store->AddDocument("1"));
+  BuildAndStart(&full_config);
+
+  // Holds the save after a table's documents, with its temporary file on disk.
+  mygramdb::testing::DeterministicGate gate;
+  std::atomic<bool> blocked{false};
+  const auto hold_save = [&](const spdlog::details::log_msg& msg) {
+    const std::string_view text(msg.payload.data(), msg.payload.size());
+    if (text.find("document_store_saved_to_stream") != std::string_view::npos && !blocked.exchange(true)) {
+      gate.ArriveAndWait();
+    }
+  };
+  const auto previous_logger = spdlog::default_logger();
+  auto logger =
+      std::make_shared<spdlog::logger>("save_mid_write", std::make_shared<spdlog::sinks::callback_sink_st>(hold_save));
+  logger->set_level(spdlog::level::debug);
+  spdlog::set_default_logger(logger);
+
+  ConnectionContext connection_context;
+  const std::string started = server_->GetDispatcher()->Dispatch("DUMP SAVE held.dmp", connection_context);
+  const bool held = gate.WaitUntilArrived(std::chrono::seconds(10));
+  server_->BeginShutdown();
+  gate.Release();
+  const auto stop_started_at = std::chrono::steady_clock::now();
+  const auto stopped = server_->Stop();
+  const auto elapsed = std::chrono::steady_clock::now() - stop_started_at;
+  spdlog::set_default_logger(previous_logger);
+
+  EXPECT_EQ(started.rfind("OK DUMP_STARTED ", 0), 0U) << started;
+  ASSERT_TRUE(held);
+  EXPECT_TRUE(stopped) << stopped.error().to_string();
+  EXPECT_LT(elapsed, std::chrono::seconds(5));
+  EXPECT_TRUE(std::filesystem::is_empty(test_dump_dir_)) << "the save ran to its end or left a temporary file";
 }
 
 #ifdef USE_MYSQL
