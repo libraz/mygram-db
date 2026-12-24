@@ -68,8 +68,8 @@ struct ReadinessInputs {
 /**
  * @brief The classification, computed once and rendered by each surface.
  *
- * The inputs are echoed back so a renderer never has to re-read the state it
- * passed in, which is how the surfaces drifted apart in the first place.
+ * The inputs are echoed back so a renderer never re-reads state that may have
+ * changed since the verdict.
  */
 struct ReadinessVerdict {
   bool ready = true;
