@@ -5,7 +5,9 @@
 
 #pragma once
 
+#include <cstdint>
 #include <functional>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -114,5 +116,33 @@ AstDocumentSet EvaluateBooleanAstExpanded(const query::QueryNode& node, const As
 
 /// Resolve a subexpression result to the documents it selects.
 std::vector<storage::DocId> MaterializeAstDocumentSet(AstDocumentSet evaluated, const CorpusProvider& corpus);
+
+// search_execution.cpp
+
+/// Overload for a flat vector of terms
+bool ShouldApplyVerifyText(const std::string& verify_mode, const std::vector<std::string>& terms);
+
+bool RequiresExactTextForHybridFragments(const std::vector<std::string>& terms, index::Index* current_index,
+                                         int ngram_size, int kanji_ngram_size, bool cross_boundary_ngrams);
+
+/// Decide whether NOT terms must be confirmed against stored text, using the
+/// same verification policy the positive terms of the path are judged by.
+bool ShouldVerifyExclusions(const config::Config* full_config, const std::vector<std::string>& positive_terms,
+                            const std::vector<std::string>& not_terms);
+
+/// Sorted DocIDs matching any NOT term, under the same expansion and verification ApplyNotFilter uses.
+std::vector<storage::DocId> CollectNotTermMatches(
+    const std::vector<std::string>& not_terms, index::Index* current_index, storage::DocumentStore* current_doc_store,
+    int ngram_size, int kanji_ngram_size, bool cross_boundary_ngrams, const query::SynonymDictionary* synonym_dict,
+    const std::unordered_map<std::string, SearchTermInfo>* precomputed_infos, bool verify_exclusions);
+
+SearchPipelineResult ExecuteWithBooleanAst(const query::Query& query, const query::QueryNode& ast,
+                                           index::Index* current_index, storage::DocumentStore* current_doc_store,
+                                           const config::Config* full_config,
+                                           const std::vector<std::string>& verify_terms_for_mode, int ngram_size,
+                                           int kanji_ngram_size, bool cross_boundary,
+                                           std::optional<uint32_t> fuzzy_max_distance = std::nullopt,
+                                           const query::SynonymDictionary* synonym_dict = nullptr,
+                                           const TermInfoLookup* precomputed_term_infos = nullptr);
 
 }  // namespace mygramdb::server::search_pipeline::internal

@@ -785,7 +785,7 @@ FUZZY [1|2]
   (`src/query/query_parser_clauses.cpp`).
 - `FUZZY` widens what a positive term matches and never what a `NOT` removes. A term under `NOT`
   excludes only its exact occurrences, whether written as a clause or inside a boolean expression
-  (`src/server/search_pipeline.cpp`, `src/server/search_boolean_ast.cpp`).
+  (`src/server/search_execution.cpp`, `src/server/search_boolean_ast.cpp`).
 
 ---
 

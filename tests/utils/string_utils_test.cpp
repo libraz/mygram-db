@@ -571,7 +571,7 @@ TEST(StringUtilsTest, EmojiNormalization) {
  */
 // IsCJKIdeograph is the classifier GenerateHybridNgrams uses at index time
 // to pick ascii_ngram_size vs kanji_ngram_size; any query-time guard
-// reasoning about the same term's coverage (search_pipeline.cpp's
+// reasoning about the same term's coverage (search_execution.cpp's
 // HasUncoveredHybridFragment) must call this exact function rather than
 // keep its own copy of these ranges, or the two can drift apart.
 TEST(StringUtilsTest, IsCJKIdeographCoversDocumentedRanges) {
