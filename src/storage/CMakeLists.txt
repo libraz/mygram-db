@@ -9,6 +9,7 @@ add_library(mygramdb_storage STATIC
   dump_format_v2.cpp
   dump_format_v2_integrity.cpp
   dump_format_v2_reader.cpp
+  dump_format_v2_writer.cpp
   dump_text_conversion.cpp
   filter_index.cpp
   filter_index_range.cpp

@@ -141,7 +141,7 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 |------|---------------|---------|----------|------------------|
 | 4000 | `kIndexNotFound` | Index not found | `TCP+`, `HTTP` — search and facet pipelines | `src/server/search_pipeline.cpp` |
 | 4001 | `kIndexCorrupted` | Index corrupted | `unreferenced` | — |
-| 4002 | `kIndexSerializationFailed` | Index serialization failed | `internal` — masked into 5012 by `src/storage/dump_format_v2.cpp` | `src/index/index_serialization.cpp` |
+| 4002 | `kIndexSerializationFailed` | Index serialization failed | `internal` — masked into 5012 by `src/storage/dump_format_v2_writer.cpp` | `src/index/index_serialization.cpp` |
 | 4003 | `kIndexDeserializationFailed` | Index deserialization failed | `internal` — masked into 5011 by `src/storage/dump_format_internal.cpp` | `src/index/index_serialization.cpp` |
 | 4004 | `kIndexDocumentNotFound` | Document not found | `TCP+` (`GET`), `HTTP` (`GET /tables/{table}/{primary_key}`) | `src/server/response_formatter.cpp`, `src/server/handlers/document_handler.cpp`, `src/server/http_server.cpp` |
 | 4005 | `kIndexInvalidDocID` | Invalid document ID | `unreferenced` | — |
@@ -174,7 +174,7 @@ Query-parser codes reach TCP through `RequestDispatcher::Dispatch` (`src/server/
 | 5009 | `kStorageSnapshotBuildFailed` | Snapshot build failed | `internal` — a source whose GTID mode is disabled, an empty snapshot GTID, a snapshot query that cannot be rendered, a snapshot row whose column lengths are unavailable or that lacks its primary key or text source, an internal batch size mismatch, or cancellation in the loader. Failed source queries and row streams retain their own classified error | `src/loader/initial_loader.cpp` |
 | 5010 | `kStorageDocIdExhausted` | DocID exhausted | `internal` | `src/storage/document_store.cpp` |
 | 5011 | `kStorageDumpReadError` | Storage dump read error | `TCP+` (`DUMP LOAD`, `DUMP VERIFY`, `DUMP INFO`), `internal` (startup restore) | `src/storage/dump_format_v2_reader.cpp`, `src/storage/dump_format_v2_integrity.cpp`, `src/storage/dump_format_v1.cpp`, `src/server/handlers/dump_handler.cpp` |
-| 5012 | `kStorageDumpWriteError` | Storage dump write error | `TCP+` (`DUMP SAVE`) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v2.cpp`, `src/storage/dump_format_v1.cpp` |
+| 5012 | `kStorageDumpWriteError` | Storage dump write error | `TCP+` (`DUMP SAVE`) | `src/server/handlers/dump_handler.cpp`, `src/storage/dump_format_v2_writer.cpp`, `src/storage/dump_format_v1.cpp` |
 
 ### Network/Server (6000-6999)
 
@@ -365,9 +365,9 @@ Factual observations about the current behaviour.
 
 - **`DUMP SAVE` discards the underlying storage code.** `DUMP LOAD`, `DUMP VERIFY`, and `DUMP INFO` forward `result.error().code()` verbatim (`src/server/handlers/dump_handler.cpp`), but the synchronous `DUMP SAVE` path returns a fixed 5012 with the message `"Dump save failed"` regardless of cause.
 
-- **Index-payload errors are masked on both dump directions, document-store errors are not.** Index serialization failures become 5012 (`src/storage/dump_format_v2.cpp`) and index deserialization failures become 5011 (`src/storage/dump_format_internal.cpp`), so 4002, 4003, 5004, and 5008 never reach a client. The document-store loader is returned unchanged (`src/storage/dump_format_internal.cpp`), so 5001 and 5003 do reach the client from the same command.
+- **Index-payload errors are masked on both dump directions, document-store errors are not.** Index serialization failures become 5012 (`src/storage/dump_format_v2_writer.cpp`) and index deserialization failures become 5011 (`src/storage/dump_format_internal.cpp`), so 4002, 4003, 5004, and 5008 never reach a client. The document-store loader is returned unchanged (`src/storage/dump_format_internal.cpp`), so 5001 and 5003 do reach the client from the same command.
 
-- **A document-store save failure keeps its message but not its code.** `WriteDumpV2` returns it as 5012 carrying the store's own message, whereas an index save failure becomes 5012 `"Write operation failed"` (`src/storage/dump_format_v2.cpp`).
+- **A document-store save failure keeps its message but not its code.** `WriteDumpV2` returns it as 5012 carrying the store's own message, whereas an index save failure becomes 5012 `"Write operation failed"` (`src/storage/dump_format_v2_writer.cpp`).
 
 - **Replication connect failures record one code and return another.** On a failed binlog connection, `SetLastError` stores 2000 while the value returned to the caller — and thus to a `REPLICATION START` frame — is whatever `Connection::Connect` produced (`src/mysql/binlog_reader.cpp`). The `last_error_code` field and the error frame can therefore disagree for the same event.
 
