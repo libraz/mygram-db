@@ -37,6 +37,9 @@ std::atomic<bool> g_memory_stays_exhausted{false};
 std::atomic<const char*> g_failing_thread{nullptr};
 thread_local const char t_thread_mark = 0;
 
+/// The largest allocation asked for since this was last set to zero.
+std::atomic<size_t> g_largest_requested{0};
+
 struct SizeRange {
   size_t smallest;
   size_t largest;
@@ -86,6 +89,9 @@ bool ShouldFail(size_t size) noexcept {
 }  // namespace
 
 void* operator new(size_t size) {
+  if (size > g_largest_requested.load(std::memory_order_relaxed)) {
+    g_largest_requested.store(size, std::memory_order_relaxed);
+  }
   void* ptr = ShouldFail(size) ? nullptr : std::malloc(size == 0 ? 1 : size);
   if (ptr == nullptr) {
     throw std::bad_alloc();
@@ -126,9 +132,11 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 
+#include "absl/container/flat_hash_map.h"
 #include "cache/cache_key.h"
 #include "cache/cache_manager.h"
 #include "fake_mysql_server.h"
@@ -140,6 +148,7 @@ void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
 #include "server/mock_binlog_reader.h"
 #include "server/sync_operation_manager.h"
 #include "support/cache_insert.h"
+#include "utils/hash_utils.h"
 
 using namespace binlog_test;
 
@@ -267,6 +276,173 @@ TEST_F(BinlogApplyAllocationFailureTest, AKeyChangeWhoseFiltersCannotBeCopiedSto
   EXPECT_FALSE(WorkerStopsOn(MakeKeyChange()));
   EXPECT_FALSE(doc_store_.GetDocId("1").has_value());
   EXPECT_TRUE(doc_store_.GetDocId("2").has_value());
+}
+
+/// Where a hash table of the index or the store grows, taken from a table of the same type.
+struct GrowthPoint {
+  size_t entries;        ///< Entries it holds when the next one makes it grow
+  SizeRange allocation;  ///< What it then asks for
+};
+
+template <typename Value>
+using MapByString = absl::flat_hash_map<std::string, Value, mygram::utils::TransparentStringHash,
+                                        mygram::utils::TransparentStringEqual>;
+
+template <typename Map>
+SizeRange AllocationOfReserve(Map& map, size_t entries) {
+  g_largest_requested = 0;
+  map.reserve(entries);
+  const size_t size = g_largest_requested;
+  return {size, size};
+}
+
+/// The first growth past enough entries that nothing else on the apply path is as large.
+template <typename Map>
+GrowthPoint NextGrowth() {
+  constexpr size_t kEnoughEntries = 100;
+  Map map;
+  while (true) {
+    const size_t capacity = map.capacity();
+    const SizeRange allocation = AllocationOfReserve(map, map.size() + 1);
+    if (map.size() >= kEnoughEntries && map.capacity() != capacity) {
+      return {map.size(), allocation};
+    }
+    if constexpr (std::is_same_v<typename Map::key_type, std::string>) {
+      map.try_emplace(std::to_string(map.size()));
+    } else {
+      map.try_emplace(static_cast<DocId>(map.size() + 1));
+    }
+  }
+}
+
+/**
+ * @brief A table of the live index or store that cannot grow is broken for every search, so the process ends;
+ *        any other failure on the same row stops replication.
+ */
+class BinlogApplyGrowthTest : public BinlogApplyAllocationFailureTest {
+ protected:
+  using Growths = std::vector<std::pair<SizeRange, int64_t>>;  ///< Each size with the tables that ask for it
+
+  void SetUp() override {
+    BinlogApplyAllocationFailureTest::SetUp();
+    ReaderAccess::CurrentGtid(*reader_) = kAppliedGtid;
+    ASSERT_EQ(by_doc_id_.entries, by_key_.entries);
+    ASSERT_EQ(by_doc_id_.entries, filters_.entries);
+    ASSERT_EQ(by_doc_id_.entries, terms_.entries);
+  }
+
+  /// One bigram that no other row has.
+  static std::string Bigram(size_t row) {
+    return {static_cast<char>('a' + row / 26), static_cast<char>('a' + row % 26)};
+  }
+
+  std::unique_ptr<BinlogEvent> Row(BinlogEventType type, size_t row, const std::string& text) {
+    return std::make_unique<BinlogEvent>(MakeEvent(type, "key" + std::to_string(row), 1, text));
+  }
+
+  /// As many rows as every table takes without growing once more, with one term each.
+  void FillUpToTheGrowth() {
+    for (size_t row = 0; row < by_doc_id_.entries; ++row) {
+      ASSERT_FALSE(WorkerStopsOn(Row(BinlogEventType::INSERT, row, Bigram(row))));
+    }
+    ASSERT_EQ(doc_store_.Size(), by_doc_id_.entries);
+    ASSERT_EQ(index_.TermCount(), terms_.entries);
+  }
+
+  /// Refuse each growth that @p event causes in turn. One that it does not cause would let the process live.
+  void ExpectEveryRefusedGrowthEndsTheProcess(const BinlogEvent& event, const Growths& growths) {
+    for (const auto& [allocation, tables] : growths) {
+      for (int64_t table = 0; table < tables; ++table) {
+        SCOPED_TRACE("table " + std::to_string(table) + " that asks for " + std::to_string(allocation.largest));
+        const auto apply = [&, sizes = allocation, before = table] {
+          auto copy = std::make_unique<BinlogEvent>(event);
+          FailAllocation(sizes, before);
+          WorkerStopsOn(std::move(copy));
+        };
+        EXPECT_EXIT(apply(), ::testing::KilledBySignal(SIGABRT), "could not enlarge an in-memory index or document");
+      }
+    }
+    EXPECT_FALSE(WorkerStopsOn(std::make_unique<BinlogEvent>(event))) << "the row is refused with memory too";
+  }
+
+  const GrowthPoint by_doc_id_ = NextGrowth<absl::flat_hash_map<DocId, std::string>>();
+  const GrowthPoint by_key_ = NextGrowth<MapByString<DocId>>();
+  const GrowthPoint filters_ = NextGrowth<absl::flat_hash_map<DocId, storage::DocumentFilterValues>>();
+  const GrowthPoint terms_ = NextGrowth<MapByString<std::shared_ptr<index::PostingList>>>();
+};
+
+using BinlogApplyGrowthDeathTest = BinlogApplyGrowthTest;
+
+TEST_F(BinlogApplyGrowthDeathTest, AnInsertThatCannotEnlargeATableEndsTheProcess) {
+  FillUpToTheGrowth();
+  // By document: the keys, the stored text and the original text; by key: the documents.
+  ASSERT_EQ(by_doc_id_.allocation.largest, by_key_.allocation.largest);
+  ExpectEveryRefusedGrowthEndsTheProcess(
+      *Row(BinlogEventType::INSERT, by_doc_id_.entries, "zz"),
+      {{by_doc_id_.allocation, 4}, {filters_.allocation, 1}, {terms_.allocation, 1}});
+}
+
+TEST_F(BinlogApplyGrowthDeathTest, AnUpdateThatCannotEnlargeTheIndexEndsTheProcess) {
+  FillUpToTheGrowth();
+  ExpectEveryRefusedGrowthEndsTheProcess(*Row(BinlogEventType::UPDATE, 0, Bigram(0) + "9"), {{terms_.allocation, 1}});
+}
+
+TEST_F(BinlogApplyGrowthDeathTest, AnUpdateThatGivesARowItsFirstTextEndsTheProcess) {
+  ASSERT_FALSE(WorkerStopsOn(Row(BinlogEventType::INSERT, terms_.entries, "")));
+  for (size_t row = 0; row < by_doc_id_.entries; ++row) {
+    ASSERT_FALSE(WorkerStopsOn(Row(BinlogEventType::INSERT, row, Bigram(row))));
+  }
+  ExpectEveryRefusedGrowthEndsTheProcess(*Row(BinlogEventType::UPDATE, terms_.entries, "zz"),
+                                         {{by_doc_id_.allocation, 2}});
+}
+
+TEST_F(BinlogApplyGrowthDeathTest, AnUpdateThatGivesARowItsFirstFiltersEndsTheProcess) {
+  auto bare = Row(BinlogEventType::INSERT, filters_.entries, "zz");
+  bare->filters.clear();
+  ASSERT_FALSE(WorkerStopsOn(std::move(bare)));
+  for (size_t row = 0; row < filters_.entries; ++row) {
+    ASSERT_FALSE(WorkerStopsOn(Row(BinlogEventType::INSERT, row, Bigram(row))));
+  }
+  ExpectEveryRefusedGrowthEndsTheProcess(*Row(BinlogEventType::UPDATE, filters_.entries, "zz"),
+                                         {{filters_.allocation, 1}});
+}
+
+TEST_F(BinlogApplyGrowthDeathTest, AnUpdateThatAddsAFilterColumnEndsTheProcess) {
+  constexpr size_t kColumns = 100;
+  const auto with_columns = [this](BinlogEventType type, size_t columns) {
+    auto event = Row(type, 0, "zz");
+    for (size_t column = event->filters.size(); column < columns; ++column) {
+      event->filters["column" + std::to_string(column)] = static_cast<int64_t>(column);
+    }
+    return event;
+  };
+  ASSERT_FALSE(WorkerStopsOn(with_columns(BinlogEventType::INSERT, kColumns)));
+  // The store makes room for every column of a row before it looks which ones are new.
+  MapByString<storage::FilterColumnId> column_ids;
+  column_ids.reserve(kColumns);
+  for (size_t column = 0; column < kColumns; ++column) {
+    column_ids.try_emplace(std::to_string(column));
+  }
+  const SizeRange growth = AllocationOfReserve(column_ids, kColumns + kColumns + 1);
+  ExpectEveryRefusedGrowthEndsTheProcess(*with_columns(BinlogEventType::UPDATE, kColumns + 1), {{growth, 1}});
+}
+
+TEST_F(BinlogApplyGrowthTest, AFailureOutsideTheTablesOnTheSameRowStopsReplication) {
+  FillUpToTheGrowth();
+  // One term however long it is, so the row still makes every table grow.
+  const auto event = Row(BinlogEventType::INSERT, by_doc_id_.entries, std::string(kFilterValueLength, 'z'));
+  auto copy = std::make_unique<BinlogEvent>(*event);
+  FailAllocation(StringOfLength(kFilterValueLength), 0);
+  EXPECT_TRUE(WorkerStopsOn(std::move(copy)));
+  ASSERT_EQ(g_allowance.load(), -1) << "the injected failure was not reached";
+  EXPECT_EQ(reader_->GetLastErrorCode(), mygram::utils::ErrorCode::kMySQLBinlogError);
+  EXPECT_EQ(reader_->GetCurrentGTID(), kAppliedGtid);
+  EXPECT_EQ(doc_store_.Size(), by_doc_id_.entries);
+  EXPECT_EQ(index_.TermCount(), terms_.entries);
+
+  EXPECT_FALSE(WorkerStopsOn(std::make_unique<BinlogEvent>(*event)));
+  EXPECT_EQ(doc_store_.Size(), by_doc_id_.entries + 1);
+  EXPECT_EQ(index_.TermCount(), terms_.entries + 1);
 }
 
 /**
