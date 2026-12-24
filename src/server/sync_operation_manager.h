@@ -289,10 +289,6 @@ class SyncOperationManager {
   /// Called by each worker before its first cancellation check.
   void SetBeforeWorkerStartHookForTest(std::function<void()> hook) { before_worker_start_hook_ = std::move(hook); }
 
-  auto RegisterNullLoaderScopedForTest(const std::string& table_name) {
-    return RegisterLoaderScoped(table_name, nullptr);
-  }
-
   [[nodiscard]] size_t ActiveLoaderCountForTest() const {
     std::lock_guard<std::mutex> lock(loaders_mutex_);
     return active_loaders_.size();
@@ -425,12 +421,6 @@ class SyncOperationManager {
    * @brief Unregister active initial loader
    */
   void UnregisterLoader(const std::string& table_name);
-
-  /**
-   * @brief Register a loader and return an exception-safe unregistration guard.
-   */
-  mygram::utils::ScopeGuard<std::function<void()>> RegisterLoaderScoped(const std::string& table_name,
-                                                                        loader::InitialLoader* loader);
 
   /**
    * @brief Restart replication from a saved GTID position

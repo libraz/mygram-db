@@ -451,7 +451,9 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     loader::InitialLoader loader(*mysql_conn, *candidate_index, *candidate_doc_store, ctx->config,
                                  current_config->mysql, current_config->build);
 
-    auto loader_registration = RegisterLoaderScoped(table_name, &loader);
+    // Armed first and without allocating: the loader must never stay registered once it is destroyed.
+    auto loader_registration = mygram::utils::ScopeGuard([this, &table_name]() { UnregisterLoader(table_name); });
+    RegisterLoader(table_name, &loader);
     if (cancellation_requested()) {
       loader.Cancel();
     }
@@ -829,12 +831,6 @@ void SyncOperationManager::RegisterLoader(const std::string& table_name, loader:
 void SyncOperationManager::UnregisterLoader(const std::string& table_name) {
   std::lock_guard<std::mutex> lock(loaders_mutex_);
   active_loaders_.erase(table_name);
-}
-
-mygram::utils::ScopeGuard<std::function<void()>> SyncOperationManager::RegisterLoaderScoped(
-    const std::string& table_name, loader::InitialLoader* loader) {
-  RegisterLoader(table_name, loader);
-  return mygram::utils::ScopeGuard<std::function<void()>>([this, table_name]() { UnregisterLoader(table_name); });
 }
 
 mygram::utils::Expected<void, mygram::utils::Error> SyncOperationManager::RestartReplicationFromGtid(

@@ -150,20 +150,6 @@ TEST_F(SyncOperationManagerApiTest, CurrentConfigSnapshotUsesRuntimeConfiguratio
   EXPECT_EQ(current_config->logging.level, "debug");
 }
 
-TEST_F(SyncOperationManagerApiTest, ScopedLoaderRegistrationUnregistersDuringExceptionUnwind) {
-  EXPECT_EQ(manager_->ActiveLoaderCountForTest(), 0U);
-
-  try {
-    auto registration = manager_->RegisterNullLoaderScopedForTest("users");
-    EXPECT_EQ(manager_->ActiveLoaderCountForTest(), 1U);
-    throw std::runtime_error("injected loader failure");
-  } catch (const std::runtime_error&) {
-  }
-
-  EXPECT_EQ(manager_->ActiveLoaderCountForTest(), 0U);
-  manager_->RequestShutdown();
-}
-
 TEST_F(SyncOperationManagerApiTest, ActiveSyncStatusUsesClientCompletableFrame) {
   auto start_result = manager_->StartSync("users");
   ASSERT_TRUE(start_result.has_value());

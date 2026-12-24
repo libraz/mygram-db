@@ -1053,6 +1053,45 @@ TEST_F(SyncWorkerAllocationFailureTest, NoCopyOfTheTableNameEndsTheProcess) {
   EXPECT_GT(ran, 1);
 }
 
+/// Every copy of the table's name that the worker makes fails in turn, up to the end of a snapshot that is refused.
+TEST_F(SyncWorkerAllocationFailureTest, NoLoaderStaysRegisteredAfterItsSync) {
+  using Row = std::vector<std::optional<std::string>>;
+  mygramdb::mysql::testing::FakeMysqlServer::Session session;
+  session.match = "FROM `app`.`articles`";
+  session.error_code = 1146;
+  session.answers = {{"gtid_mode", {Row{"ON"}}},
+                     {"information_schema.STATISTICS", {Row{"PRIMARY", "id"}}},
+                     {"IS_NULLABLE", {Row{"NO"}}},
+                     {"gtid_executed", {Row{kAppliedGtid}}}};
+  mygramdb::mysql::testing::FakeMysqlServer source({session});
+  UseSource(source);
+  constexpr size_t kNameLength = 30000;
+  UseTable(std::string(kNameLength, 'n'));
+  constexpr int64_t kMaxCopies = 200;
+  int64_t copies = 0;
+  int loads = 0;
+  for (bool reached = true; reached && copies < kMaxCopies; ++copies) {
+    SCOPED_TRACE("copy " + std::to_string(copies));
+    server::SyncOperationManager manager(tables_, &config_, nullptr);
+    manager.SetBeforeWorkerStartHookForTest([copies] {
+      g_failing_thread = &t_thread_mark;
+      FailAllocation(StringOfLength(kNameLength), copies);
+    });
+    ASSERT_TRUE(manager.StartSync(table_.name));
+    ASSERT_TRUE(manager.WaitForCompletion(/*timeout_sec=*/20));
+    reached = g_allowance.exchange(-1) == -1;
+    EndMemoryGone();
+    const std::string status = manager.GetSyncStatus();
+    EXPECT_NE(status.find("status=FAILED"), std::string::npos);
+    loads += status.find("refused by the test") != std::string::npos ? 1 : 0;
+    // A loader left behind here is a destroyed one, and the manager's shutdown would use it.
+    ASSERT_EQ(manager.ActiveLoaderCountForTest(), 0U);
+  }
+  EXPECT_LT(copies, kMaxCopies);
+  EXPECT_GT(copies, 1);
+  EXPECT_GT(loads, 0);
+}
+
 using SyncWorkerAllocationFailureDeathTest = SyncWorkerAllocationFailureTest;
 
 TEST_F(SyncWorkerAllocationFailureDeathTest, ASwapThatCannotBeUndoneEndsTheProcess) {
