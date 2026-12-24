@@ -294,12 +294,14 @@ class BinlogReader final : public IBinlogReader {
 
   /**
    * @brief Start reading binlog events
+   * @pre The caller holds no TableContext::generation_mutex: this waits for the worker, which takes it to apply a row.
    * @return Expected<void, Error> - success or start error
    */
   mygram::utils::Expected<void, mygram::utils::Error> Start() override;
 
   /**
    * @brief Stop reading binlog events
+   * @pre The caller holds no TableContext::generation_mutex: this waits for the worker, which takes it to apply a row.
    */
   void Stop() override;
 
