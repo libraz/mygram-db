@@ -94,13 +94,6 @@ class TableCatalog {
   const TableContext* GetTable(const std::string& name) const;
 
   /**
-   * @brief Check if a table exists
-   * @param name Table name
-   * @return true if table exists
-   */
-  bool TableExists(const std::string& name) const;
-
-  /**
    * @brief Resolve a (possibly bare) table identifier to its canonical key.
    *
    * Applies the same bare-to-qualified resolution as GetTable() but returns

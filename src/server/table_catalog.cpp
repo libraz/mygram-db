@@ -74,10 +74,6 @@ const TableContext* TableCatalog::GetTable(const std::string& name) const {
   return iter != tables_.end() ? iter->second : nullptr;
 }
 
-bool TableCatalog::TableExists(const std::string& name) const {
-  return ResolveTableKey(tables_, name).has_value();
-}
-
 std::optional<std::string> TableCatalog::ResolveName(const std::string& name) const {
   return ResolveTableKey(tables_, name);
 }

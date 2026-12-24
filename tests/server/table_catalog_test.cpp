@@ -140,24 +140,12 @@ TEST_F(TableCatalogTest, GetTableConstOverloadReturnsConstPointer) {
                 "GetTable() const must return const TableContext*");
 }
 
-// ===========================================================================
-// TableExists tests
-// ===========================================================================
-
-TEST_F(TableCatalogTest, TableExistsReturnsTrue) {
+TEST_F(TableCatalogTest, GetTableRejectsNamesThatAreNotInTheCatalog) {
   TableCatalog catalog(tables_);
 
-  EXPECT_TRUE(catalog.TableExists("articles"));
-  EXPECT_TRUE(catalog.TableExists("comments"));
-  EXPECT_TRUE(catalog.TableExists("users"));
-}
-
-TEST_F(TableCatalogTest, TableExistsReturnsFalse) {
-  TableCatalog catalog(tables_);
-
-  EXPECT_FALSE(catalog.TableExists("nonexistent"));
-  EXPECT_FALSE(catalog.TableExists(""));
-  EXPECT_FALSE(catalog.TableExists("ARTICLES"));  // Case-sensitive
+  EXPECT_EQ(catalog.GetTable("nonexistent"), nullptr);
+  EXPECT_EQ(catalog.GetTable(""), nullptr);
+  EXPECT_EQ(catalog.GetTable("ARTICLES"), nullptr);  // Case-sensitive
 }
 
 // ===========================================================================
@@ -243,8 +231,7 @@ TEST_F(TableCatalogTest, ConcurrentReadAccess) {
         if (table != nullptr) {
           ++success_count;
         }
-        auto exists = catalog.TableExists("comments");
-        if (exists) {
+        if (catalog.GetTable("comments") != nullptr) {
           ++success_count;
         }
         auto names = catalog.GetTableNames();
@@ -273,8 +260,8 @@ TEST_F(TableCatalogTest, SingleTableCatalog) {
 
   TableCatalog catalog(single_table);
 
-  EXPECT_TRUE(catalog.TableExists("only_table"));
-  EXPECT_FALSE(catalog.TableExists("articles"));
+  EXPECT_NE(catalog.GetTable("only_table"), nullptr);
+  EXPECT_EQ(catalog.GetTable("articles"), nullptr);
   EXPECT_EQ(catalog.GetTableNames().size(), 1u);
 }
 
@@ -285,7 +272,6 @@ TEST_F(TableCatalogTest, TableNameWithSpecialCharacters) {
 
   TableCatalog catalog(tables);
 
-  EXPECT_TRUE(catalog.TableExists("table-with_special.chars"));
   EXPECT_NE(catalog.GetTable("table-with_special.chars"), nullptr);
 }
 
