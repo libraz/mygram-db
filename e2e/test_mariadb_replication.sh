@@ -10,7 +10,8 @@
 #
 # Prerequisites:
 #   - Docker installed and running
-#   - MygramDB built (cmake --build build --parallel)
+#   - MygramDB built (cmake --build build --parallel), or MYGRAMDB_BINARY set to a
+#     server binary with mygram-cli beside it
 #
 
 set -uo pipefail
@@ -20,8 +21,8 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 COMPOSE_FILE="$SCRIPT_DIR/docker/docker-compose.mariadb.yml"
 CONFIG_FILE="${MYGRAMDB_CONFIG:-$SCRIPT_DIR/docker/mygramdb-test-mariadb.yaml}"
-MYGRAMDB_BIN="$PROJECT_ROOT/build/bin/mygramdb"
-MYGRAMDB_CLI="$PROJECT_ROOT/build/bin/mygram-cli"
+MYGRAMDB_BIN="${MYGRAMDB_BINARY:-$PROJECT_ROOT/build/bin/mygramdb}"
+MYGRAMDB_CLI="$(dirname "$MYGRAMDB_BIN")/mygram-cli"
 LOG_FILE="/tmp/mygramdb-mariadb-e2e.log"
 DUMP_DIR="$SCRIPT_DIR/results/dumps-mariadb"
 
@@ -122,7 +123,11 @@ fi
 # Start MariaDB
 log "Starting MariaDB container..."
 docker compose -f "$COMPOSE_FILE" down -v 2>/dev/null || true
-docker compose -f "$COMPOSE_FILE" up -d
+# The health check needs TCP, which the image's temporary init server does not serve.
+if ! docker compose -f "$COMPOSE_FILE" up -d --wait --wait-timeout 120; then
+  fail "MariaDB container did not become healthy"
+  exit 1
+fi
 
 # Wait for MariaDB to be ready
 log "Waiting for MariaDB to be ready..."
