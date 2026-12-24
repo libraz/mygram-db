@@ -1,6 +1,6 @@
 # RPM Build System
 
-This directory contains scripts and configurations for building MygramDB RPM packages for RHEL/AlmaLinux/Rocky Linux 9.
+This directory contains scripts and configurations for building MygramDB RPM packages for RHEL/AlmaLinux/Rocky Linux 9 and 10.
 
 ## Multi-Architecture Support
 
@@ -34,16 +34,21 @@ cd support/rpm
 ./test-rpm-build.sh --all
 ```
 
-Generated packages will be in `dist/rpm/`:
+#### Build for EL10:
+```bash
+cd support/rpm
+./test-rpm-build.sh --el-version 10
+```
+
+Generated packages will be in `dist/rpm/` (`.el10` instead of `.el9` for EL10):
 - `mygramdb-{version}-1.el9.{arch}.rpm` - Main package
 - `mygramdb-debuginfo-{version}-1.el9.{arch}.rpm` - Debug symbols
 - `mygramdb-debugsource-{version}-1.el9.{arch}.rpm` - Debug sources
-- `mygramdb-devel-{version}-1.el9.{arch}.rpm` - Development headers
 - `mygramdb-{version}-1.el9.src.rpm` - Source RPM
 
 ### Testing RPM Installation
 
-After building, test the package in a clean AlmaLinux 9 container:
+After building, test the package in a clean AlmaLinux container. For EL10, use `almalinux:10` and the `el10` MySQL repository package:
 
 For x86_64:
 ```bash
@@ -81,8 +86,8 @@ git push origin v1.2.3
 ```
 
 This will:
-1. Build RPM packages for x86_64 and aarch64 in parallel
-2. Test installation on AlmaLinux 9 for both architectures
+1. Build RPM packages for EL9 and EL10, each for x86_64 and aarch64, in parallel
+2. Test installation on the matching AlmaLinux release for both architectures
 3. Upload artifacts to GitHub Actions
 4. Create a GitHub Release with all packages attached
 
@@ -117,13 +122,13 @@ act -j build-rpm --env GITHUB_REF=refs/tags/v1.1.1 --matrix arch:x86_64
 act -j build-rpm --env GITHUB_REF=refs/tags/v1.1.1 --matrix arch:aarch64
 ```
 
-**Note**: Full workflow execution with act can be slow due to Docker-in-Docker and QEMU emulation. For actual RPM builds, use `./test-rpm-build.sh` instead. See [.github/ACT_TESTING.md](.github/ACT_TESTING.md) for detailed act usage.
+**Note**: Full workflow execution with act can be slow due to Docker-in-Docker and QEMU emulation. For actual RPM builds, use `./test-rpm-build.sh` instead.
 
 ## Build Process
 
 ### Docker-based Build
 
-1. **Base Image**: Rocky Linux 9
+1. **Base Image**: AlmaLinux 9 or 10, chosen by the `EL_VERSION` build argument
 2. **Build Dependencies**:
    - Oracle MySQL 8.4 repository and development libraries
    - CMake, GCC, and build tools
@@ -136,10 +141,10 @@ act -j build-rpm --env GITHUB_REF=refs/tags/v1.1.1 --matrix arch:aarch64
 
 ### Multi-Architecture Strategy
 
-The build system uses Docker buildx with QEMU emulation to build for different architectures:
+Docker buildx builds each architecture. GitHub Actions runs both natively; locally, the architecture that is not the host's own runs under QEMU emulation:
 
-- **x86_64**: Native build on GitHub Actions (linux/amd64)
-- **aarch64**: Emulated build using QEMU (linux/arm64)
+- **x86_64**: linux/amd64
+- **aarch64**: linux/arm64
 
 ### Caching
 
@@ -206,7 +211,7 @@ Package version is determined by git tags:
 - Tag format: `vX.Y.Z` (e.g., `v1.2.3`)
 - RPM version: `X.Y.Z` (without 'v' prefix)
 - RPM release: `1` (can be incremented for packaging fixes)
-- Full package name: `mygramdb-X.Y.Z-1.el9.{arch}.rpm`
+- Full package name: `mygramdb-X.Y.Z-1.el{9,10}.{arch}.rpm`
 
 ## References
 

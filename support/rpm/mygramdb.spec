@@ -107,10 +107,10 @@ fi
 
 %postun
 # Use systemd_postun (no auto-restart) instead of the _with_restart
-# variant.  MygramDB is an in-memory engine: on restart it replays the
-# full MySQL binlog from the last snapshot, which can take minutes and
-# leaves the instance unavailable.  Operators upgrading an HA pair must
-# sequence the upgrade explicitly (stop, upgrade, start, catch up).
+# variant.  MygramDB is an in-memory engine: a restart reloads the whole
+# index, from a dump or from MySQL, which can take minutes and leaves the
+# instance unavailable.  Operators upgrading an HA pair must sequence the
+# upgrade explicitly (stop, upgrade, start, catch up).
 %systemd_postun %{name}.service
 
 %files
