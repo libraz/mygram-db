@@ -245,7 +245,10 @@ def _run_connection_cost(args: argparse.Namespace, mygramdb: MygramdbClient) -> 
     times: list[float] = []
 
     for _ in range(iterations):
-        success, elapsed, _ = mygramdb.tcp_command_timed("INFO")
+        # The client times the exchange only; the connect is what is measured here.
+        start = time.perf_counter()
+        success, _, _ = mygramdb.tcp_command_timed("INFO")
+        elapsed = (time.perf_counter() - start) * 1000
         if success:
             times.append(elapsed)
 
@@ -363,6 +366,8 @@ def main() -> None:
     parser.add_argument("--mysql-socket", default="", help="MySQL Unix socket path")
 
     args = parser.parse_args()
+    if args.target == "mysql" and not args.compare:
+        parser.error("--target mysql needs --compare; other runs measure MygramDB only")
 
     # Handle --check-anomalies standalone mode
     if args.check_anomalies:
@@ -440,7 +445,7 @@ def main() -> None:
     if not args.compare and args.mode != "saturation":
         concurrency_levels = get_concurrency_levels(args.mode)
         duration = {"quick": 5.0, "standard": 15.0}.get(args.mode, 15.0)
-        target_results: dict = {"benchmarks": [], "target": args.target}
+        target_results: dict = {"benchmarks": [], "target": "mygramdb"}
 
         for scenario in scenarios:
             if scenario.query_type == "connection_cost":
