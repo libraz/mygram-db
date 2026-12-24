@@ -191,6 +191,23 @@ gtest_discover_tests(dump_format_v1_test
   PROPERTIES RESOURCE_LOCK storage_io
 )
 
+# Dump format V1 files read through the V2 entry points
+add_executable(dump_format_v1_dispatch_test
+  dump_format_v1_dispatch_test.cpp
+)
+
+target_link_libraries(dump_format_v1_dispatch_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+# RESOURCE_LOCK: Prevent parallel execution to avoid file I/O conflicts
+gtest_discover_tests(dump_format_v1_dispatch_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK storage_io
+)
+
 # Dump text normalization conversion tests
 add_executable(dump_text_conversion_test
   dump_text_conversion_test.cpp
