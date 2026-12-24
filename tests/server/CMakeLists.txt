@@ -761,6 +761,22 @@ gtest_discover_tests(facet_handler_test
   PROPERTIES RESOURCE_LOCK server_state
 )
 
+# Random SORT and FACET commands against a model of the table
+
+add_executable(sort_facet_random_test
+  sort_facet_random_test.cpp
+)
+
+target_link_libraries(sort_facet_random_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+gtest_discover_tests(sort_facet_random_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # VariableHandler tests (SET/SHOW VARIABLES commands)
 
 add_executable(variable_handler_test
