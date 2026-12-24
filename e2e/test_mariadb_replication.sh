@@ -30,8 +30,9 @@ DUMP_DIR="$SCRIPT_DIR/results/dumps-mariadb"
 MARIADB_VERSION="${MARIADB_VERSION:-11.8}"
 MARIADB_HOST="127.0.0.1"
 MARIADB_PORT="${MYSQL_PORT:-13306}"
+export MYGRAM_MYSQL_PORT="$MARIADB_PORT"
 MARIADB_USER="root"
-MARIADB_PASS="test_root_password"
+MARIADB_PASS="${MYSQL_TEST_PASSWORD:-test_root_password}"
 MARIADB_DB="testdb"
 
 MYGRAMDB_TCP_PORT=11017
@@ -95,6 +96,19 @@ cleanup() {
   docker compose -f "$COMPOSE_FILE" down -v 2>/dev/null || true
   rm -rf "$DUMP_DIR" 2>/dev/null || true
 }
+
+# Fail before anything starts when a port is already taken: the checks below must
+# reach this script's own server and database, never another stack's.
+if command -v lsof >/dev/null 2>&1; then
+  for port in "$MYGRAMDB_TCP_PORT" "$MYGRAMDB_HTTP_PORT" "$MARIADB_PORT"; do
+    holder=$(lsof -nP -iTCP:"$port" -sTCP:LISTEN 2>/dev/null | tail -n +2 || true)
+    if [[ -n "$holder" ]]; then
+      fail "port $port is already listening:"
+      echo "$holder"
+      exit 1
+    fi
+  done
+fi
 
 trap cleanup EXIT
 

@@ -12,7 +12,7 @@ services:
     ports:
       - "127.0.0.1:${MYSQL_PORT:-13306}:3306"
     environment:
-      MARIADB_ROOT_PASSWORD: test_root_password
+      MARIADB_ROOT_PASSWORD: ${MYSQL_TEST_PASSWORD:-test_root_password}
       MARIADB_DATABASE: testdb
       MARIADB_USER: repl_user
       MARIADB_PASSWORD: test_password

@@ -48,6 +48,10 @@ source "$SCRIPT_DIR/api-port-config.sh"
 MYGRAMDB_CONFIG=$(e2e_api_port_config run-all "$SCRIPT_DIR/docker/mygramdb-test.yaml" \
     "${MYGRAMDB_CONFIG:-}" "${MYGRAMDB_TCP_PORT:-}" "${MYGRAMDB_HTTP_PORT:-}")
 export MYGRAMDB_CONFIG
+# The config names the committed database port; the server takes another from here.
+if [ -n "${MYSQL_PORT:-}" ]; then
+    export MYGRAM_MYSQL_PORT="$MYSQL_PORT"
+fi
 
 # Start MySQL test container.
 #
