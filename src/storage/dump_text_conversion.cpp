@@ -34,7 +34,10 @@ using mygram::utils::Expected;
 using mygram::utils::MakeError;
 using mygram::utils::MakeUnexpected;
 
-constexpr size_t kDocumentsPerBatch = 5000;
+/// 400k documents of 200 characters load in 50 s, against 61 s with 5000 per batch,
+/// for 92 MB of temporary memory instead of 23 MB. Cancellation is checked between
+/// batches, which this keeps to about every 2 s of indexing.
+constexpr size_t kDocumentsPerBatch = 25000;
 
 enum class TableConversion {
   kNone,       // Every document already reads the same in the current form.

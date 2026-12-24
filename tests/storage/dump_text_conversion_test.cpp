@@ -330,6 +330,35 @@ TEST_P(DumpTextConversionTest, StopsAtEveryBatchWhenCancelled) {
   }
 }
 
+TEST_P(DumpTextConversionTest, CancelledDuringTheFirstBatchStopsBeforeTheSecond) {
+  constexpr int kOneMoreThanABatch = 25001;
+  Table source;
+  for (int row = 0; row < kOneMoreThanABatch; ++row) {
+    source.Add(std::to_string(row), "ｶﾞ", "ｶﾞ", "ガ");
+  }
+  Write(source);
+  RecordForm(1);
+
+  // Two batches decide and two convert; the request comes once the first of those has begun.
+  constexpr int kLastCheck = 4;
+  Table live;
+  FillLive(live);
+  int seen = 0;
+  const auto result = Read(live, {}, [&] { return validated_ && ++seen == kLastCheck; });
+  ASSERT_FALSE(result);
+  EXPECT_EQ(result.error().code(), ErrorCode::kCancelled);
+  ExpectLiveUntouched(live);
+
+  seen = 0;
+  Table complete;
+  const auto uncancelled = Read(complete, {}, [&] {
+    seen += validated_ ? 1 : 0;
+    return false;
+  });
+  ASSERT_TRUE(uncancelled) << uncancelled.error().message();
+  EXPECT_EQ(seen, kLastCheck);
+}
+
 TEST_P(DumpTextConversionTest, HoldsTheConvertedTablesToTheRestoreBudget) {
   // The dumped index is empty, so only the rebuilt one takes real memory.
   Table source;
