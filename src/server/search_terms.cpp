@@ -5,7 +5,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -26,6 +25,7 @@ using internal::EstimateTermInfoPostingSizes;
 using internal::GenerateTermInfoNgrams;
 using internal::GenerateTermsWithSynonymsNgrams;
 using internal::PopulateTermDocumentFrequency;
+
 namespace internal {
 
 std::vector<std::string> FlattenSynonymVariants(const std::vector<SynonymTermGroup>& groups) {
@@ -71,7 +71,7 @@ void PopulateTermDocumentFrequency(SearchTermInfo& term_info, index::Index* curr
     term_info.term_doc_freq = term_info.scanned_docs->size();
     return;
   }
-  if (term_info.estimated_size == 0 || term_info.estimated_size == std::numeric_limits<size_t>::max()) {
+  if (term_info.estimated_size == 0 || term_info.estimated_size == SearchTermInfo::kNotEstimated) {
     return;
   }
 
@@ -96,7 +96,7 @@ SearchTermInfo GenerateTermInfoNgrams(const std::string& search_term, index::Ind
   std::string normalized = current_index->NormalizeText(search_term);
   auto ngrams = mygram::utils::GenerateQueryNgrams(normalized, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
   mygram::utils::DeduplicateSorted(ngrams);
-  return {std::move(ngrams), std::numeric_limits<size_t>::max(), 0, std::move(normalized), false};
+  return {std::move(ngrams), SearchTermInfo::kNotEstimated, 0, std::move(normalized), false};
 }
 
 std::vector<SearchTermInfo> GenerateTermInfoNgrams(const std::vector<std::string>& search_terms,
@@ -112,7 +112,7 @@ std::vector<SearchTermInfo> GenerateTermInfoNgrams(const std::vector<std::string
 }
 
 void EstimateTermInfoPostingSize(SearchTermInfo& term_info, index::Index* current_index) {
-  size_t min_size = std::numeric_limits<size_t>::max();
+  size_t min_size = SearchTermInfo::kNotEstimated;
   for (const auto& ngram : term_info.ngrams) {
     const uint64_t posting_size = current_index->EstimatePostingSize(ngram);
     if (posting_size == 0) {
@@ -200,7 +200,7 @@ SynonymTermGroup GenerateNormalizedTermWithSynonymsNgrams(std::string_view norma
   for (const auto& synonym : synonyms) {
     auto ngrams = mygram::utils::GenerateQueryNgrams(synonym, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
     mygram::utils::DeduplicateSorted(ngrams);
-    group.variants.push_back({std::move(ngrams), std::numeric_limits<size_t>::max(), 0, synonym, false});
+    group.variants.push_back({std::move(ngrams), SearchTermInfo::kNotEstimated, 0, synonym, false});
     group.normalized_terms.push_back(synonym);
   }
   return group;

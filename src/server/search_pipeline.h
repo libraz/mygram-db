@@ -11,6 +11,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <set>
@@ -45,6 +46,9 @@ namespace mygramdb::server {
 
 /// @brief Term information with n-grams, posting estimate, and term-level document frequency
 struct SearchTermInfo {
+  /// estimated_size of a term that has no n-gram to estimate, or that was not estimated yet.
+  static constexpr size_t kNotEstimated = std::numeric_limits<size_t>::max();
+
   std::vector<std::string> ngrams;
   size_t estimated_size;
   uint64_t term_doc_freq = 0;

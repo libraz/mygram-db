@@ -7,7 +7,6 @@
 #include <cstdint>
 #include <functional>
 #include <iterator>
-#include <limits>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -36,6 +35,7 @@ using internal::ShouldApplyVerifyText;
 using internal::ShouldVerifyExclusions;
 using internal::SubtractSortedDocuments;
 using internal::UnionSortedDocuments;
+
 namespace internal {
 
 bool ShouldApplyVerifyText(const std::string& verify_mode, const std::vector<std::string>& terms) {
@@ -346,7 +346,7 @@ SearchPipelineResult Execute(const query::Query& query, const std::vector<Search
   // If any term has zero or max estimated size, the intersection result
   // is guaranteed to be empty, so skip the expensive search.
   for (const auto& ti : term_infos) {
-    if ((ti.estimated_size == 0 || ti.estimated_size == std::numeric_limits<size_t>::max()) &&
+    if ((ti.estimated_size == 0 || ti.estimated_size == SearchTermInfo::kNotEstimated) &&
         (!ti.ngrams.empty() || ti.normalized_term.empty())) {
       result.empty_term_detected = true;
       return result;

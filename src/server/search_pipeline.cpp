@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <chrono>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <optional>
 #include <queue>
@@ -60,6 +59,7 @@ using mygram::utils::MakeError;
 using mygram::utils::MakeRoaringFromVector;
 using mygram::utils::MakeUnexpected;
 using mygram::utils::RoaringBitmapPtr;
+
 namespace {
 
 /// A term whose n-grams exist but carry no postings must not be cached: the
@@ -78,7 +78,7 @@ bool ContainsEmptyPostingTerm(const std::vector<SearchTermInfo>& term_infos, boo
     if (term_info.ngrams.empty()) {
       return term_info.normalized_term.empty() || !invalidate_on_any_text_change;
     }
-    return term_info.estimated_size == 0 || term_info.estimated_size == std::numeric_limits<size_t>::max();
+    return term_info.estimated_size == 0 || term_info.estimated_size == SearchTermInfo::kNotEstimated;
   });
 }
 
@@ -759,10 +759,6 @@ mygram::utils::Expected<FullPipelineOutput, mygram::utils::Error> ExecuteFullPip
 
 mygram::utils::Expected<FacetPipelineOutput, mygram::utils::Error> ExecuteFacetPipeline(
     const query::Query& query, const FacetPipelineParams& params) {
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
   auto* current_index = params.search.current_index;
   auto* current_doc_store = params.search.current_doc_store;
   if (current_index == nullptr) {

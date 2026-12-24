@@ -33,6 +33,7 @@ using mygram::utils::RoaringBitmapPtr;
 using mygram::utils::RoaringToVector;
 using storage::BuildFilterOperands;
 using storage::FilterOperands;
+
 namespace {
 
 /// The storage ordering operator for GT/GTE/LT/LTE; nullopt for every other operator.

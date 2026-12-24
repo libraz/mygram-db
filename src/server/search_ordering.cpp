@@ -28,6 +28,21 @@ using internal::ShouldApplyVerifyText;
 using mygram::utils::ErrorCode;
 using mygram::utils::MakeError;
 using mygram::utils::MakeUnexpected;
+
+namespace {
+
+/// Without a SORT clause the order is that of the primary key, descending.
+bool OrdersByPrimaryKey(const query::Query& query, const std::string& primary_key_column) {
+  return !query.order_by.has_value() || query.order_by->IsPrimaryKey() ||
+         mygram::utils::EqualsAsciiCaseInsensitive(query.order_by->column, primary_key_column);
+}
+
+bool OrdersDescending(const query::Query& query) {
+  return !query.order_by.has_value() || query.order_by->order == query::SortOrder::DESC;
+}
+
+}  // namespace
+
 TopNOptimizationResult ApplySearchTopNOptimization(
     const query::Query& query, index::Index* current_index, storage::DocumentStore* current_doc_store,
     const config::Config* full_config, const std::vector<SearchTermInfo>& term_infos,
@@ -63,19 +78,7 @@ TopNOptimizationResult ApplySearchTopNOptimization(
 
   result.considered = true;
 
-  query::OrderByClause order_by;
-  if (query.order_by.has_value()) {
-    order_by = query.order_by.value();
-  } else {
-    order_by.column = "";
-    order_by.order = query::SortOrder::DESC;
-  }
-
-  auto equals_ignore_case = [](const std::string& lhs, const std::string& rhs) {
-    return mygram::utils::EqualsAsciiCaseInsensitive(lhs, rhs);
-  };
-
-  const bool is_primary_key_order = order_by.IsPrimaryKey() || equals_ignore_case(order_by.column, primary_key_column);
+  const bool is_primary_key_order = OrdersByPrimaryKey(query, primary_key_column);
   const bool is_score_sort = query.order_by.has_value() && query.order_by->IsScoreSort();
   const bool verify_text_required =
       full_config != nullptr && ShouldApplyVerifyText(full_config->memory.verify_text, all_search_terms);
@@ -94,7 +97,7 @@ TopNOptimizationResult ApplySearchTopNOptimization(
   }
 
   result.total_results = results.size();
-  result.reverse = order_by.order == query::SortOrder::DESC;
+  result.reverse = OrdersDescending(query);
   // Debug-info cosmetic only (see search_handler.cpp's optimization_used
   // string); a cache hit's slice is a pure vector operation either way, so
   // there is no term_infos to report a single-ngram fast path from.
@@ -133,10 +136,6 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> Score
     const query::Query& query, const std::vector<storage::DocId>& results,
     const std::vector<std::string>& all_search_terms, std::vector<SearchTermInfo>& term_infos,
     const RelevanceSortParams& params) {
-  using mygram::utils::ErrorCode;
-  using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
-
   if (params.full_config == nullptr || !params.full_config->bm25.enable) {
     return MakeUnexpected(
         MakeError(ErrorCode::kQueryInvalidSort, "SORT _score requires BM25 to be enabled in configuration"));
@@ -202,10 +201,8 @@ mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> Score
 mygram::utils::Expected<std::vector<storage::DocId>, mygram::utils::Error> SortAndPaginateResults(
     const query::Query& query, FullPipelineOutput& output, const RelevanceSortParams& params,
     const std::string& primary_key_column) {
-  const bool primary_key_order = !query.order_by.has_value() || query.order_by->IsPrimaryKey() ||
-                                 mygram::utils::EqualsAsciiCaseInsensitive(query.order_by->column, primary_key_column);
-  if (primary_key_order && params.doc_store != nullptr) {
-    const bool descending = !query.order_by.has_value() || query.order_by->order == query::SortOrder::DESC;
+  if (OrdersByPrimaryKey(query, primary_key_column) && params.doc_store != nullptr) {
+    const bool descending = OrdersDescending(query);
     using OptionalPage = std::optional<std::vector<storage::DocId>>;
     mygram::utils::Expected<OptionalPage, mygram::utils::Error> page{OptionalPage{}};
     if (output.match_set != nullptr) {
