@@ -14,7 +14,6 @@
 #include <algorithm>
 #include <cstdint>
 #include <iterator>
-#include <map>
 #include <optional>
 #include <string>
 #include <utility>
@@ -28,7 +27,6 @@
 namespace mygramdb::server {
 namespace {
 
-using mygramdb::testing::CheckFacetReply;
 using mygramdb::testing::Expression;
 using mygramdb::testing::Page;
 using mygramdb::testing::RandomPage;
@@ -94,18 +92,14 @@ void CheckSearch(Table& table, const Selection& selection, RandomSource& random)
 }
 
 void CheckFacet(Table& table, const Selection& selection, RandomSource& random) {
-  const bool by_label = random.OneIn(2);
+  const auto& facet = random.Of(mygramdb::testing::Facets());
   const Page page = RandomPage(random);
-  const std::string command = std::string("FACET t ") + (by_label ? "label" : "number") +
+  const std::string command = std::string("FACET t ") + facet.column +
                               (selection.expression ? " " + selection.text : "") + selection.condition.clause +
                               page.Clause();
-  std::map<std::string, uint64_t> counts;
-  for (const auto& [key, row] : selection.Of(table.rows())) {
-    if (by_label ? row.label.has_value() : row.number.has_value()) {
-      ++counts[by_label ? *row.label : std::to_string(*row.number)];
-    }
-  }
-  CheckFacetReply(command, table.Answer<FacetHandler>(command), counts, page);
+  EXPECT_EQ(table.Answer<FacetHandler>(command),
+            mygramdb::testing::FacetReply(facet.count(selection.Of(table.rows())), page))
+      << command;
 }
 
 std::vector<Selection> RandomSelections(RandomSource& random) {

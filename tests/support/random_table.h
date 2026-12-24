@@ -23,6 +23,7 @@
 #include <string>
 #include <string_view>
 #include <tuple>
+#include <type_traits>
 #include <unordered_map>
 #include <utility>
 #include <variant>
@@ -44,18 +45,38 @@ namespace mygramdb::testing {
 
 inline constexpr const char* kTableKey = "db.t";
 
+/// @p value as one of the integer types a column can hold; an unsigned type only when the value fits.
+inline storage::FilterValue StoredInteger(int64_t value, size_t type) {
+  switch (type) {
+    case 1:
+      return static_cast<int16_t>(value);
+    case 2:
+      return static_cast<int32_t>(value);
+    case 3:
+      return value < 0 ? storage::FilterValue(value) : storage::FilterValue(static_cast<uint16_t>(value));
+    case 4:
+      return value < 0 ? storage::FilterValue(value) : storage::FilterValue(static_cast<uint64_t>(value));
+    default:
+      return value;
+  }
+}
+
 struct Row {
   storage::DocId doc_id = 0;
   std::string text;
   std::optional<int64_t> number;
+  size_t number_type = 0;  ///< which stored type holds number, see StoredInteger
   std::optional<std::string> label;
   std::optional<double> ratio;
+  std::optional<int64_t> seconds;
 
   [[nodiscard]] storage::FilterMap Filters() const {
     storage::FilterMap filters;
-    filters["number"] = number ? storage::FilterValue(*number) : storage::FilterValue(std::monostate{});
+    filters["number"] = number ? StoredInteger(*number, number_type) : storage::FilterValue(std::monostate{});
     filters["label"] = label ? storage::FilterValue(*label) : storage::FilterValue(std::monostate{});
     filters["ratio"] = ratio ? storage::FilterValue(*ratio) : storage::FilterValue(std::monostate{});
+    filters["time"] =
+        seconds ? storage::FilterValue(storage::TimeValue{*seconds}) : storage::FilterValue(std::monostate{});
     return filters;
   }
 };
@@ -82,7 +103,10 @@ enum class KeyStyle { kAscending, kSignedIntegers, kIntegersAndStrings };
 class Table {
  public:
   explicit Table(RandomSource& random, const std::string& verify_text = "all")
-      : random_(random), key_style_(static_cast<KeyStyle>(random.Below(3))), context_(MakeContext(random)) {
+      : random_(random),
+        key_style_(static_cast<KeyStyle>(random.Below(3))),
+        mixes_integer_types_(random.OneIn(2)),
+        context_(MakeContext(random)) {
     config_.memory.verify_text = verify_text;
     config_.cache.enabled = true;
     config_.cache.min_query_cost_ms = 0.0;
@@ -214,13 +238,18 @@ class Table {
     Row row;
     row.text = context_->index->NormalizeText(RandomText(random_));
     if (!random_.OneIn(4)) {
-      row.number = random_.Between(-3, 3);
+      // Values whose order differs between their numbers and their little-endian bytes.
+      row.number = random_.Of<int64_t>({-300, -1, 0, 1, 2, 256, 300});
+      row.number_type = mixes_integer_types_ ? random_.Below(5) : 0;
     }
     if (!random_.OneIn(4)) {
       row.label = random_.Of<std::string>({"x", "y", "X", "xy", "猫", "10", "9"});
     }
     if (!random_.OneIn(4)) {
       row.ratio = random_.Between(-4, 4) * 0.5;
+    }
+    if (!random_.OneIn(4)) {
+      row.seconds = random_.Of<int64_t>({-3600, -1, 0, 1, 256, 3600});
     }
     return row;
   }
@@ -229,6 +258,7 @@ class Table {
 
   RandomSource& random_;
   KeyStyle key_style_;
+  bool mixes_integer_types_;
   std::unique_ptr<server::TableContext> context_;
   config::Config config_;
   std::unique_ptr<cache::CacheManager> cache_;
@@ -277,6 +307,7 @@ inline const std::vector<Sort>& Sorts() {
       {"number", [](const auto& lhs, const auto& rhs) { return Compare(lhs.second.number, rhs.second.number); }},
       {"label", [](const auto& lhs, const auto& rhs) { return Compare(lhs.second.label, rhs.second.label); }},
       {"ratio", [](const auto& lhs, const auto& rhs) { return Compare(lhs.second.ratio, rhs.second.ratio); }},
+      {"time", [](const auto& lhs, const auto& rhs) { return Compare(lhs.second.seconds, rhs.second.seconds); }},
   };
   return kSorts;
 }
@@ -291,34 +322,57 @@ inline void SortRows(std::vector<std::pair<std::string, Row>>& rows, const Sort&
   });
 }
 
-/// The values of a FACET reply must be those of @p counts, each once, by descending count.
-inline void CheckFacetReply(const std::string& command, const std::string& reply,
-                            std::map<std::string, uint64_t> counts, const Page& page = {}) {
-  std::vector<uint64_t> ranked;
-  for (const auto& [value, count] : counts) {
-    ranked.push_back(count);
-  }
-  std::sort(ranked.rbegin(), ranked.rend());
-  const size_t first = std::min(page.offset, ranked.size());
-  const size_t last = std::min(ranked.size(), page.offset + page.limit);
+using NamedRows = std::vector<std::pair<std::string, Row>>;
+using ValueCounts = std::vector<std::pair<std::string, uint64_t>>;
 
-  SCOPED_TRACE(command + "\n" + reply);
-  std::istringstream lines(reply);
-  std::string line;
-  std::getline(lines, line);
-  EXPECT_EQ(line, "OK FACET " + std::to_string(last - first) + " " + std::to_string(ranked.size()) + "\r");
-  size_t rank = first;
-  while (std::getline(lines, line) && line.find('\t') != std::string::npos) {
-    ASSERT_LT(rank, last);
-    const size_t tab = line.find('\t');
-    const auto value = counts.find(line.substr(0, tab));
-    ASSERT_NE(value, counts.end()) << "unknown or repeated value: " << line;
-    EXPECT_EQ(line.substr(tab + 1), std::to_string(value->second) + "\r");
-    EXPECT_EQ(value->second, ranked[rank]);
-    counts.erase(value);
-    ++rank;
+inline std::string DisplayValue(const std::string& value) {
+  return value;
+}
+inline std::string DisplayValue(int64_t value) {
+  return std::to_string(value);
+}
+
+/// The values @p Column has in @p rows, by descending count and then by ascending value.
+template <auto Column>
+ValueCounts CountValues(const NamedRows& rows) {
+  std::map<std::decay_t<decltype(*(Row{}.*Column))>, uint64_t> counts;
+  for (const auto& [key, row] : rows) {
+    if ((row.*Column).has_value()) {
+      ++counts[*(row.*Column)];
+    }
   }
-  EXPECT_EQ(rank, last);
+  ValueCounts ranked;
+  for (const auto& [value, count] : counts) {
+    ranked.emplace_back(DisplayValue(value), count);
+  }
+  std::stable_sort(ranked.begin(), ranked.end(),
+                   [](const auto& lhs, const auto& rhs) { return lhs.second > rhs.second; });
+  return ranked;
+}
+
+struct Facet {
+  const char* column;
+  ValueCounts (*count)(const NamedRows&);
+};
+
+inline const std::vector<Facet>& Facets() {
+  static const std::vector<Facet> kFacets = {
+      {"number", CountValues<&Row::number>},
+      {"label", CountValues<&Row::label>},
+      {"time", CountValues<&Row::seconds>},
+  };
+  return kFacets;
+}
+
+/// The reply to a FACET that counts @p values.
+inline std::string FacetReply(const ValueCounts& values, const Page& page = {}) {
+  const size_t first = std::min(page.offset, values.size());
+  const size_t last = std::min(values.size(), page.offset + page.limit);
+  std::string reply = "OK FACET " + std::to_string(last - first) + " " + std::to_string(values.size()) + "\r\n";
+  for (size_t i = first; i < last; ++i) {
+    reply += values[i].first + "\t" + std::to_string(values[i].second) + "\r\n";
+  }
+  return reply + "\r\n";
 }
 
 }  // namespace mygramdb::testing

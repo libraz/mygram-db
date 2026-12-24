@@ -15,7 +15,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <functional>
-#include <map>
+#include <iterator>
 #include <memory>
 #include <set>
 #include <sstream>
@@ -311,16 +311,14 @@ TEST(MatchModesRandomTest, SynonymsFindEveryWordOfTheGroup) {
           return search;
         });
       },
-      [](RandomSource& /*random*/, Table& table, const Search& search) {
+      [](RandomSource& random, Table& table, const Search& search) {
         const size_t found = CheckSearch(table, search, "").size();
-        std::map<std::string, uint64_t> counts;
-        for (const auto& [key, row] : table.rows()) {
-          if (row.label.has_value() && search.judge(row).required) {
-            ++counts[*row.label];
-          }
-        }
-        const std::string command = "FACET t label " + search.text + kEveryRow;
-        mygramdb::testing::CheckFacetReply(command, table.Answer<FacetHandler>(command), counts);
+        mygramdb::testing::NamedRows matching;
+        std::copy_if(table.rows().begin(), table.rows().end(), std::back_inserter(matching),
+                     [&](const auto& entry) { return search.judge(entry.second).required; });
+        const auto& facet = random.Of(mygramdb::testing::Facets());
+        const std::string command = std::string("FACET t ") + facet.column + " " + search.text + kEveryRow;
+        EXPECT_EQ(table.Answer<FacetHandler>(command), mygramdb::testing::FacetReply(facet.count(matching))) << command;
         return found;
       });
 }
