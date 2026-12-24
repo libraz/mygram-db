@@ -28,6 +28,7 @@ foreach(client_test
     mygramclient_validation_test
     mygramclient_c_test
     mygramclient_c_search_test
+    mygramclient_c_expression_test
 )
   add_executable(${client_test} ${client_test}.cpp)
   target_link_libraries(${client_test}
