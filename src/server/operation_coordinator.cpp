@@ -90,16 +90,11 @@ const char* OperationCoordinator::Name(LongOperation type) {
 }
 
 void OperationCoordinator::Release(uint64_t generation) {
-  bool became_idle = false;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    if (active_.has_value() && active_generation_ == generation) {
-      active_.reset();
-      active_generation_ = 0;
-      became_idle = true;
-    }
-  }
-  if (became_idle) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (active_.has_value() && active_generation_ == generation) {
+    active_.reset();
+    active_generation_ = 0;
+    // Under the lock: a waiter may destroy this object as soon as WaitForIdle() returns.
     idle_cv_.notify_all();
   }
 }
