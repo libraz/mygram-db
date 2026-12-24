@@ -122,55 +122,38 @@ TEST(PeriodicWorkerTest, ThrowingCallbackDoesNotKillWorker) {
   EXPECT_GE(ticks.load(), 2) << "subsequent ticks must keep firing after a throwing call";
 }
 
-TEST(PeriodicWorkerTest, NoExtraTaskAfterStopRequested) {
-  // Loop() rechecks should_stop_ after unlocking, so no task() call starts
-  // once Stop() has published should_stop_. The test sets `stop_requested`
-  // immediately before Stop(); the callback records any invocation that sees
-  // it as true, which must never happen.
-  //
-  // A long-running callback and short interval keep the worker inside task_()
-  // so the test thread's Stop() lands in the narrow unlock-to-task_() window.
-  //
-  // 200 iterations to make the narrow window reliable on slow CI.
+TEST(PeriodicWorkerTest, NoTaskRunsAfterStopReturns) {
+  // Stop() joins, so once it returns no task is running and none begins. A task
+  // that begins while Stop() is still in progress is allowed: the recheck after
+  // the unlock in Loop() only narrows that window, and no black-box test pins it.
   constexpr int kIterations = 200;
+  constexpr auto kInterval = std::chrono::milliseconds(1);
   for (int i = 0; i < kIterations; ++i) {
-    std::atomic<int> ticks{0};
-    std::atomic<int> ticks_after_stop_requested{0};
-    std::atomic<bool> stop_requested{false};
+    std::atomic<int> begun{0};
+    std::atomic<int> finished{0};
 
-    PeriodicWorker worker("test_no_extra_after_stop");
+    PeriodicWorker worker("test_no_task_after_stop");
     ASSERT_TRUE(worker
                     .Start(
                         [&] {
-                          if (stop_requested.load(std::memory_order_acquire)) {
-                            ticks_after_stop_requested.fetch_add(1, std::memory_order_relaxed);
-                          }
-                          ticks.fetch_add(1, std::memory_order_relaxed);
-                          // Long-ish task body so the worker spends most
-                          // of its time outside the wait_for() and the
-                          // unlock-to-task_() race window is exercised
-                          // every loop turn.
-                          std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                          begun.fetch_add(1);
+                          std::this_thread::sleep_for(kInterval);
+                          finished.fetch_add(1);
                         },
-                        std::chrono::milliseconds(1))
+                        kInterval)
                     .has_value());
 
-    // Wait for the worker to enter steady-state ticking so it is
-    // cycling through the unlock-task_()-relock loop, not just sitting
-    // in the first wait_for().
-    while (ticks.load(std::memory_order_acquire) < 2) {
+    while (begun.load() < 2) {
       std::this_thread::sleep_for(std::chrono::microseconds(100));
     }
-
-    // Set stop_requested BEFORE Stop(). Stop() inside takes mutex_,
-    // sets should_stop_, notifies, and joins. A worker thread sitting
-    // between lock.unlock() and task_() must not call task_() again;
-    // any such invocation would be counted in ticks_after_stop_requested.
-    stop_requested.store(true, std::memory_order_release);
+    // Spread Stop() over the wait, the unlock and the task of a cycle.
+    std::this_thread::sleep_for(std::chrono::microseconds(100) * (i % 20));
     worker.Stop();
 
-    const int leaked = ticks_after_stop_requested.load(std::memory_order_acquire);
-    ASSERT_EQ(0, leaked) << "task fired after stop was requested (iteration " << i << ")";
+    const int begun_at_return = begun.load();
+    ASSERT_EQ(begun_at_return, finished.load()) << "Stop() returned while a task was running (iteration " << i << ")";
+    std::this_thread::sleep_for(kInterval * 5);
+    ASSERT_EQ(begun_at_return, begun.load()) << "a task began after Stop() returned (iteration " << i << ")";
   }
 }
 
