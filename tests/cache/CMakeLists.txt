@@ -222,6 +222,25 @@ mygramdb_add_split_gtests(cache_manager_test
     CacheManagerTest.DisableEnableCycleInvalidationStillWorks
 )
 
+# Inserts that wait between BeginInsert and their commit
+add_executable(cache_manager_pending_test
+  cache_manager_pending_test.cpp
+)
+
+target_link_libraries(cache_manager_pending_test PRIVATE
+  mygramdb_cache
+  GTest::gtest_main
+)
+
+# RESOURCE_LOCK: Prevent parallel execution to avoid cache state conflicts
+gtest_discover_tests(cache_manager_pending_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES
+    LABELS "CONCURRENCY"
+    RESOURCE_LOCK cache_state
+)
+
 # Admission into a cache whose budget or key is still held by residents
 add_executable(cache_admission_test
   cache_admission_test.cpp
