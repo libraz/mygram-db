@@ -1,6 +1,6 @@
 # Dockerfile for building RPM packages
 # Supports el9 and el10 via EL_VERSION build argument
-# Uses AlmaLinux as base (Rocky Linux 10 not yet available on Docker Hub)
+# Uses AlmaLinux as base
 ARG EL_VERSION=9
 FROM almalinux:${EL_VERSION}
 
@@ -17,7 +17,7 @@ RUN echo "Building for platform: ${TARGETPLATFORM:-unknown}" && \
 
 # Install Oracle MySQL 8.4 Community repository
 # Binlog replication API (MYSQL_RPL) requires Oracle MySQL, not MariaDB
-# --nogpgcheck: el10 MySQL GPG key (RPM-GPG-KEY-mysql-2023) may be expired
+# --nogpgcheck: the key this release package ships expired on 2025-10-22
 RUN dnf -y install --nogpgcheck \
     https://dev.mysql.com/get/mysql84-community-release-el${EL_VERSION}-1.noarch.rpm && \
     (dnf -y module disable mysql 2>/dev/null || true)
