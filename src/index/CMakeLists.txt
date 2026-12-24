@@ -3,6 +3,7 @@ add_library(mygramdb_index STATIC
   index_optimization.cpp
   index_serialization.cpp
   posting_list.cpp
+  posting_list_serialization.cpp
   bm25_scorer.cpp
 )
 
