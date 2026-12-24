@@ -5,9 +5,11 @@
 
 #include "server/replication_pause_guard.h"
 
+#include <exception>
 #include <utility>
 
 #include "mysql/binlog_reader_interface.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::server::replication_pause {
@@ -22,13 +24,22 @@ Guard::Guard(mysql::IBinlogReader* reader, Counter& counter, std::atomic<bool>& 
       scope_(counter) {}
 
 Guard::~Guard() {
-  auto restored = Restore();
-  if (!restored) {
+  const auto log_failure = [this](const mygram::utils::Error& error) {
     mygram::utils::StructuredLog()
         .Event("replication_restart_failed")
         .Field("operation", operation_)
-        .FieldError(restored.error())
+        .FieldError(error)
         .Error();
+  };
+  // A restart that throws ends like one that returns an error: replication stays stopped.
+  try {
+    auto restored = Restore();
+    if (!restored) {
+      log_failure(restored.error());
+    }
+  } catch (const std::exception& e) {
+    mygram::utils::LogOrDrop(
+        [&] { log_failure(mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, e.what())); });
   }
 }
 
@@ -83,11 +94,13 @@ mygram::utils::Expected<void, mygram::utils::Error> Guard::Restore() {
 
   const bool last_releaser = scope_.Release();
   if (!last_releaser) {
-    mygram::utils::StructuredLog()
-        .Event("replication_pause_released")
-        .Field("operation", operation_)
-        .Field("last_releaser", false)
-        .Info();
+    mygram::utils::LogOrDrop([this] {
+      mygram::utils::StructuredLog()
+          .Event("replication_pause_released")
+          .Field("operation", operation_)
+          .Field("last_releaser", false)
+          .Info();
+    });
     return {};
   }
 
@@ -96,19 +109,23 @@ mygram::utils::Expected<void, mygram::utils::Error> Guard::Restore() {
     return {};
   }
   if (shutdown_flag_ != nullptr && shutdown_flag_->load(std::memory_order_acquire)) {
-    mygram::utils::StructuredLog()
-        .Event("replication_restart_skipped")
-        .Field("operation", operation_)
-        .Field("reason", "server_shutting_down")
-        .Info();
+    mygram::utils::LogOrDrop([this] {
+      mygram::utils::StructuredLog()
+          .Event("replication_restart_skipped")
+          .Field("operation", operation_)
+          .Field("reason", "server_shutting_down")
+          .Info();
+    });
     return {};
   }
 
   auto started = reader_->Start();
   if (!started) {
-    return mygram::utils::MakeUnexpected(started.error());
+    return started;
   }
-  mygram::utils::StructuredLog().Event("replication_resumed_after_dump").Field("operation", operation_).Info();
+  mygram::utils::LogOrDrop([this] {
+    mygram::utils::StructuredLog().Event("replication_resumed_after_dump").Field("operation", operation_).Info();
+  });
   return {};
 }
 

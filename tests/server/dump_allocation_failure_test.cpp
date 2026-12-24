@@ -7,8 +7,10 @@
 
 #include <gtest/gtest.h>
 #include <spdlog/sinks/null_sink.h>
+#include <spdlog/sinks/ostream_sink.h>
 #include <spdlog/spdlog.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -17,12 +19,17 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <utility>
 
 #include "dump_handler_test_fixture.h"
+#include "mock_binlog_reader.h"
 #include "server/operation_coordinator.h"
+#include "server/replication_pause_counter.h"
+#include "server/replication_pause_guard.h"
 #include "server/server_types.h"
 #include "server/snapshot_scheduler.h"
 
@@ -253,14 +260,15 @@ TEST_F(DumpAllocationFailureTest, WorkerThatCannotStartDoesNotRun) {
 
 class SnapshotAllocationFailureTest : public DumpAllocationFailureTest {
  protected:
-  std::unique_ptr<SnapshotScheduler> MakeScheduler(const std::string& dump_dir) {
+  std::unique_ptr<SnapshotScheduler> MakeScheduler(const std::string& dump_dir,
+                                                   mysql::IBinlogReader* reader = nullptr) {
     config::DumpConfig dump_config;
     dump_config.interval_sec = 3600;
     dump_config.retain = 1;
-    return std::make_unique<SnapshotScheduler>(dump_config, table_catalog_.get(), config_.get(), dump_dir, nullptr,
-                                               dump_save_in_progress_, replication_paused_for_dump_, nullptr, nullptr,
-                                               nullptr, std::function<bool()>{}, nullptr, nullptr, &progress_,
-                                               stats_.get(), &coordinator_);
+    return std::make_unique<SnapshotScheduler>(dump_config, table_catalog_.get(), config_.get(), dump_dir, reader,
+                                               dump_save_in_progress_, replication_paused_for_dump_,
+                                               &replication_pause_counter_, nullptr, nullptr, std::function<bool()>{},
+                                               nullptr, nullptr, &progress_, stats_.get(), &coordinator_);
   }
 
   /// Runs @p work on a thread of its own, which is refused allocations.
@@ -301,6 +309,94 @@ TEST_F(SnapshotAllocationFailureTest, SnapshotNeverLeavesASaveInProgress) {
   EXPECT_GT(saved, 0);
   EXPECT_GT(failed, 0);
 }
+
+#ifdef USE_MYSQL
+TEST_F(DumpAllocationFailureTest, EndOfAPauseReportsWhatTheReaderDoes) {
+  enum class Case { kResumes, kStillPausedByAnother, kShutsDown };
+  for (const Case which : {Case::kResumes, Case::kStillPausedByAnother, Case::kShutsDown}) {
+    SCOPED_TRACE(static_cast<int>(which));
+    AtEveryAllocation([&](int64_t position, int64_t count) {
+      MockBinlogReader reader;
+      reader.SetRunningForTest(true);
+      replication_pause::Counter counter;
+      std::atomic<bool> paused{false};
+      std::atomic<bool> shutdown{which == Case::kShutsDown};
+      // Longer than a string stores inline, so every log line allocates.
+      const std::string operation(100, 'x');
+      replication_pause::Guard first(&reader, counter, paused, &shutdown, operation);
+      first.Pause();
+      replication_pause::Guard second(&reader, counter, paused, &shutdown, operation);
+      if (which == Case::kStillPausedByAnother) {
+        second.Pause();
+      }
+
+      bool restored = false;
+      RefuseAllocations(position, count);
+      try {
+        restored = first.Restore().has_value();
+      } catch (const std::bad_alloc&) {
+        // Thrown by the reader's Start().
+      }
+      const int64_t refused = AllowAllocations();
+      EXPECT_EQ(restored, which != Case::kResumes || reader.IsRunning());
+      EXPECT_EQ(counter.IsPaused(), which == Case::kStillPausedByAnother);
+      return refused;
+    });
+  }
+}
+
+TEST_F(SnapshotAllocationFailureTest, SnapshotThatPausedReplicationAlwaysEndsThePause) {
+  MockBinlogReader reader;
+  reader.SetGtidForTest("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5");
+  reader.SetOnStart([] { ::operator delete(::operator new(1)); });
+  const auto scheduler = MakeScheduler(test_dump_dir_.string(), &reader);
+  int resumed = 0;
+  int stopped = 0;
+  AtEveryAllocation([&](int64_t position, int64_t count) {
+    progress_.Reset(DumpStatus::IDLE, "", 0);
+    reader.SetRunningForTest(true);
+    const int64_t refused = RunRefused(position, count, [&] { SnapshotSchedulerTestAccess::TakeSnapshot(*scheduler); });
+
+    EXPECT_FALSE(progress_.GetSnapshot().IsInProgress());
+    EXPECT_FALSE(replication_paused_for_dump_.load());
+    EXPECT_FALSE(replication_pause_counter_.IsPaused());
+    ExpectSlotsFree();
+    ++(reader.IsRunning() ? resumed : stopped);
+    return refused;
+  });
+  EXPECT_GT(resumed, 0);
+  EXPECT_GT(stopped, 0);
+}
+
+TEST_F(SnapshotAllocationFailureTest, RestartThatThrowsEndsLikeOneThatReturnsAnError) {
+  const std::string cause = "no connection to the source";
+  for (const bool throws : {false, true}) {
+    SCOPED_TRACE(throws ? "thrown" : "returned");
+    std::ostringstream log;
+    spdlog::set_default_logger(
+        std::make_shared<spdlog::logger>("capture", std::make_shared<spdlog::sinks::ostream_sink_mt>(log)));
+    MockBinlogReader reader;
+    reader.SetGtidForTest("3e11fa47-71ca-11e1-9e33-c80aa9429562:1-5");
+    reader.SetRunningForTest(true);
+    if (throws) {
+      reader.SetOnStart([&cause] { throw std::runtime_error(cause); });
+    } else {
+      reader.SetStartErrorForTest(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLConnectionFailed, cause));
+    }
+    SnapshotSchedulerTestAccess::TakeSnapshot(*MakeScheduler(test_dump_dir_.string(), &reader));
+
+    EXPECT_EQ(progress_.GetSnapshot().status, DumpStatus::COMPLETED);
+    EXPECT_EQ(reader.StartCount(), 1);
+    EXPECT_FALSE(reader.IsRunning());
+    EXPECT_FALSE(replication_paused_for_dump_.load());
+    EXPECT_FALSE(replication_pause_counter_.IsPaused());
+    EXPECT_NE(log.str().find("replication_restart_failed"), std::string::npos) << log.str();
+    EXPECT_NE(log.str().find(cause), std::string::npos) << log.str();
+    std::filesystem::remove_all(test_dump_dir_);
+    std::filesystem::create_directories(test_dump_dir_);
+  }
+}
+#endif  // USE_MYSQL
 
 TEST_F(SnapshotAllocationFailureTest, SchedulerThreadStartsAndEndsWithoutItsLogLines) {
   const auto scheduler = MakeScheduler(test_dump_dir_.string());
