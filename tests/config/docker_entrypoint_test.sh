@@ -83,8 +83,12 @@ MYGRAMDB_BINARY=$(command -v true) \
 DUMP_DIR=$test_dir/dumps \
 REPLICATION_STATE_FILE=$test_dir/replication.state \
 NETWORK_ALLOW_CIDRS=127.0.0.1/32 \
-sh "$entrypoint" mygramdb
+sh "$entrypoint" mygramdb > "$test_dir/started.log" 2>&1
 test "$(cat "$existing_config")" = '# operator-owned sentinel'
+if [ -s "$test_dir/started.log" ]; then
+  echo "the entrypoint wrote to the log of a started server; see $test_dir/started.log" >&2
+  exit 1
+fi
 
 fake_binary=$test_dir/config-test-failure
 cat > "$fake_binary" <<'EOF'
@@ -107,6 +111,7 @@ if [ "$status" -ne 78 ]; then
   echo "config-test exit status 78: got $status; see $test_dir/config-test-failure.log" >&2
   exit 1
 fi
+grep -Fxq "Using existing configuration file: $existing_config" "$test_dir/config-test-failure.log"
 
 grep -q 'DUMP_INTERVAL_SEC' "$4"
 if grep -q 'SNAPSHOT_INTERVAL_SEC' "$4"; then

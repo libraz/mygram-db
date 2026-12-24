@@ -186,9 +186,8 @@ mkdir -p "$(dirname "$CONFIG_FILE")"
 mkdir -p "$DUMP_DIR"
 mkdir -p "$(dirname "$REPLICATION_STATE_FILE")"
 
-if [ -e "$CONFIG_FILE" ]; then
-    echo "Using existing configuration file: $CONFIG_FILE"
-else
+config_generated=false
+if [ ! -e "$CONFIG_FILE" ]; then
   for pair in \
       "MYSQL_PORT:$MYSQL_PORT" "MYSQL_CONNECT_TIMEOUT_MS:$MYSQL_CONNECT_TIMEOUT_MS" \
       "TABLE_NGRAM_SIZE:$TABLE_NGRAM_SIZE" "TABLE_KANJI_NGRAM_SIZE:$TABLE_KANJI_NGRAM_SIZE" \
@@ -352,31 +351,42 @@ EOF
   fi
 
   umask "$previous_umask"
-  echo "Configuration file generated at: $CONFIG_FILE"
+  config_generated=true
 fi
-echo "MySQL: ${MYSQL_USER}@${MYSQL_HOST}:${MYSQL_PORT}/${MYSQL_DATABASE}"
-echo "Table: ${TABLE_NAME} (primary_key: ${TABLE_PRIMARY_KEY}, text_column: ${TABLE_TEXT_COLUMN})"
-echo "Dump: dir=${DUMP_DIR}, interval_sec=${DUMP_INTERVAL_SEC}, retain=${DUMP_RETAIN}"
-echo "API Server: ${API_BIND}:${API_PORT}"
-echo "HTTP Server: enabled=${API_HTTP_ENABLE}, ${API_HTTP_BIND}:${API_HTTP_PORT}"
-echo "Log Level: ${LOG_LEVEL}"
+
+# The environment describes the configuration only when the file came from it.
+describe_config() {
+    if [ "$config_generated" != true ]; then
+        echo "Using existing configuration file: $CONFIG_FILE"
+        return
+    fi
+    echo "Configuration file generated at: $CONFIG_FILE"
+    echo "MySQL: ${MYSQL_USER}@${MYSQL_HOST}:${MYSQL_PORT}/${MYSQL_DATABASE}"
+    echo "Table: ${TABLE_NAME} (primary_key: ${TABLE_PRIMARY_KEY}, text_column: ${TABLE_TEXT_COLUMN})"
+    echo "Dump: dir=${DUMP_DIR}, interval_sec=${DUMP_INTERVAL_SEC}, retain=${DUMP_RETAIN}"
+    echo "API Server: ${API_BIND}:${API_PORT}"
+    echo "HTTP Server: enabled=${API_HTTP_ENABLE}, ${API_HTTP_BIND}:${API_HTTP_PORT}"
+    echo "Log Level: ${LOG_LEVEL}"
+}
 
 # Execute command based on arguments
 case "$1" in
     test-config)
         # Test configuration
+        describe_config
         echo "Testing configuration..."
         shift
         exec "$MYGRAMDB_BINARY" -t -c "$CONFIG_FILE" "$@"
         ;;
     mygramdb|/usr/local/bin/mygramdb|"")
-        # Start mygramdb with generated config
+        # Silent unless the check fails: the log of a running container holds the server's lines only.
         [ $# -eq 0 ] || shift
-        echo "Validating configuration..."
         config_test_status=0
         config_test_output=$("$MYGRAMDB_BINARY" -t -c "$CONFIG_FILE" "$@") || config_test_status=$?
-        printf '%s\n' "$config_test_output"
         if [ "$config_test_status" -ne 0 ]; then
+            describe_config
+            echo "Validating configuration..."
+            printf '%s\n' "$config_test_output"
             echo "ERROR: Configuration validation failed!"
             exit "$config_test_status"
         fi

@@ -23,6 +23,10 @@ Entrypoint script that:
 - Validates the configuration
 - Starts MygramDB
 
+An existing configuration file wins over the environment variables, which are used only to generate the file when none exists.
+
+When the server starts, the entrypoint prints nothing, so `docker logs` holds the server's own lines in the configured `logging.format`. The one exception is a warning on stderr when the endpoint for the health check cannot be recorded. When the configuration is refused, it prints the path of the file and the output of the check; `test-config` prints them on request.
+
 **Environment Variables Supported:**
 - `MYSQL_*` - MySQL connection settings
 - `TABLE_*` - Table configuration
