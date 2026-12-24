@@ -179,6 +179,24 @@ if(USE_MYSQL AND MYSQL_FOUND)
       LABELS CONCURRENCY
   )
 
+  # Binlog reader tests of the GTID position
+  add_executable(binlog_reader_position_test
+    binlog_reader_position_test.cpp
+  )
+
+  target_link_libraries(binlog_reader_position_test
+    mygramdb_server
+    GTest::gtest_main
+    GTest::gmock
+  )
+
+  gtest_discover_tests(binlog_reader_position_test
+    DISCOVERY_MODE POST_BUILD
+    DISCOVERY_TIMEOUT 30
+    PROPERTIES RESOURCE_LOCK mysql_connection
+      LABELS CONCURRENCY
+  )
+
   add_executable(binlog_reader_events_test
     binlog_reader_events_test.cpp
   )
