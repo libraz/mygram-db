@@ -63,7 +63,8 @@ e2e/
 │   ├── load/                   #   Concurrent load, performance regression detection
 │   ├── persistence/            #   DUMP SAVE/LOAD round-trip
 │   ├── resilience/             #   MySQL restart recovery
-│   └── multi_table/            #   Multi-table independence
+│   ├── multi_table/            #   Multi-table independence
+│   └── security/               #   Administrative commands behind AUTH
 ├── benchmark.py                # CLI benchmark tool
 ├── conftest.py                 # pytest fixtures
 ├── pyproject.toml              # Python dependencies, pytest/ruff/mypy config
@@ -98,6 +99,7 @@ The table intentionally omits hand-maintained test counts. Use
 | `persistence` | Persistence | DUMP SAVE/LOAD round-trip |
 | `resilience` | Failure Recovery | Reconnection after MySQL restart |
 | `multi_table` | Multi-table | Table independence |
+| `security` | Access Control | Administrative commands behind `AUTH` |
 
 ### Running by Category
 

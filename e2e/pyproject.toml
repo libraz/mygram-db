@@ -37,6 +37,7 @@ testpaths = [
     "tests/persistence",
     "tests/concurrency",
     "tests/multi_table",
+    "tests/security",
     "tests/resilience",
     "tests/load",
     "tests/benchmark",
