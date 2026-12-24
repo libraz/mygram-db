@@ -104,13 +104,14 @@ TEST(DocumentStoreStressTest, ConcurrentAddRemoveMemoryStress) {
   std::atomic<bool> stop{false};
   std::atomic<int> add_success{0};
   std::atomic<int> remove_success{0};
-  std::vector<std::thread> threads;
+  std::vector<std::thread> producers;
+  std::vector<std::thread> consumers;
 
   // Producer threads - add documents
   for (int t = 0; t < kNumThreads / 2; ++t) {
-    threads.emplace_back([&store, &stop, &add_success, t]() {
+    producers.emplace_back([&store, &add_success, t]() {
       int counter = 0;
-      while (!stop && counter < kOperationsPerThread) {
+      while (counter < kOperationsPerThread) {
         std::string pk = "stress_add_thread_" + std::to_string(t) + "_doc_" + std::to_string(counter) +
                          "_with_extra_padding_for_memory_allocation";
 
@@ -130,7 +131,7 @@ TEST(DocumentStoreStressTest, ConcurrentAddRemoveMemoryStress) {
 
   // Consumer threads - remove documents (will remove whatever exists)
   for (int t = 0; t < kNumThreads / 2; ++t) {
-    threads.emplace_back([&store, &stop, &remove_success]() {
+    consumers.emplace_back([&store, &stop, &remove_success]() {
       while (!stop) {
         // Get all doc IDs and try to remove some
         auto all_ids = store.GetAllDocIds();
@@ -147,16 +148,15 @@ TEST(DocumentStoreStressTest, ConcurrentAddRemoveMemoryStress) {
     });
   }
 
-  // Let it run for a bit
-  std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  for (auto& producer : producers) {
+    producer.join();
+  }
   stop = true;
-
-  for (auto& thread : threads) {
-    thread.join();
+  for (auto& consumer : consumers) {
+    consumer.join();
   }
 
-  // Verify operations completed without crashes
-  EXPECT_GT(add_success.load(), 0) << "No documents were added";
+  EXPECT_EQ(add_success.load(), kNumThreads / 2 * kOperationsPerThread) << "An add was refused";
   // Note: remove_success may be 0 if all adds happened after removes finished
 
   // Every document that was added and not removed is still addressable, and the

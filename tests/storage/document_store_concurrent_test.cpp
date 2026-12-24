@@ -162,76 +162,55 @@ TEST(DocumentStoreConcurrentTest, ConcurrentSizeCalls) {
 
   // Add initial documents
   constexpr int kInitialDocs = 100;
+  constexpr int kWriters = 2;
+  constexpr int kAddsPerWriter = 500;
   for (int i = 0; i < kInitialDocs; i++) {
     (void)store.AddDocument(std::to_string(i), {});
   }
 
   std::atomic<bool> stop{false};
-  std::atomic<int> size_calls{0};
-  std::atomic<int> add_calls{0};
-  std::atomic<int> remove_calls{0};
+  std::vector<std::thread> readers;
+  std::vector<std::thread> writers;
 
-  std::vector<std::thread> threads;
-
-  // Size reader threads - continuously call Size()
+  // Size reader threads - call Size() until every writer is done, and at least once
   for (int i = 0; i < 4; i++) {
-    threads.emplace_back([&store, &stop, &size_calls]() {
-      while (!stop) {
-        size_t size = store.Size();
-        size_calls++;
-        // Size should be reasonable
-        EXPECT_LT(size, 10000);  // Sanity check
+    readers.emplace_back([&store, &stop]() {
+      do {
+        EXPECT_LE(store.Size(), static_cast<size_t>(kInitialDocs + kWriters * kAddsPerWriter));
         std::this_thread::yield();
-      }
+      } while (!stop);
     });
   }
 
   // Writer threads - add documents
-  for (int i = 0; i < 2; i++) {
-    threads.emplace_back([&store, &stop, &add_calls, i]() {
-      int doc_id = 1000 + i * 1000;
-      while (!stop) {
-        FilterMap filters;
-        filters["thread_id"] = static_cast<int32_t>(i);
-        (void)store.AddDocument("add_" + std::to_string(doc_id++), filters);
-        add_calls++;
-        std::this_thread::sleep_for(std::chrono::microseconds(100));
+  for (int i = 0; i < kWriters; i++) {
+    writers.emplace_back([&store, i]() {
+      FilterMap filters;
+      filters["thread_id"] = static_cast<int32_t>(i);
+      for (int j = 0; j < kAddsPerWriter; j++) {
+        EXPECT_TRUE(store.AddDocument("add_" + std::to_string(i) + "_" + std::to_string(j), filters));
       }
     });
   }
 
-  // Remover threads - remove documents
+  // Remover threads - each removes its half of the initial documents
   for (int i = 0; i < 2; i++) {
-    threads.emplace_back([&store, &stop, &remove_calls, i]() {
-      int idx = i;
-      while (!stop) {
-        // Try to remove documents (may fail if already removed)
-        DocId doc_id = static_cast<DocId>((idx % kInitialDocs) + 1);
-        store.RemoveDocument(doc_id);
-        remove_calls++;
-        idx += 2;  // Each thread works on different documents
-        std::this_thread::sleep_for(std::chrono::microseconds(150));
+    writers.emplace_back([&store, i]() {
+      for (int idx = i; idx < kInitialDocs; idx += 2) {
+        EXPECT_TRUE(store.RemoveDocument(static_cast<DocId>(idx + 1)));
       }
     });
   }
 
-  // Run for a short duration
-  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  for (auto& t : writers) {
+    t.join();
+  }
   stop = true;
-
-  // Wait for all threads
-  for (auto& t : threads) {
+  for (auto& t : readers) {
     t.join();
   }
 
-  // Verify operations completed without crashes
-  EXPECT_GT(size_calls.load(), 0);
-  EXPECT_GT(add_calls.load(), 0);
-  EXPECT_GT(remove_calls.load(), 0);
-
-  // Final size should be consistent and reasonable
-  size_t final_size = store.Size();
-  EXPECT_LT(final_size, 10000);
+  EXPECT_EQ(store.Size(), static_cast<size_t>(kWriters * kAddsPerWriter));
 }
 
 /**
