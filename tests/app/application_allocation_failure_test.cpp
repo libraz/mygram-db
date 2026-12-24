@@ -276,35 +276,43 @@ TEST_F(ApplicationAllocationFailureTest, AFailedStartWithoutMemoryStillExitsWith
 
 TEST_F(ApplicationAllocationFailureTest, AReopenWithoutMemoryLeavesTheServerRunning) {
   int64_t refused = 0;
-  const auto reopen = []() {
+  const std::string failed = "log_file_reopen_failed";
+  const auto request = []() {
     SignalManager::signal_flags_.log_reopen_requested = 1;
     EXPECT_TRUE(WaitUntil([]() { return SignalManager::signal_flags_.log_reopen_requested == 0; }));
-    // The main thread allocates nothing between two requests, so the reopen is over once the count rests.
+  };
+  const auto reopen = [&]() {
+    std::error_code ignored;
+    std::filesystem::remove(LogPath(), ignored);  // A reopen that failed has left no file.
+    request();
+    EXPECT_TRUE(WaitUntil([&]() { return LogText().find("log_file_reopened") != std::string::npos; }));
+  };
+  const auto reopen_without_memory = [&]() {
+    std::error_code error;
+    std::filesystem::rename(LogPath(), MovedPath(), error);
+    EXPECT_FALSE(error) << error.message();
+    Arm(refused, 1, false);
+    request();
+    // Its line may be lost, so its end shows only in the count. The main thread allocates nothing between two requests.
     int64_t seen = -1;
     while (seen != g_made) {
       seen = g_made;
-      std::this_thread::sleep_for(milliseconds(10));
+      std::this_thread::sleep_for(milliseconds(50));
     }
+    const bool reached = g_refusals == 0;
+    Disarm();
+    return reached;
   };
   const int status = Serve([&]() {
-    const std::string failed = "log_file_reopen_failed";
     bool reported = false;
     for (bool reached = true; reached; refused += reached ? 1 : 0) {
       SCOPED_TRACE(refused);
-      std::filesystem::rename(LogPath(), MovedPath());
-      Arm(refused, 1, false);
-      reopen();
-      reached = g_refusals == 0;
-      Disarm();
+      reached = reopen_without_memory();
       reported = reported || TextOf(MovedPath()).find(failed) != std::string::npos;
       EXPECT_EQ(LogText().find(failed), std::string::npos) << "a file in use was reported as not opened";
-      reopen();
+      reopen();  // The next request, with memory, moves to the new file.
     }
     EXPECT_TRUE(reported);
-    // The next request, with memory, moves to the new file.
-    std::filesystem::rename(LogPath(), MovedPath());
-    reopen();
-    EXPECT_NE(LogText().find("log_file_reopened"), std::string::npos);
   });
   EXPECT_EQ(status, 0);
   EXPECT_GT(refused, 5);
