@@ -582,7 +582,8 @@ TEST(ServerOrchestratorStartupTest, SynonymTooShortForTheNgramSizeIsReported) {
   EXPECT_NE(text.find("event=synonym_variant_unreachable table=posts term=z ngram_size=3 kanji_ngram_size=3"),
             std::string::npos)
       << text;
-  EXPECT_EQ(text.find("term=zebra"), std::string::npos) << "a reachable term was reported";
+  EXPECT_EQ(text.find("synonym_variant_unreachable"), text.rfind("synonym_variant_unreachable"))
+      << "only the short term may be reported, and once" << text;
 }
 
 TEST(ServerOrchestratorStartupTest, HttpSurfaceAdoptsTheQueryCacheOwnedByTheTcpServer) {
