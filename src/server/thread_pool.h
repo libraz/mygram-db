@@ -96,9 +96,9 @@ class ThreadPool {
   std::atomic<bool> shutdown_{false};
   std::atomic<size_t> active_workers_{0};  // Workers that dequeued a task but have not finished it
 
-  // Idle-state notification used by Shutdown(timeout_ms) to avoid the previous
-  // 10ms polling loop. Lives under a separate mutex so signalling never
-  // requires queue_mutex_ to be held while a waiter is blocked on this CV.
+  // Idle-state notification used by Shutdown(timeout_ms). Lives under a
+  // separate mutex so signalling never requires queue_mutex_ to be held while
+  // a waiter is blocked on this CV.
   mutable std::mutex idle_cv_mutex_;
   std::condition_variable idle_cv_;
 
@@ -109,6 +109,9 @@ class ThreadPool {
    * @brief Worker thread function
    */
   void WorkerThread();
+
+  /** @brief Join every worker that is still joinable. */
+  void JoinWorkers();
 
   /**
    * @brief Notify any thread waiting on idle_cv_ that the pool may be drained.
