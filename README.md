@@ -32,8 +32,12 @@ The source server needs `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FUL
 RPM (EL9/EL10) and DEB (Ubuntu 22.04/24.04) packages for x86_64 and arm64 are attached to each [GitHub release](https://github.com/libraz/mygram-db/releases/latest):
 
 ```bash
-sudo rpm -i mygramdb-*.el9.x86_64.rpm      # RHEL / AlmaLinux / Rocky Linux 9
-sudo apt install ./mygramdb_*_amd64.deb    # Ubuntu
+# RHEL / AlmaLinux / Rocky Linux 9 (the MySQL repository provides the client library)
+sudo dnf install https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm
+sudo dnf install ./mygramdb-*.el9.x86_64.rpm
+
+# Ubuntu
+sudo apt install ./mygramdb_*_amd64.deb
 ```
 
 The container image is `ghcr.io/libraz/mygram-db` (`linux/amd64` and `linux/arm64`):
@@ -55,9 +59,12 @@ mygram-cli -h 127.0.0.1 -p 11016
 
 ```text
 127.0.0.1:11016> SYNC articles
-OK SYNC STARTED table=mydb.articles
+SYNC STARTED table=mydb.articles
 127.0.0.1:11016> SEARCH articles hello world
-OK RESULTS 3 101 205 387
+(3 results, showing 3)
+1) 387
+2) 205
+3) 101
 ```
 
 Once `SYNC STATUS` reports `COMPLETED`, binlog replication keeps the index current. The [Getting started](https://mygramdb.libraz.net/docs/getting-started) guide walks through the full configuration; for a Docker Compose setup with a bundled MySQL, see [Docker deployment](https://mygramdb.libraz.net/docs/docker-deployment).
@@ -79,7 +86,7 @@ The MySQL connection is fixed at startup. Changing `mysql.host` or `mysql.port` 
 
 ## Network safety
 
-The shipped Docker environment listens on localhost only. A non-loopback TCP bind requires a high-entropy `API_ADMIN_TOKEN`, and the configuration is rejected without one. When `api.admin_token` is set, as it is in this environment, a TCP connection must send `AUTH <token>` before any administrative command (`SET`, `SHOW VARIABLES`, `DUMP`, `SYNC`, `REPLICATION`, `OPTIMIZE`, `CACHE`, `CONFIG`, `DEBUG`); HTTP `POST /optimize`, `GET /config` and `GET /replication/status` take the same token as `Authorization: Bearer <token>`. Without a token, all of these are open to every client the network settings admit. Docker Compose refuses to start until the placeholder token in `.env` is replaced.
+The shipped Docker environment publishes its ports on localhost only; inside the container the server listens on every interface. A non-loopback bind, whether TCP or an enabled HTTP API, requires `api.admin_token`, and the configuration is rejected without one. Use a high-entropy value. When `api.admin_token` is set, as it is in this environment, a TCP connection must send `AUTH <token>` before any administrative command (`SET`, `SHOW VARIABLES`, `DUMP`, `SYNC`, `REPLICATION`, `OPTIMIZE`, `CACHE`, `CONFIG`, `DEBUG`); HTTP `POST /optimize`, `GET /config` and `GET /replication/status` take the same token as `Authorization: Bearer <token>`. Without a token, all of these are open to every client the network settings admit. `GET /info`, `/health/ready`, `/health/detail` and `/metrics` answer without the token but then leave out the replication fields. While `.env` still holds a placeholder password or token, the MygramDB container exits with an error that names it.
 
 Keep the TCP port behind a restrictive `NETWORK_ALLOW_CIDRS` list on a private or encrypted network: the protocol does not encrypt the `AUTH` token, and an allow-all IPv4 or IPv6 list combined with a public bind is rejected. Under Docker the address the server sees is the bridge gateway, not the client host, so the shipped compose files allow the bridge range and limit exposure through loopback port mappings. [Network security](https://mygramdb.libraz.net/docs/configuration#network-security)
 

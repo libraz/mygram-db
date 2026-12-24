@@ -32,8 +32,12 @@
 各 [GitHub リリース](https://github.com/libraz/mygram-db/releases/latest) に、x86_64 と arm64 向けの RPM（EL9/EL10）と DEB（Ubuntu 22.04/24.04）パッケージを添付しています。
 
 ```bash
-sudo rpm -i mygramdb-*.el9.x86_64.rpm      # RHEL / AlmaLinux / Rocky Linux 9
-sudo apt install ./mygramdb_*_amd64.deb    # Ubuntu
+# RHEL / AlmaLinux / Rocky Linux 9 (クライアントライブラリは MySQL のリポジトリから入ります)
+sudo dnf install https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm
+sudo dnf install ./mygramdb-*.el9.x86_64.rpm
+
+# Ubuntu
+sudo apt install ./mygramdb_*_amd64.deb
 ```
 
 コンテナイメージは `ghcr.io/libraz/mygram-db`（`linux/amd64`・`linux/arm64`）です。
@@ -55,9 +59,12 @@ mygram-cli -h 127.0.0.1 -p 11016
 
 ```text
 127.0.0.1:11016> SYNC articles
-OK SYNC STARTED table=mydb.articles
+SYNC STARTED table=mydb.articles
 127.0.0.1:11016> SEARCH articles hello world
-OK RESULTS 3 101 205 387
+(3 results, showing 3)
+1) 387
+2) 205
+3) 101
 ```
 
 `SYNC STATUS` が `COMPLETED` を返した後は、binlog レプリケーションが index を最新に保ちます。設定の詳細は [はじめに](https://mygramdb.libraz.net/ja/docs/getting-started) を、MySQL 同梱の Docker Compose 構成は [Docker デプロイ](https://mygramdb.libraz.net/ja/docs/docker-deployment) を参照してください。
@@ -79,7 +86,7 @@ MySQL の接続先は起動時に確定します。`mysql.host` や `mysql.port`
 
 ## ネットワークの安全性
 
-同梱の Docker 環境は既定で localhost のみで待ち受けます。非ループバックの TCP bind には高エントロピーの `API_ADMIN_TOKEN` が必須で、未設定なら設定を拒否します。この環境のように `api.admin_token` を設定した場合、TCP 接続では管理コマンド（`SET`、`SHOW VARIABLES`、`DUMP`、`SYNC`、`REPLICATION`、`OPTIMIZE`、`CACHE`、`CONFIG`、`DEBUG`）の前に同一接続で `AUTH <token>` を送る必要があります。HTTP の `POST /optimize`、`GET /config`、`GET /replication/status` は同じトークンを `Authorization: Bearer <token>` として受け取ります。トークンを設定していなければ、接続を許可されたクライアントは誰でもこれらを実行できます。Docker Compose は `.env` のプレースホルダーを置き換えるまで起動を拒否します。
+同梱の Docker 環境では、サーバーはコンテナ内の全インターフェースで待ち受けますが、ホスト側に公開するポートは localhost に限っています。TCP か、有効にした HTTP API のどちらかをループバック以外に bind するには `api.admin_token` が必須で、未設定なら設定を拒否します。推測されにくい十分に長い値にしてください。この環境のように `api.admin_token` を設定した場合、TCP 接続では管理コマンド（`SET`、`SHOW VARIABLES`、`DUMP`、`SYNC`、`REPLICATION`、`OPTIMIZE`、`CACHE`、`CONFIG`、`DEBUG`）の前に同一接続で `AUTH <token>` を送る必要があります。HTTP の `POST /optimize`、`GET /config`、`GET /replication/status` は同じトークンを `Authorization: Bearer <token>` として受け取ります。トークンを設定していなければ、接続を許可されたクライアントは誰でもこれらを実行できます。`GET /info`、`/health/ready`、`/health/detail`、`/metrics` はトークンなしでも応答しますが、レプリケーションの項目は省かれます。`.env` のパスワードやトークンがプレースホルダーのままだと、MygramDB のコンテナは該当する変数名をエラーに出して終了します。
 
 TCP ポートは限定した `NETWORK_ALLOW_CIDRS` と、プライベートまたは暗号化されたネットワークの内側に置いてください。プロトコルは `AUTH` トークンを暗号化せず、IPv4/IPv6 の全許可リストと public bind の組み合わせは拒否します。Docker ではサーバーから見えるアドレスがクライアントのホストではなく bridge gateway になるため、同梱の compose は bridge のレンジを許可し、公開範囲は loopback への ports マッピングで絞っています。[ネットワークセキュリティ](https://mygramdb.libraz.net/ja/docs/configuration#ネットワークセキュリティ)
 
