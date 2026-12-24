@@ -38,6 +38,7 @@
 
 #include "config/config.h"
 #include "config/runtime_variable_manager.h"
+#include "fd_limit.h"
 #include "index/index.h"
 #include "mysql/binlog_reader_interface.h"
 #include "server/tcp_server.h"
@@ -289,6 +290,30 @@ TEST_F(TcpServerLifecycleTest, CallbackFailureKeepsDispatchGatedAndAllowsRetry) 
   auto retry_after_exception = server_->Start();
   ASSERT_TRUE(retry_after_exception) << retry_after_exception.error().to_string();
   EXPECT_TRUE(server_->Stop());
+}
+
+/// The slot taken for the startup restore has nobody to release it when a later start step fails.
+TEST_F(TcpServerLifecycleTest, StartFailureAfterTheStartupSlotIsTakenReturnsAtOnce) {
+  server_ = std::make_unique<TcpServer>(config_, table_contexts_, test_dump_dir_.string(), nullptr, mock_reader_.get());
+  mygramdb::testing::ScopedFdLimit fd_limit;
+
+  const auto started_at = std::chrono::steady_clock::now();
+  const auto started = server_->Start([&](cache::CacheManager*) -> mygram::utils::Expected<void, mygram::utils::Error> {
+    auto acquired =
+        server_->GetOperationCoordinator()->Acquire(LongOperation::kDumpLoad, "restore the startup dump", "a.dmp");
+    if (!acquired) {
+      return mygram::utils::MakeUnexpected(acquired.error());
+    }
+    server_->KeepStartupSlot(std::move(*acquired));
+    EXPECT_TRUE(fd_limit.Set(STDERR_FILENO + 1));  // the reactor gets no descriptor
+    return {};
+  });
+  const auto elapsed = std::chrono::steady_clock::now() - started_at;
+  EXPECT_TRUE(fd_limit.Restore());
+
+  ASSERT_FALSE(started);
+  EXPECT_LT(elapsed, std::chrono::seconds(5)) << started.error().to_string();
+  EXPECT_FALSE(server_->GetOperationCoordinator()->GetActive().has_value());
 }
 
 #ifdef USE_MYSQL

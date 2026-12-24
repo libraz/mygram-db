@@ -173,6 +173,17 @@ class TcpServer {
 
   OperationCoordinator* GetOperationCoordinator() { return &operation_coordinator_; }
 
+  /**
+   * @brief Keep the operation slot of a startup restore until the restore runs.
+   *
+   * Called from the before-accept callback. Stop(), which a failed Start() runs
+   * too, releases a slot nobody took; do not call TakeStartupSlot() during it.
+   */
+  void KeepStartupSlot(OperationCoordinator::Token slot) { startup_slot_ = std::move(slot); }
+
+  /// Hands over the kept slot, disengaged when there is none.
+  [[nodiscard]] OperationCoordinator::Token TakeStartupSlot() { return std::move(startup_slot_); }
+
   /** Test hook for holding a DUMP SAVE after admission and before worker publication. */
   void SetAfterDumpSaveFlagAcquiredHookForTest(std::function<void()> hook) {
     if (handler_context_ != nullptr) {
@@ -262,6 +273,7 @@ class TcpServer {
   // Owns admission for all long operations, including no-MySQL builds.
   // Declared before SyncOperationManager so it outlives the manager.
   OperationCoordinator operation_coordinator_;
+  OperationCoordinator::Token startup_slot_;
   DumpProgress dump_progress_;  // Progress tracking for async dump operations
 
   // Services (composition) - NEW

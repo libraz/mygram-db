@@ -22,7 +22,6 @@
 #include "app/startup_loader.h"
 #include "config/config.h"
 #include "mysql/binlog_reader_interface.h"
-#include "server/operation_coordinator.h"
 #include "server/server_types.h"
 #include "utils/error.h"
 #include "utils/expected.h"
@@ -370,8 +369,6 @@ class ServerOrchestrator {
   InitialDataReadinessTracker initial_data_readiness_;
   // SYNC workers report to the loader until ~TcpServer drains them, so it outlives tcp_server_.
   std::unique_ptr<StartupLoader> startup_loader_;
-  // Points into tcp_server_; held from before accept until the loader thread takes it over.
-  server::OperationCoordinator::Token startup_restore_slot_;
   // ~ServerOrchestrator resets tcp_server_ before http_server_ and startup_loader_.
   std::unique_ptr<server::TcpServer> tcp_server_;
   std::unique_ptr<server::HttpServer> http_server_;

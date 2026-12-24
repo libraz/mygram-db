@@ -396,6 +396,8 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
   // destructor that is about to run after Stop() returns.
   BeginShutdown();
 
+  startup_slot_.Release();
+
   // A token remains active until an operation has stopped using its shared
   // dependencies. In particular, DUMP SAVE transfers its token to the worker
   // before publishing the worker thread, closing the gap where JoinWorker()

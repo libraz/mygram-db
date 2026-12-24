@@ -32,6 +32,7 @@
 #include "server/dump_config_validator.h"
 #include "server/dump_path.h"
 #include "server/http_server.h"
+#include "server/operation_coordinator.h"
 #include "server/request_dispatcher.h"
 #include "server/tcp_server.h"
 #include "storage/dump_format_v2.h"
@@ -339,7 +340,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ServerOrchestrator::StartInt
       if (!slot) {
         return mygram::utils::MakeUnexpected(slot.error());
       }
-      startup_restore_slot_ = std::move(*slot);
+      tcp_server_->KeepStartupSlot(std::move(*slot));
     }
 
     // Start only after the query cache and runtime callbacks are wired. This
@@ -431,7 +432,6 @@ ServerShutdownActions ServerOrchestrator::BuildShutdownActions() {
 }
 
 void ServerOrchestrator::RollbackPartialStartup() noexcept {
-  startup_restore_slot_.Release();
   (void)StopServerComponentsBestEffort(BuildShutdownActions());
   started_ = false;
 }
@@ -444,8 +444,6 @@ Expected<void, mygram::utils::Error> ServerOrchestrator::Stop() {
     startup_loader_->RequestStop();
     startup_loader_->Join();
   }
-  // Still held when the loader stopped before its restore; the TCP server waits for it to drain.
-  startup_restore_slot_.Release();
 
   auto stop_result = StopServerComponentsBestEffort(BuildShutdownActions());
 
@@ -718,7 +716,7 @@ bool ServerOrchestrator::RestoreStartupDump(const std::function<bool()>& cancell
   const auto stopping = [&cancelled]() { return cancelled() || SignalManager::IsShutdownRequested(); };
 
   // Released on return, so the load from MySQL that may follow can take the slot.
-  const server::OperationCoordinator::Token slot = std::move(startup_restore_slot_);
+  const server::OperationCoordinator::Token slot = tcp_server_->TakeStartupSlot();
 
   bool restored = false;
   StartupRestoreSteps steps;
