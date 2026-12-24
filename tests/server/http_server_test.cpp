@@ -22,10 +22,34 @@
 #include "server/tcp_server.h"  // For TableContext definition
 #include "storage/document_store.h"
 #include "support/deterministic_gate.h"
+#include "support/log_capture.h"
 #include "support/network_test_utils.h"
 
 namespace mygramdb {
 namespace server {
+
+namespace {
+
+/// The descriptor of this process that listens on @p port, or -1.
+int FindListeningDescriptor(int port) {
+  constexpr int kMaxScannedDescriptor = 1024;
+  for (int fd = 0; fd < kMaxScannedDescriptor; ++fd) {
+    int listening = 0;
+    socklen_t length = sizeof(listening);
+    if (::getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &length) != 0 || listening == 0) {
+      continue;
+    }
+    sockaddr_in addr{};
+    socklen_t addr_len = sizeof(addr);
+    if (::getsockname(fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0 && addr.sin_family == AF_INET &&
+        ntohs(addr.sin_port) == port) {
+      return fd;
+    }
+  }
+  return -1;
+}
+
+}  // namespace
 
 class HttpServerStartupTest : public ::testing::Test {
  protected:
@@ -279,6 +303,37 @@ TEST_F(HttpServerStartupTest, AbnormalListenerExitIsReapedBeforeRestart) {
   ASSERT_TRUE(server.Start().has_value());
   EXPECT_TRUE(server.IsRunning());
   server.Stop();
+}
+
+TEST_F(HttpServerStartupTest, ListenerFailureIsLoggedAndTheServerCanRestart) {
+  auto cfg = MakeConfig();
+  ASSERT_GT(cfg.port, 0);
+  HttpServer server(cfg, table_contexts_, config_.get());
+  ASSERT_TRUE(server.Start().has_value());
+  const int listener = FindListeningDescriptor(cfg.port);
+  ASSERT_GE(listener, 0);
+
+  {
+    mygramdb::testing::LogCapture capture;
+    // accept() now fails with an error that no retry can clear.
+    ASSERT_EQ(::shutdown(listener, SHUT_RDWR), 0);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (server.IsRunning() && std::chrono::steady_clock::now() < deadline) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    ASSERT_FALSE(server.IsRunning());
+    const std::string text = capture.Text();
+    EXPECT_NE(text.find("http_server_listener_exited"), std::string::npos) << text;
+    EXPECT_NE(text.find(std::to_string(cfg.port)), std::string::npos) << text;
+  }
+
+  ASSERT_TRUE(server.Start().has_value());
+  EXPECT_TRUE(server.IsRunning());
+
+  mygramdb::testing::LogCapture capture;
+  server.Stop();
+  EXPECT_EQ(capture.Text().find("http_server_listener_exited"), std::string::npos)
+      << "a requested stop is not a listener failure";
 }
 
 TEST_F(HttpServerStartupTest, ConcurrentStopsJoinExactlyOnce) {

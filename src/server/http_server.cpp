@@ -642,6 +642,12 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
     server_->listen_after_bind();
     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     if (lifecycle_state_ == LifecycleState::kRunning) {
+      // No Stop() was requested, so the accept loop ended on a listener error.
+      mygram::utils::StructuredLog()
+          .Event("http_server_listener_exited")
+          .Field("bind", config_.bind)
+          .Field("port", static_cast<uint64_t>(config_.port))
+          .Error();
       lifecycle_state_ = LifecycleState::kStopped;
       running_.store(false, std::memory_order_release);
       lifecycle_cv_.notify_all();
