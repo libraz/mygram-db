@@ -515,6 +515,37 @@ TEST_F(HttpServerAllocationFailureTest, ListenerThatFailsLeavesAStoppedServer) {
   EXPECT_TRUE(Serves());
 }
 
+TEST_F(HttpServerAllocationFailureTest, ConnectionOverTheLimitIsRefusedWithoutItsLogLine) {
+  ReleasePort();
+  config_.max_connections = 1;
+  HttpServer server(config_, {});
+  ASSERT_TRUE(server.Start());
+  const int held = ::socket(AF_INET, SOCK_STREAM, 0);
+  ASSERT_EQ(::connect(held, reinterpret_cast<const sockaddr*>(&address_), sizeof(address_)), 0);
+  ASSERT_TRUE(WaitUntil([&server] { return server.GetActiveConnectionCount() == 1; }));
+  g_plan.ArmOtherThreads();
+  EXPECT_FALSE(Serves());
+  g_plan.Disarm();
+  EXPECT_GT(g_plan.refused.load(), 0);
+  EXPECT_TRUE(server.IsRunning());
+  ::close(held);
+  EXPECT_TRUE(WaitUntil([this] { return Serves(); }));
+}
+
+TEST_F(HttpServerAllocationFailureTest, ListenerWithoutWorkersFailsTheStart) {
+  ReleasePort();
+  HttpServer server(config_, {});
+  g_plan.ArmOtherThreads();
+  const auto started = server.Start();
+  g_plan.Disarm();
+  EXPECT_GT(g_plan.refused.load(), 0);
+  EXPECT_FALSE(started);
+  EXPECT_FALSE(server.IsRunning());
+  server.Stop();
+  ASSERT_TRUE(server.Start());
+  EXPECT_TRUE(Serves());
+}
+
 TEST_F(HttpServerAllocationFailureTest, FailedStartLeavesAServerThatCanStart) {
   ReleasePort();
   RefuseEachAllocationOfAStart([this](HttpServer& server) {

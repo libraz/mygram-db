@@ -440,6 +440,9 @@ class HttpServer {
 
   std::unique_ptr<httplib::Server> server_;
   std::unique_ptr<std::thread> server_thread_;
+  // Progress of server_thread_. It serves once its workers exist, which is later than httplib's is_running().
+  enum class ListenerState : uint8_t { kStarting, kServing, kEnded };
+  std::atomic<ListenerState> listener_state_{ListenerState::kEnded};
 
   const config::Config* full_config_;
 

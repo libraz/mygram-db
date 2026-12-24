@@ -228,9 +228,11 @@ HttpServer::HttpServer(HttpServerConfig config, std::unordered_map<std::string, 
   // callers as a defensive fallback.
   const size_t max_connections = static_cast<size_t>(std::max(config_.max_connections, 1));
   server_->new_task_queue = [this, max_connections]() {
-    return new CappedHttpTaskQueue(max_connections, &active_connections_, [this, max_connections](size_t active) {
-      RecordConnectionLimitDenial(active, max_connections);
-    });
+    auto queue = std::make_unique<CappedHttpTaskQueue>(
+        max_connections, &active_connections_,
+        [this, max_connections](size_t active) { RecordConnectionLimitDenial(active, max_connections); });
+    listener_state_.store(ListenerState::kServing, std::memory_order_release);
+    return queue.release();
   };
 
   // cpp-httplib only substitutes req.remote_addr from X-Forwarded-For when
@@ -478,15 +480,18 @@ void HttpServer::RecordAclDenial(const std::string& client_ip) {
 void HttpServer::RecordConnectionLimitDenial(size_t active_connections, size_t max_connections) {
   GetEffectiveStats().IncrementRequestsDeniedConnectionLimitHttp();
   // The accept loop does not pass on the peer address, so all refusals share one log key.
-  const auto decision = connection_limit_log_limiter_.Record("http");
-  if (decision.should_log) {
-    mygram::utils::StructuredLog()
-        .Event("http_connection_limit_reached")
-        .Field("active_connections", static_cast<uint64_t>(active_connections))
-        .Field("max_connections", static_cast<uint64_t>(max_connections))
-        .Field("suppressed_since_last_log", decision.suppressed_count)
-        .Warn();
-  }
+  // Thrown from here, an exception would end the accept loop.
+  mygram::utils::LogOrDrop([&] {
+    const auto decision = connection_limit_log_limiter_.Record("http");
+    if (decision.should_log) {
+      mygram::utils::StructuredLog()
+          .Event("http_connection_limit_reached")
+          .Field("active_connections", static_cast<uint64_t>(active_connections))
+          .Field("max_connections", static_cast<uint64_t>(max_connections))
+          .Field("suppressed_since_last_log", decision.suppressed_count)
+          .Warn();
+    }
+  });
 }
 
 void HttpServer::SetupAccessControl() {
@@ -674,32 +679,51 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
   // `is_running_=true` flip inside `listen_internal()`. Pre-flip, cpp-httplib's
   // own `Server::stop()` is a no-op (it gates on `is_running_`), so a
   // racing Stop() right after Start() returned would leak the worker thread.
-  // We therefore call `server_->wait_until_ready()` immediately after the
-  // spawn: it spins on `is_running_` with 1ms sleeps and returns within a
-  // few milliseconds in all observed runs. By the time Start() returns,
-  // both bind_to_port and the accept-loop entry are committed.
+  // We therefore wait for `listener_state_`, which leaves kStarting after that
+  // flip: when the workers exist, or when the listener has ended.
+  listener_state_.store(ListenerState::kStarting, std::memory_order_release);
   server_thread_ = std::make_unique<std::thread>([this]() {
-    server_->listen_after_bind();
-    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
-    if (lifecycle_state_ == LifecycleState::kRunning) {
-      // No Stop() was requested, so the accept loop ended on a listener error.
-      mygram::utils::LogOrDrop([this] {
+    bool failed = false;
+    try {
+      server_->listen_after_bind();
+    } catch (const std::exception& e) {
+      // Workers that cannot be created end the listener, not the process.
+      failed = true;
+      mygram::utils::LogOrDrop([this, &e] {
         mygram::utils::StructuredLog()
             .Event("http_server_listener_exited")
             .Field("bind", config_.bind)
             .Field("port", static_cast<uint64_t>(config_.port))
+            .Field(log_fields::kFieldError, e.what())
             .Error();
       });
+      server_->stop();
+    }
+    listener_state_.store(ListenerState::kEnded, std::memory_order_release);
+    std::lock_guard<std::mutex> lock(lifecycle_mutex_);
+    if (lifecycle_state_ == LifecycleState::kRunning) {
+      // No Stop() was requested, so the accept loop ended on a listener error.
+      if (!failed) {
+        mygram::utils::LogOrDrop([this] {
+          mygram::utils::StructuredLog()
+              .Event("http_server_listener_exited")
+              .Field("bind", config_.bind)
+              .Field("port", static_cast<uint64_t>(config_.port))
+              .Error();
+        });
+      }
       lifecycle_state_ = LifecycleState::kStopped;
       running_.store(false, std::memory_order_release);
       lifecycle_cv_.notify_all();
     }
   });
   const auto ready_deadline = std::chrono::steady_clock::now() + kHttpServerReadyTimeout;
-  while (!server_->is_running() && std::chrono::steady_clock::now() < ready_deadline) {
+  while (listener_state_.load(std::memory_order_acquire) == ListenerState::kStarting &&
+         std::chrono::steady_clock::now() < ready_deadline) {
     std::this_thread::sleep_for(std::chrono::milliseconds(1));
   }
-  if (!server_->is_running()) {
+  const ListenerState listener = listener_state_.load(std::memory_order_acquire);
+  if (listener != ListenerState::kServing) {
     lifecycle_state_ = LifecycleState::kStopping;
     stopping_.store(true, std::memory_order_release);
     server_->stop();
@@ -713,8 +737,13 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
     lifecycle_state_ = LifecycleState::kStopped;
     ++stop_completion_epoch_;
     lifecycle_cv_.notify_all();
-    auto error = MakeError(ErrorCode::kNetworkBindFailed, "HTTP server did not become ready before timeout");
-    mygram::utils::StructuredLog().Event("http_server_ready_timeout").FieldError(error).Error();
+    const bool ended = listener == ListenerState::kEnded;
+    auto error = MakeError(ErrorCode::kNetworkBindFailed, ended ? "HTTP listener ended before it could serve"
+                                                                : "HTTP server did not become ready before timeout");
+    mygram::utils::StructuredLog()
+        .Event(ended ? "http_server_listen_failed" : "http_server_ready_timeout")
+        .FieldError(error)
+        .Error();
     return MakeUnexpected(error);
   }
 
