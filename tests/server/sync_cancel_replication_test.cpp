@@ -628,7 +628,7 @@ mysql::testing::FakeMysqlServer::Session TwoRowSource() {
       {"IS_NULLABLE", {Row{"NO"}}},
       {"gtid_executed", {Row{"00000000-0000-0000-0000-000000000001:1-9"}}},
       {"SHOW BINARY LOG STATUS", {Row{"00000000-0000-0000-0000-000000000001:1-9"}}, {"Executed_Gtid_Set"}},
-      {"FROM `app`.`test_table`", {Row{"1", "new text"}, Row{"2", "new text"}}, {"id", "content"}}};
+      {"FROM `app`.`test_table`", {Row{"1", "new text"}, Row{"2", "新しい text"}}, {"id", "content"}}};
   return session;
 }
 
@@ -722,6 +722,9 @@ TEST_F(SyncCancelReplicationTest, AnExceptionAfterCompletionLeavesTheReaderWhere
   ASSERT_TRUE(manager.StartSync("test_table"));
   ASSERT_TRUE(manager.WaitForCompletion(20));
   EXPECT_NE(manager.GetSyncStatus().find("status=COMPLETED"), std::string::npos) << manager.GetSyncStatus();
+  // BM25 counts code points, not bytes.
+  EXPECT_EQ(live.bm25_stats.total_doc_length.load(), 16U);
+  EXPECT_EQ(live.bm25_stats.doc_count.load(), 2U);
 }
 
 }  // namespace

@@ -21,7 +21,6 @@
 #include "server/log_field_names.h"
 #include "server/replication_pause_counter.h"
 #include "utils/fd_guard.h"
-#include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::server {
@@ -521,15 +520,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         catchup_target_gtid = *catchup_target;
       }
 
-      uint64_t candidate_total_length = 0;
-      uint64_t candidate_doc_count = 0;
-      for (auto doc_id : candidate_doc_store->GetAllDocIds()) {
-        auto text = candidate_doc_store->GetNormalizedText(doc_id);
-        if (text.has_value() && !text->empty()) {
-          candidate_total_length += mygram::utils::CountCodePoints(*text);
-          ++candidate_doc_count;
-        }
-      }
+      const auto candidate_totals = candidate_doc_store->CountNormalizedTexts();
 
       // Provisional, reversible commit. ReplaceWithLoaded() swaps state, so
       // the candidates retain the complete old live table for rollback until
@@ -547,7 +538,7 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
         }
         ctx->index->ReplaceWithLoaded(*candidate_index);
         ctx->doc_store->ReplaceWithLoaded(*candidate_doc_store);
-        ctx->bm25_stats.SetCorpusStats(candidate_total_length, candidate_doc_count);
+        ctx->bm25_stats.SetCorpusStats(candidate_totals.code_points, candidate_totals.documents);
       }
       replication_handed_off = current_config->replication.enable && reader != nullptr;
       live_state_swapped = true;
