@@ -386,7 +386,7 @@ bool QueryCache::InsertPrepared(const CacheKey& key, PreparedPayload payload, co
         // entries are gone from cache_map_ and InvalidationManager must learn
         // about them regardless of whether the new insert succeeded.
         lock.unlock();
-        FireEvictionCallbacks(evicted_entries);
+        FireEvictionCallback(evicted_entries);
         return false;
       }
     }
@@ -416,7 +416,7 @@ bool QueryCache::InsertPrepared(const CacheKey& key, PreparedPayload payload, co
   }
 
   // Callbacks take InvalidationManager::mutex_, so they fire after mutex_ is released.
-  FireEvictionCallbacks(evicted_entries);
+  FireEvictionCallback(evicted_entries);
 
   return true;
 }
@@ -437,7 +437,7 @@ bool QueryCache::MarkInvalidated(const CacheEntryIdentity& identity) {
 bool QueryCache::Erase(const CacheEntryIdentity& identity) {
   std::vector<CacheEntryIdentity> evicted_entries;
   const bool erased = EraseIdentity(identity, RemovalReason::kStaleEntry, &evicted_entries);
-  FireEvictionCallbacks(evicted_entries);
+  FireEvictionCallback(evicted_entries);
   return erased;
 }
 
@@ -461,16 +461,12 @@ bool QueryCache::EraseIdentity(const CacheEntryIdentity& identity, RemovalReason
 }
 
 void QueryCache::Clear() {
-  // Identities are collected under the lock; callbacks fire after it is released and
-  // the batch callback takes InvalidationManager::mutex_ once.
+  // Identities are collected under the lock; the callback fires after it is released.
   std::vector<CacheEntryIdentity> evicted_entries;
   {
     std::unique_lock lock(mutex_);
 
-    // Capture keys before swap. Callback delivery preserves insertion order
-    // observed at swap time; ordering is informational because the per-key
-    // unregister is independent.
-    if (identity_eviction_callback_ || batch_identity_eviction_callback_) {
+    if (eviction_callback_) {
       evicted_entries.reserve(cache_map_.size());
       for (const auto& [key, entry_pair] : cache_map_) {
         evicted_entries.push_back(CacheEntryIdentity{key, entry_pair.first.metadata.entry_generation});
@@ -490,7 +486,7 @@ void QueryCache::Clear() {
     stats_.forced_clears.fetch_add(1, std::memory_order_relaxed);
   }
 
-  FireEvictionCallbacks(evicted_entries);
+  FireEvictionCallback(evicted_entries);
 }
 
 void QueryCache::ClearTable(const std::string& table) {
@@ -509,7 +505,7 @@ void QueryCache::ClearTable(const std::string& table) {
     }
 
     // Erase entries; RemoveEntryLocked appends each removed key to evicted_entries
-    // so the eviction callbacks can fire after we release the lock.
+    // so the eviction callback can fire after we release the lock.
     for (const auto& key : to_erase) {
       auto iter = cache_map_.find(key);
       if (iter != cache_map_.end()) {
@@ -523,7 +519,7 @@ void QueryCache::ClearTable(const std::string& table) {
     stats_.forced_clears.fetch_add(1, std::memory_order_relaxed);
   }
 
-  FireEvictionCallbacks(evicted_entries);
+  FireEvictionCallback(evicted_entries);
 }
 
 bool QueryCache::CorruptEntryForTest(const CacheKey& key) {
@@ -617,7 +613,7 @@ size_t QueryCache::EvictBatch(std::optional<CacheEntryIdentity> protected_identi
     }
     stats_.current_memory_bytes = total_memory_bytes_;
   }
-  FireEvictionCallbacks(evicted_entries);
+  FireEvictionCallback(evicted_entries);
   return evicted_entries.size();
 }
 
@@ -667,7 +663,7 @@ void QueryCache::RemoveEntryLocked(decltype(cache_map_)::iterator iter, RemovalR
   const CacheKey& key = iter->first;
 
   // Callbacks are not invoked here: the caller passes evicted_entries and calls
-  // FireEvictionCallbacks() after releasing mutex_.
+  // FireEvictionCallback() after releasing mutex_.
   if (evicted_entries != nullptr) {
     evicted_entries->push_back(CacheEntryIdentity{key, iter->second.first.metadata.entry_generation});
   }
@@ -880,25 +876,12 @@ void QueryCache::RefreshLRU() {
     stats_.current_memory_bytes.store(total_memory_bytes_, std::memory_order_relaxed);
   }
 
-  FireEvictionCallbacks(evicted_entries);
+  FireEvictionCallback(evicted_entries);
 }
 
-void QueryCache::FireEvictionCallbacks(const std::vector<CacheEntryIdentity>& entries) {
-  if (entries.empty()) {
-    return;
-  }
-
-  // Prefer the batch callback: observers acquire their own mutex once instead of N times.
-  if (batch_identity_eviction_callback_) {
-    batch_identity_eviction_callback_(entries);
-    return;
-  }
-
-  if (identity_eviction_callback_) {
-    for (const auto& identity : entries) {
-      identity_eviction_callback_(identity);
-    }
-    return;
+void QueryCache::FireEvictionCallback(const std::vector<CacheEntryIdentity>& entries) {
+  if (!entries.empty() && eviction_callback_) {
+    eviction_callback_(entries);
   }
 }
 

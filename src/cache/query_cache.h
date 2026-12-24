@@ -193,11 +193,8 @@ enum class RemovalReason : std::uint8_t {
  */
 class QueryCache {
  public:
-  /** Callback invoked with the identity of each entry removed from the cache. */
-  using IdentityEvictionCallback = std::function<void(const CacheEntryIdentity&)>;
-
-  /** Callback invoked once per bulk removal (Clear, ClearTable, EvictForSpace, RefreshLRU). */
-  using BatchIdentityEvictionCallback = std::function<void(const std::vector<CacheEntryIdentity>&)>;
+  /** Called once per removal operation with every identity it removed, outside the cache mutex. */
+  using EvictionCallback = std::function<void(const std::vector<CacheEntryIdentity>&)>;
 
   /** Outcome of one lookup; every lookup records exactly one in the statistics. */
   enum class LookupOutcome : std::uint8_t {
@@ -235,7 +232,7 @@ class QueryCache {
   QueryCache(QueryCache&&) = delete;
   QueryCache& operator=(QueryCache&&) = delete;
 
-  /** Start periodic LRU maintenance after all eviction callbacks are installed. */
+  /** Start periodic LRU maintenance after the eviction callback is installed. */
   mygram::utils::Expected<void, mygram::utils::Error> StartBackgroundWorker();
 
   /** Whether the LRU maintenance worker is running. */
@@ -332,14 +329,14 @@ class QueryCache {
   bool MarkInvalidated(const CacheEntryIdentity& identity);
 
   /**
-   * @brief Erase one exact entry incarnation as stale and fire the eviction callbacks
+   * @brief Erase one exact entry incarnation as stale and fire the eviction callback
    * @param identity Exact entry incarnation
    * @return true if entry was found and erased
    */
   bool Erase(const CacheEntryIdentity& identity);
 
   /**
-   * @brief Erase one exact entry incarnation without firing eviction callbacks
+   * @brief Erase one exact entry incarnation without firing the eviction callback
    * @param identity Exact entry incarnation
    * @return true if entry was found and erased
    *
@@ -352,7 +349,7 @@ class QueryCache {
   /**
    * @brief Remove one exact entry incarnation while rolling back admission.
    *
-   * Suppresses eviction callbacks and does not count the removal as a stale
+   * Suppresses the eviction callback and does not count the removal as a stale
    * entry or deferred invalidation. The caller owns removal of any external
    * bookkeeping associated with the rejected admission.
    */
@@ -361,7 +358,7 @@ class QueryCache {
   /**
    * @brief Clear all cache entries
    *
-   * Removes all entries. Invokes the eviction callbacks for each removed entry,
+   * Removes all entries. Invokes the eviction callback with every removed entry,
    * allowing external bookkeeping (e.g. InvalidationManager) to stay
    * consistent with the cache.
    */
@@ -456,21 +453,12 @@ class QueryCache {
    */
   void IncrementInvalidationBatches() { stats_.invalidations_batches++; }
 
-  /** Set the callback notified of each entry removed by a per-entry path (Erase). */
-  void SetIdentityEvictionCallback(IdentityEvictionCallback callback) {
-    identity_eviction_callback_ = std::move(callback);
-  }
-
   /**
-   * @brief Set the batch eviction callback for bulk paths
+   * @brief Set the eviction callback
    *
-   * Bulk paths (Clear, ClearTable, EvictForSpace, RefreshLRU) call it once with
-   * all removed identities instead of looping the per-entry callback, so
-   * observers take one mutex acquisition per batch.
+   * Not synchronized: install it before the background worker starts and before the cache is shared.
    */
-  void SetBatchIdentityEvictionCallback(BatchIdentityEvictionCallback callback) {
-    batch_identity_eviction_callback_ = std::move(callback);
-  }
+  void SetEvictionCallback(EvictionCallback callback) { eviction_callback_ = std::move(callback); }
 
   /**
    * @brief Set minimum query cost threshold for caching
@@ -563,12 +551,7 @@ class QueryCache {
   // Statistics
   CacheStatistics stats_;
 
-  // Per-entry eviction callback (fired by Erase)
-  IdentityEvictionCallback identity_eviction_callback_;
-
-  // Batch eviction callback (fired by Clear/ClearTable/EvictForSpace/RefreshLRU);
-  // falls back to looping identity_eviction_callback_ if unset.
-  BatchIdentityEvictionCallback batch_identity_eviction_callback_;
+  EvictionCallback eviction_callback_;
 
   // Keys pending cleanup (collected by Lookup, processed by RefreshLRU)
   // Using unordered_set for deduplication (same key may expire on multiple Lookups)
@@ -587,7 +570,7 @@ class QueryCache {
    * @brief Evict entries to make room for new entry
    * @param required_bytes Bytes needed for new entry
    * @param[out] evicted_entries If non-null, removed identities are appended here so the
-   *             caller can fire the eviction callbacks after releasing mutex_.
+   *             caller can fire the eviction callback after releasing mutex_.
    * @return true if enough space was freed
    * @pre Caller must hold exclusive lock on mutex_
    */
@@ -598,10 +581,10 @@ class QueryCache {
    * @param iter Iterator to entry in cache_map_
    * @param reason Why the entry is being removed
    * @param[out] evicted_entries If non-null, the removed identity is appended here so
-   *             the caller can fire the eviction callbacks after releasing the lock.
+   *             the caller can fire the eviction callback after releasing the lock.
    * @pre Caller must hold exclusive lock on mutex_
    *
-   * @note Never invokes eviction callbacks itself.
+   * @note Never invokes the eviction callback itself.
    */
   void RemoveEntryLocked(decltype(cache_map_)::iterator iter, RemovalReason reason,
                          std::vector<CacheEntryIdentity>* evicted_entries = nullptr);
@@ -628,14 +611,14 @@ class QueryCache {
   void RemoveTableIndexEntryLocked(const CacheKey& key, const std::string& table);
 
   /**
-   * @brief Invoke the eviction callbacks for @p entries.
+   * @brief Invoke the eviction callback once for @p entries.
    *
-   * MUST be called WITHOUT holding mutex_: the callbacks acquire
+   * MUST be called WITHOUT holding mutex_: the callback acquires
    * InvalidationManager::mutex_.
    *
    * @note Safe to call with an empty vector (no-op).
    */
-  void FireEvictionCallbacks(const std::vector<CacheEntryIdentity>& entries);
+  void FireEvictionCallback(const std::vector<CacheEntryIdentity>& entries);
 
   /**
    * @brief Move key to front of LRU list (most recently used)

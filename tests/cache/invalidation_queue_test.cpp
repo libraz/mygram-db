@@ -17,6 +17,7 @@
 #include "cache/cache_types.h"
 #include "cache/invalidation_manager.h"
 #include "cache/query_cache.h"
+#include "support/cache_eviction.h"
 #include "support/cache_registration.h"
 
 namespace mygramdb::cache {
@@ -1324,7 +1325,8 @@ TEST(InvalidationQueueTest, ProcessBatchWithEvictionCallbackNoDoubleUnregister) 
   // Wire eviction callback to call UnregisterCacheEntry (mirrors
   // CacheManager). ProcessBatch uses EraseWithoutCallback
   // so this callback never fires for queue-driven cleanup.
-  cache.SetIdentityEvictionCallback([&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); }));
 
   // Register cache entries with distinct ngrams.
   constexpr int kNumEntries = 50;
@@ -1397,7 +1399,8 @@ TEST(InvalidationQueueTest, ProcessBatchConcurrentWithReRegisterTrackedCountCons
   InvalidationQueue queue(&cache, &mgr, std::move(ngram_configs));
 
   // CacheManager-style eviction callback.
-  cache.SetIdentityEvictionCallback([&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); }));
 
   queue.SetBatchSize(5);
   queue.SetMaxDelay(20);
@@ -1454,7 +1457,8 @@ TEST(InvalidationQueueTest, StartAfterStopReenablesEnqueue) {
   InvalidationQueue queue(&cache, &mgr, std::move(ngram_configs));
 
   // Wire eviction callback (mirrors CacheManager).
-  cache.SetIdentityEvictionCallback([&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); }));
 
   // First Start/Stop cycle: queue is functional.
   ASSERT_TRUE(queue.Start());
@@ -1496,7 +1500,8 @@ TEST(InvalidationQueueTest, MultipleStopStartCyclesEachReenableEnqueue) {
   auto ngram_configs = CreateTestNgramConfigs(3, 2);
   InvalidationQueue queue(&cache, &mgr, std::move(ngram_configs));
 
-  cache.SetIdentityEvictionCallback([&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&mgr](const CacheEntryIdentity& identity) { mgr.UnregisterCacheEntry(identity); }));
 
   for (int cycle = 0; cycle < 3; ++cycle) {
     auto key = CacheKeyGenerator::Generate("hm5_cycle_" + std::to_string(cycle));

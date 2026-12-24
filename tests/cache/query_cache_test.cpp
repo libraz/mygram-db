@@ -12,6 +12,7 @@
 
 #include "cache/cache_key.h"
 #include "query/query_parser.h"
+#include "support/cache_eviction.h"
 
 namespace mygramdb::cache {
 
@@ -66,7 +67,8 @@ TEST(QueryCacheTest, BackgroundWorkerCanBeStartedAfterCallbacksAreInstalled) {
   EXPECT_FALSE(cache.IsBackgroundWorkerRunning());
 
   std::atomic<size_t> callback_count{0};
-  cache.SetIdentityEvictionCallback([&callback_count](const CacheEntryIdentity&) { callback_count.fetch_add(1); });
+  cache.SetEvictionCallback(
+      mygramdb::testing::ForEachEvicted([&callback_count](const CacheEntryIdentity&) { callback_count.fetch_add(1); }));
   auto start_result = cache.StartBackgroundWorker();
 
   ASSERT_TRUE(start_result) << start_result.error().to_string();
@@ -393,8 +395,8 @@ TEST(QueryCacheTest, ClearInvokesEvictionCallbackForEveryEntry) {
   QueryCache cache(1024 * 1024, 0.0);
 
   std::atomic<int> callback_count{0};
-  cache.SetIdentityEvictionCallback(
-      [&callback_count](const CacheEntryIdentity& /*identity*/) { callback_count.fetch_add(1); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&callback_count](const CacheEntryIdentity& /*identity*/) { callback_count.fetch_add(1); }));
 
   CacheMetadata meta;
   meta.table = "t";
@@ -1261,8 +1263,8 @@ TEST(QueryCacheTest, Bug19_ClearTableCallsEvictionCallback) {
 
   // Track evicted keys
   std::vector<CacheKey> evicted_keys;
-  cache.SetIdentityEvictionCallback(
-      [&evicted_keys](const CacheEntryIdentity& identity) { evicted_keys.push_back(identity.key); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&evicted_keys](const CacheEntryIdentity& identity) { evicted_keys.push_back(identity.key); }));
 
   CacheMetadata meta;
   meta.table = "posts";
@@ -1311,8 +1313,8 @@ TEST(QueryCacheTest, Bug19_ClearTableOnlyAffectsSpecifiedTable) {
   QueryCache cache(1024 * 1024, 10.0);
 
   std::vector<CacheKey> evicted_keys;
-  cache.SetIdentityEvictionCallback(
-      [&evicted_keys](const CacheEntryIdentity& identity) { evicted_keys.push_back(identity.key); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&evicted_keys](const CacheEntryIdentity& identity) { evicted_keys.push_back(identity.key); }));
 
   // Insert entries for two different tables
   CacheMetadata meta_posts;
@@ -1352,7 +1354,8 @@ TEST(QueryCacheTest, Bug19_ClearTableNoMatchingEntries) {
   QueryCache cache(1024 * 1024, 10.0);
 
   int callback_count = 0;
-  cache.SetIdentityEvictionCallback([&callback_count](const CacheEntryIdentity& /*identity*/) { callback_count++; });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&callback_count](const CacheEntryIdentity& /*identity*/) { callback_count++; }));
 
   // Insert entries for one table
   CacheMetadata meta;
@@ -1396,10 +1399,10 @@ TEST(QueryCacheTest, Bug33_EvictionCallbackReceivesCorrectKeys) {
   std::vector<CacheKey> evicted_keys;
 
   // Simple callback that just records the key
-  cache.SetIdentityEvictionCallback([&evicted_keys](const CacheEntryIdentity& identity) {
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted([&evicted_keys](const CacheEntryIdentity& identity) {
     // Don't call cache methods here - it would deadlock
     evicted_keys.push_back(identity.key);
-  });
+  }));
 
   CacheMetadata meta1;
   meta1.table = "posts";
@@ -1441,8 +1444,8 @@ TEST(QueryCacheTest, Bug33_ClearTableCallbackReceivesAllKeys) {
 
   std::vector<CacheKey> cleared_keys;
 
-  cache.SetIdentityEvictionCallback(
-      [&cleared_keys](const CacheEntryIdentity& identity) { cleared_keys.push_back(identity.key); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&cleared_keys](const CacheEntryIdentity& identity) { cleared_keys.push_back(identity.key); }));
 
   CacheMetadata meta;
   meta.table = "posts";
@@ -2712,8 +2715,8 @@ TEST(QueryCacheTest, EraseWithoutCallbackSuppressesEvictionCallback) {
   QueryCache cache(1024 * 1024, /*min_query_cost_ms=*/0.0);
 
   std::atomic<int> callback_fires{0};
-  cache.SetIdentityEvictionCallback(
-      [&](const CacheEntryIdentity& /*identity*/) { callback_fires.fetch_add(1, std::memory_order_relaxed); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&](const CacheEntryIdentity& /*identity*/) { callback_fires.fetch_add(1, std::memory_order_relaxed); }));
 
   auto key_a = CacheKeyGenerator::Generate("erase_with_cb_a");
   auto key_b = CacheKeyGenerator::Generate("erase_no_cb_b");
@@ -2736,8 +2739,8 @@ TEST(QueryCacheTest, EraseWithoutCallbackSuppressesEvictionCallback) {
 TEST(QueryCacheTest, AdmissionRollbackSuppressesCallbacksAndRemovalCounters) {
   QueryCache cache(1024 * 1024, /*min_query_cost_ms=*/0.0);
   std::atomic<int> callback_fires{0};
-  cache.SetIdentityEvictionCallback(
-      [&](const CacheEntryIdentity&) { callback_fires.fetch_add(1, std::memory_order_relaxed); });
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted(
+      [&](const CacheEntryIdentity&) { callback_fires.fetch_add(1, std::memory_order_relaxed); }));
 
   const auto key = CacheKeyGenerator::Generate("admission_rollback");
   CacheMetadata first;
@@ -2803,11 +2806,11 @@ TEST(QueryCacheTest, EvictionCallbackFiresWithoutHoldingCacheLock) {
   // Callback re-enters QueryCache via Lookup (a shared_lock acquisition). If
   // the callback fired while we still held the unique_lock, this Lookup would
   // block forever.
-  cache.SetIdentityEvictionCallback([&](const CacheEntryIdentity& /*identity*/) {
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted([&](const CacheEntryIdentity& /*identity*/) {
     auto unrelated_key = CacheKeyGenerator::Generate("reentrant_probe");
     (void)cache.Lookup(unrelated_key);  // must not deadlock
     reentrant_lookups.fetch_add(1, std::memory_order_relaxed);
-  });
+  }));
 
   CacheMetadata meta;
   meta.table = "posts";
@@ -2829,7 +2832,7 @@ TEST(QueryCacheTest, EvictionCallbackFiresWithoutHoldingCacheLock) {
   cache.ClearTable("posts");
   EXPECT_EQ(reentrant_lookups.load(), 4);
 
-  // Same expectation for Erase (single-key per-key path).
+  // Same expectation for Erase.
   reentrant_lookups.store(0);
   auto solo = CacheKeyGenerator::Generate("solo");
   ASSERT_TRUE(cache.Insert(solo, {42}, meta, 1.0));
@@ -2838,27 +2841,20 @@ TEST(QueryCacheTest, EvictionCallbackFiresWithoutHoldingCacheLock) {
 }
 
 /**
- * @brief BatchEvictionCallback fires once per bulk operation.
+ * @brief The eviction callback fires once per bulk operation.
  *
- * When a batch callback is wired up, Clear/ClearTable/EvictForSpace/RefreshLRU
- * must call it exactly once with all evicted keys instead of looping the
- * per-key callback. This is the key amortization that lets InvalidationManager
- * take its mutex once per bulk eviction instead of once per key.
+ * Clear hands over every removed entry in one call, so InvalidationManager
+ * takes its mutex once instead of once per entry.
  */
-TEST(QueryCacheTest, BatchEvictionCallbackInvokedOncePerBulkOp) {
+TEST(QueryCacheTest, EvictionCallbackInvokedOncePerBulkOp) {
   QueryCache cache(1024 * 1024, /*min_query_cost_ms=*/0.0);
 
   std::atomic<int> batch_calls{0};
   std::atomic<int> total_keys{0};
-  cache.SetBatchIdentityEvictionCallback([&](const std::vector<CacheEntryIdentity>& entries) {
+  cache.SetEvictionCallback([&](const std::vector<CacheEntryIdentity>& entries) {
     batch_calls.fetch_add(1, std::memory_order_relaxed);
     total_keys.fetch_add(static_cast<int>(entries.size()), std::memory_order_relaxed);
   });
-
-  // Per-key callback must NOT fire when the batch callback is set.
-  std::atomic<int> per_key_calls{0};
-  cache.SetIdentityEvictionCallback(
-      [&](const CacheEntryIdentity& /*identity*/) { per_key_calls.fetch_add(1, std::memory_order_relaxed); });
 
   CacheMetadata meta;
   meta.table = "posts";
@@ -2871,10 +2867,8 @@ TEST(QueryCacheTest, BatchEvictionCallbackInvokedOncePerBulkOp) {
 
   cache.Clear();
 
-  EXPECT_EQ(batch_calls.load(), 1) << "Clear() must fire batch callback exactly once";
-  EXPECT_EQ(total_keys.load(), kEntries) << "Batch callback must receive every evicted key";
-  EXPECT_EQ(per_key_calls.load(), 0)
-      << "Per-key callback must NOT fire when BatchEvictionCallback is set on bulk paths";
+  EXPECT_EQ(batch_calls.load(), 1) << "Clear() must fire the callback exactly once";
+  EXPECT_EQ(total_keys.load(), kEntries) << "The callback must receive every evicted key";
 }
 
 TEST(QueryCacheTest, MemoryPressureHonorsConfiguredEvictionBatchSize) {
@@ -2882,7 +2876,7 @@ TEST(QueryCacheTest, MemoryPressureHonorsConfiguredEvictionBatchSize) {
   QueryCache cache(16 * 1024, /*min_query_cost_ms=*/0.0, /*ttl_seconds=*/0,
                    /*compression_enabled=*/false, kEvictionBatchSize);
   std::vector<size_t> callback_sizes;
-  cache.SetBatchIdentityEvictionCallback(
+  cache.SetEvictionCallback(
       [&](const std::vector<CacheEntryIdentity>& entries) { callback_sizes.push_back(entries.size()); });
 
   CacheMetadata metadata;
@@ -2895,31 +2889,6 @@ TEST(QueryCacheTest, MemoryPressureHonorsConfiguredEvictionBatchSize) {
 
   ASSERT_FALSE(callback_sizes.empty()) << "test setup did not reach memory pressure";
   EXPECT_GE(callback_sizes.front(), kEvictionBatchSize);
-}
-
-/**
- * @brief Per-key callback fallback when BatchEvictionCallback is unset.
- *
- * Backward-compatibility check: callers that only set the per-key callback
- * (the original API) still receive one callback per evicted entry on bulk
- * paths.
- */
-TEST(QueryCacheTest, BulkPathFallsBackToPerKeyCallbackWhenBatchUnset) {
-  QueryCache cache(1024 * 1024, /*min_query_cost_ms=*/0.0);
-  std::atomic<int> per_key_calls{0};
-  cache.SetIdentityEvictionCallback(
-      [&](const CacheEntryIdentity& /*identity*/) { per_key_calls.fetch_add(1, std::memory_order_relaxed); });
-
-  CacheMetadata meta;
-  meta.table = "posts";
-  meta.ngrams = {"abc"};
-
-  for (int i = 0; i < 7; ++i) {
-    ASSERT_TRUE(cache.Insert(CacheKeyGenerator::Generate("f" + std::to_string(i)), {static_cast<DocId>(i)}, meta, 1.0));
-  }
-
-  cache.Clear();
-  EXPECT_EQ(per_key_calls.load(), 7);
 }
 
 /**
@@ -2957,9 +2926,9 @@ TEST(QueryCacheTest, StaleLruCounterStartsAtZeroAndStaysZeroUnderNormalOps) {
 }
 
 /**
- * @brief Smoke test: Clear() releases mutex_ before per-key callbacks.
+ * @brief Smoke test: Clear() releases mutex_ before the eviction callback.
  *
- * If Clear() were still holding mutex_ when invoking per-key callbacks, then
+ * If Clear() were still holding mutex_ when invoking the callback, then
  * a callback that calls cache.GetStatistics() would block on the shared_mutex
  * (GetStatistics takes a shared_lock through stats_.timing_mutex_ — wait,
  * actually it doesn't take mutex_; it takes only timing_mutex_. So the
@@ -2972,7 +2941,7 @@ TEST(QueryCacheTest, EvictionCallbackCanCallGetMetadataWithoutDeadlock) {
   QueryCache cache(1024 * 1024, /*min_query_cost_ms=*/0.0);
 
   std::atomic<int> callback_invocations{0};
-  cache.SetIdentityEvictionCallback([&](const CacheEntryIdentity& identity) {
+  cache.SetEvictionCallback(mygramdb::testing::ForEachEvicted([&](const CacheEntryIdentity& identity) {
     // GetMetadata takes shared_lock on mutex_. If the eviction callback fires
     // under unique_lock, this acquisition deadlocks the worker thread.
     auto entry_meta = cache.GetMetadata(identity.key);
@@ -2981,7 +2950,7 @@ TEST(QueryCacheTest, EvictionCallbackCanCallGetMetadataWithoutDeadlock) {
     // call returns at all.
     (void)entry_meta;
     callback_invocations.fetch_add(1, std::memory_order_relaxed);
-  });
+  }));
 
   CacheMetadata meta;
   meta.table = "posts";

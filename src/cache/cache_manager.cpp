@@ -26,20 +26,8 @@ CacheManager::CacheManager(const config::CacheConfig& cache_config, NgramConfigM
   // Create invalidation manager
   invalidation_mgr_ = std::make_shared<InvalidationManager>(query_cache_.get());
 
-  // Set eviction callback to clean up invalidation metadata. Per-key path
-  // is used by Erase(); bulk paths (Clear/ClearTable/EvictForSpace/RefreshLRU)
-  // route through the batch callback below to amortize the
-  // InvalidationManager::mutex_ acquisition.
-  query_cache_->SetIdentityEvictionCallback([this](const CacheEntryIdentity& identity) {
-    if (invalidation_mgr_) {
-      invalidation_mgr_->UnregisterCacheEntry(identity);
-    }
-  });
-
-  // Batch eviction callback: takes InvalidationManager::mutex_ exactly once
-  // for the whole batch instead of once per key. Bound to the same
-  // invalidation_mgr_ as the per-key callback.
-  query_cache_->SetBatchIdentityEvictionCallback([this](const std::vector<CacheEntryIdentity>& entries) {
+  // Takes InvalidationManager::mutex_ once per removal operation, however many entries it removed.
+  query_cache_->SetEvictionCallback([this](const std::vector<CacheEntryIdentity>& entries) {
     if (invalidation_mgr_) {
       invalidation_mgr_->UnregisterCacheEntryIdentities(entries);
     }
@@ -80,7 +68,7 @@ CacheManager::~CacheManager() {
   // LRU background worker before returning, so eviction callbacks can keep
   // referencing invalidation_mgr_ until the cache is fully torn down. Do not
   // rewrite callbacks here: QueryCache invokes them outside its mutex, and the
-  // callback setters are intentionally not synchronized.
+  // callback setter is intentionally not synchronized.
   query_cache_.reset();
   if (invalidation_mgr_) {
     invalidation_mgr_->Clear();

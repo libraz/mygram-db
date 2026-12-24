@@ -17,6 +17,7 @@
 #include "config/config.h"
 #include "query/query_normalizer.h"
 #include "query/query_parser.h"
+#include "support/cache_eviction.h"
 
 namespace mygramdb::cache {
 namespace {
@@ -83,7 +84,8 @@ TEST(CacheAdmissionTest, FullCacheKeepsAdmittingThroughPendingInserts) {
 TEST(CacheAdmissionTest, InvalidatedResidentIsReplaced) {
   QueryCache cache(1024 * 1024, /*min_query_cost_ms=*/0.0, /*ttl_seconds=*/0, /*compression_enabled=*/true);
   std::vector<CacheEntryIdentity> evicted;
-  cache.SetIdentityEvictionCallback([&](const CacheEntryIdentity& identity) { evicted.push_back(identity); });
+  cache.SetEvictionCallback(
+      mygramdb::testing::ForEachEvicted([&](const CacheEntryIdentity& identity) { evicted.push_back(identity); }));
   const auto key = CacheKeyGenerator::Generate("invalidated");
   ASSERT_TRUE(cache.Insert(key, {1}, PostsMetadata(1), 1.0));
   ASSERT_TRUE(cache.MarkInvalidated({key, 1}));
