@@ -40,7 +40,7 @@ The Surfaces column uses these terms.
 
 ### The propagation rule behind `TCP+`
 
-`protocol::ParseErrorFrame` (`src/server/protocol_constants.h`) extracts the leading decimal token of an `ERROR` frame, and `lib::ParseServerErrorResponse` (`src/client/mygramclient.cpp`) casts that number directly to `ErrorCode` with no membership check:
+`protocol::ParseErrorFrame` (`src/server/protocol_constants.h`) extracts the leading decimal token of an `ERROR` frame, and `lib::ParseServerErrorResponse` (`src/client/mygramclient_response.cpp`) casts that number directly to `ErrorCode` with no membership check:
 
 ```cpp
 return MakeError(static_cast<ErrorCode>(*frame->code), std::string(frame->message));
@@ -224,13 +224,13 @@ Client codes are produced inside the client library and `mygram-cli`; they never
 | 7001 | `kClientConnectionFailed` | Connection failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7002 | `kClientSendFailed` | Send failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7003 | `kClientReceiveFailed` | Receive failed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
-| 7004 | `kClientInvalidResponse` | Invalid response | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
+| 7004 | `kClientInvalidResponse` | Invalid response | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient_response.cpp`, `src/client/mygramclient.cpp` |
 | 7005 | `kClientTimeout` | Timeout | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7006 | `kClientAlreadyConnected` | Already connected | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp` |
 | 7007 | `kClientCommandFailed` | Command failed | `C ABI` — allocation and command-dispatch failures inside the C wrapper | `src/client/mygramclient_c.cpp` |
 | 7008 | `kClientConnectionClosed` | Connection closed | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7009 | `kClientInvalidArgument` | Invalid argument | `C++ SDK`, `C ABI` | `src/client/mygramclient.cpp`, `src/client/mygramclient_c.cpp` |
-| 7010 | `kClientServerError` | Server error | `C++ SDK`, `C ABI`, `CLI` — assigned when a server `ERROR` frame omits a numeric code (`ParseServerErrorResponse`), and when `DUMP SAVE` completion polling reads a `DUMP STATUS` of `FAILED` (`src/client/mygramclient.cpp`) | `src/client/mygramclient.cpp` |
+| 7010 | `kClientServerError` | Server error | `C++ SDK`, `C ABI`, `CLI` — assigned when a server `ERROR` frame omits a numeric code (`ParseServerErrorResponse`), and when `DUMP SAVE` completion polling reads a `DUMP STATUS` of `FAILED` (`src/client/mygramclient.cpp`) | `src/client/mygramclient_response.cpp`, `src/client/mygramclient.cpp` |
 | 7011 | `kClientProtocolError` | Protocol error | `C++ SDK`, `C ABI`, `CLI` | `src/client/mygramclient.cpp` |
 | 7012 | `kClientExpressionParseError` | Expression parse error | `C++ SDK` only — the C ABI expression functions are free functions with no client handle, so they return `-1` and a `diagnostic` string, and the code itself is not reachable through `mygramclient_get_last_error_code()` | `src/client/search_expression.cpp` |
 
@@ -373,7 +373,7 @@ Factual observations about the current behaviour.
 
 - **Row-decode codes are dropped in favour of 2008.** `SetLastError` has a single overload and always carries an explicit code (`src/mysql/binlog_reader.h`), but the row-decode path does not hand it the decoder's `Error`: when a monitored `ROWS_EVENT` fails to decode, the reader constructs a fresh 2008 `kMySQLBinlogError` and publishes that as the replication status (`src/mysql/binlog_reader_threads.cpp`). The 2013, 2014, 2015, and 2017 codes raised inside the decoder therefore never reach `last_error_code` from this path. The condition survives only as the decoder's own structured log event, which names the column and event type but not the numeric code (`src/mysql/rows_parser.cpp`).
 
-- **Any 16-bit value the server sends becomes an `ErrorCode` on the client.** `ParseServerErrorResponse` casts the frame's numeric token without checking membership in the enum (`src/client/mygramclient.cpp`). A code the client's build does not know renders as `Unknown error code` in `Error::to_string()` while `code()` returns the raw number.
+- **Any 16-bit value the server sends becomes an `ErrorCode` on the client.** `ParseServerErrorResponse` casts the frame's numeric token without checking membership in the enum (`src/client/mygramclient_response.cpp`). A code the client's build does not know renders as `Unknown error code` in `Error::to_string()` while `code()` returns the raw number.
 
 - **Two codes sit outside the range their name implies.** 4014 `kSyncManagerNull` reports a null-dependency condition that the Network/Server range covers elsewhere (6024 `kNetworkNullDependency`); the header records this as deliberate (`src/server/handlers/sync_handler.h`). 6011 `kNetworkAlreadyRunning` is also used by `PeriodicWorker`, a utility with no network role (`src/utils/periodic_worker.cpp`).
 

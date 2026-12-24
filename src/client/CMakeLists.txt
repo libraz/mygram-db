@@ -6,6 +6,7 @@ include(GNUInstallDirs)
 # C++ client library (static)
 add_library(mygramclient_static STATIC
   mygramclient.cpp
+  mygramclient_response.cpp
   mygramclient_validation.cpp
   mygramclient_c.cpp
   search_expression.cpp
@@ -37,6 +38,7 @@ add_library(MygramDB::client_static ALIAS mygramclient_static)
 # Shared library (for node-gyp and other dynamic bindings)
 add_library(mygramclient_shared SHARED
   mygramclient.cpp
+  mygramclient_response.cpp
   mygramclient_validation.cpp
   mygramclient_c.cpp
   search_expression.cpp
