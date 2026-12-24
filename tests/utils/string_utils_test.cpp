@@ -223,6 +223,66 @@ TEST(StringUtilsTest, NormalizeTextInvalidUtf8FailsClosedAndIncrementsCounter) {
 }
 
 #ifdef USE_ICU
+/// NFKC through UTF-16, then the width and case steps on their own: the reference for the direct UTF-8 route.
+std::string NormalizeStepByStep(const std::string& text, const char* width, bool lower) {
+  UErrorCode status = U_ZERO_ERROR;
+  const icu::Normalizer2* normalizer = icu::Normalizer2::getNFKCInstance(status);
+  std::string normalized;
+  normalizer->normalize(icu::UnicodeString::fromUTF8(text), status).toUTF8String(normalized);
+  EXPECT_TRUE(U_SUCCESS(status));
+  return NormalizeText(normalized, false, width, lower);
+}
+
+TEST(StringUtilsTest, NfkcAgreesWithTheStepByStepRoute) {
+  constexpr uint32_t kSurrogateBegin = 0xD800;
+  constexpr uint32_t kSurrogateEnd = 0xDFFF;
+  constexpr uint32_t kEnd = 0x20000;
+  std::vector<std::string> corpus = {
+      "",
+      std::string("a\0B", 3),
+      "The Quick Brown Fox",
+      "ﾊﾝｶｸｶﾅﾃﾞﾆｭｳﾘｮｸ ＡＢＣ１２３",
+      "カ\u3099 ハ\u309A e\u0301 \u1100\u1161\u11A8",
+      "ΟΔΥΣΣΕΥΣ ΑΣ Σ",
+      "İstanbul ẞ ǅ",
+      "①㍿㌔ﬁ½",
+      "東京都 MySQL 全文検索 😀",
+  };
+  std::string long_text;
+  while (long_text.size() < 20000) {
+    long_text += corpus[3] + corpus[4] + corpus[5] + corpus[8];
+  }
+  corpus.push_back(long_text);
+  for (uint32_t codepoint = 0; codepoint < kEnd; ++codepoint) {
+    if (codepoint < kSurrogateBegin || codepoint > kSurrogateEnd) {
+      corpus.push_back("A" + CodepointsToUtf8({codepoint}) + "\u3099 Σ");
+    }
+  }
+  for (const auto& text : corpus) {
+    for (const char* width : {"narrow", "keep"}) {
+      for (const bool lower : {false, true}) {
+        ASSERT_EQ(NormalizeText(text, true, width, lower), NormalizeStepByStep(text, width, lower))
+            << text.substr(0, 40) << " width " << width << " lower " << lower;
+      }
+    }
+  }
+}
+
+TEST(StringUtilsTest, AsciiTextIsNormalizedLikeAnyOtherText) {
+  // One non-ASCII character at the end sends the same text the general way.
+  std::string text;
+  for (int character = 0; character < 0x80; ++character) {
+    text += static_cast<char>(character);
+    for (const bool lower : {false, true}) {
+      EXPECT_EQ(NormalizeText(text, true, "narrow", lower) + "あ", NormalizeText(text + "あ", true, "narrow", lower))
+          << character;
+    }
+  }
+  EXPECT_NE(NormalizeText("abc", true, "wide", true), "abc");
+}
+#endif
+
+#ifdef USE_ICU
 /**
  * @brief Test NFKC normalization with ICU
  *

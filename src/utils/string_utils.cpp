@@ -9,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 
 #include "utils/constants.h"
@@ -16,6 +17,8 @@
 
 #ifdef USE_ICU
 #include <unicode/brkiter.h>
+#include <unicode/bytestream.h>
+#include <unicode/casemap.h>
 #include <unicode/locid.h>
 #include <unicode/normalizer2.h>
 #include <unicode/translit.h>
@@ -75,6 +78,21 @@ char ToUpperAsciiChar(char character) {
   const auto byte = static_cast<unsigned char>(character);
   const auto upper_byte = AsciiToUpper(byte);
   return upper_byte == byte ? character : static_cast<char>(upper_byte);
+}
+
+/// Whether every byte is ASCII, read a machine word at a time.
+bool IsAsciiText(std::string_view text) {
+  constexpr uint64_t kHighBits = 0x8080808080808080ULL;
+  size_t i = 0;
+  for (; i + sizeof(uint64_t) <= text.size(); i += sizeof(uint64_t)) {
+    uint64_t word = 0;
+    std::memcpy(&word, text.data() + i, sizeof(word));
+    if ((word & kHighBits) != 0) {
+      return false;
+    }
+  }
+  return std::all_of(text.begin() + static_cast<std::ptrdiff_t>(i), text.end(),
+                     [](char character) { return (static_cast<unsigned char>(character) & kUtf8OneByteMask) == 0; });
 }
 
 std::atomic<uint64_t> g_text_normalization_failures{0};
@@ -367,8 +385,43 @@ CachedTransliterator& WideTransliterator() {
   return transliterator;
 }
 
+/// NFKC and optional lowercasing without a round trip through UTF-16.
+std::string NormalizeNfkcUtf8(std::string_view text, bool lower) {
+  UErrorCode status = U_ZERO_ERROR;
+  const icu::Normalizer2* normalizer = icu::Normalizer2::getNFKCInstance(status);
+  if (U_FAILURE(status) || normalizer == nullptr) {
+    RecordTextNormalizationFailure("nfkc_instance", u_errorName(status), text.size());
+    return {};
+  }
+  std::string normalized;
+  icu::StringByteSink<std::string> normalized_sink(&normalized, static_cast<int32_t>(text.size()));
+  normalizer->normalizeUTF8(0, icu::StringPiece(text.data(), static_cast<int32_t>(text.size())), normalized_sink,
+                            nullptr, status);
+  if (U_FAILURE(status)) {
+    RecordTextNormalizationFailure("nfkc_normalize", u_errorName(status), text.size());
+    return {};
+  }
+  if (!lower) {
+    return normalized;
+  }
+  std::string lowered;
+  icu::StringByteSink<std::string> lowered_sink(&lowered, static_cast<int32_t>(normalized.size()));
+  icu::CaseMap::utf8ToLower("", 0, normalized, lowered_sink, nullptr, status);
+  if (U_FAILURE(status)) {
+    RecordTextNormalizationFailure("lowercase", u_errorName(status), text.size());
+    return {};
+  }
+  return lowered;
+}
+
 std::string NormalizeTextICU(std::string_view text, bool nfkc, std::string_view width, bool lower) {
   UErrorCode status = U_ZERO_ERROR;
+
+  // NFKC leaves no width variant and no uncomposed kana, so "narrow" has nothing left to do
+  // after it and the text can stay in UTF-8.
+  if (nfkc && width != "wide") {
+    return NormalizeNfkcUtf8(text, lower);
+  }
 
   // Convert UTF-8 to UnicodeString
   icu::UnicodeString ustr =
@@ -423,6 +476,10 @@ std::string NormalizeTextICU(std::string_view text, bool nfkc, std::string_view 
 #endif
 
 std::string NormalizeText(std::string_view text, bool nfkc, std::string_view width, bool lower) {
+  // Normalization and "narrow" leave ASCII alone; only "wide" maps it to other characters.
+  if (width != "wide" && IsAsciiText(text)) {
+    return lower ? ToLower(text) : std::string(text);
+  }
   if (!IsValidUtf8(text)) {
     RecordTextNormalizationFailure("invalid_utf8", "U_INVALID_CHAR_FOUND", text.size());
     return {};
