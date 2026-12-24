@@ -33,8 +33,20 @@
 namespace mygramdb::server {
 
 namespace {
-// Default timeout values (in seconds)
-constexpr int kDefaultSyncShutdownTimeoutSec = 30;
+constexpr int kShutdownDrainTimeoutSec = 30;
+
+/// Log @p error under @p event and return it as the failed result.
+mygram::utils::Unexpected<mygram::utils::Error> LogFailure(const char* event, mygram::utils::Error error) {
+  mygram::utils::StructuredLog().Event(event).FieldError(error).Error();
+  return mygram::utils::MakeUnexpected(std::move(error));
+}
+
+mygram::utils::Unexpected<mygram::utils::Error> RefuseStartWhileOperationActive() {
+  return LogFailure(
+      "tcp_server_start_failed",
+      mygram::utils::MakeError(mygram::utils::ErrorCode::kServerShuttingDown,
+                               "Cannot start TCP server while a previous long-running operation is still active"));
+}
 
 }  // namespace
 
@@ -137,16 +149,12 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
 
   // Check if already running
   if (acceptor_ && acceptor_->IsRunning()) {
-    auto error = MakeError(ErrorCode::kNetworkAlreadyRunning, "Server already running");
-    mygram::utils::StructuredLog().Event("tcp_server_start_failed").FieldError(error).Error();
-    return MakeUnexpected(error);
+    return LogFailure("tcp_server_start_failed",
+                      MakeError(ErrorCode::kNetworkAlreadyRunning, "Server already running"));
   }
 
   if (operation_coordinator_.GetActive().has_value()) {
-    auto error = MakeError(ErrorCode::kServerShuttingDown,
-                           "Cannot start TCP server while a previous long-running operation is still active");
-    mygram::utils::StructuredLog().Event("tcp_server_start_failed").FieldError(error).Error();
-    return MakeUnexpected(std::move(error));
+    return RefuseStartWhileOperationActive();
   }
 
 #ifdef USE_MYSQL
@@ -156,10 +164,7 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
 #endif
 
   if (!operation_coordinator_.ReopenForStartup(&shutdown_in_progress_)) {
-    auto error = MakeError(ErrorCode::kServerShuttingDown,
-                           "Cannot start TCP server while a previous long-running operation is still active");
-    mygram::utils::StructuredLog().Event("tcp_server_start_failed").FieldError(error).Error();
-    return MakeUnexpected(std::move(error));
+    return RefuseStartWhileOperationActive();
   }
 
   // Create rate limiter (if configured). RequestDispatcher enforces the
@@ -386,7 +391,6 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
 mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
-  using mygram::utils::MakeUnexpected;
   mygram::utils::StructuredLog().Event("tcp_server_stopping").Debug();
 
   // Step 1: close long-operation admission and publish shutdown before waiting
@@ -411,12 +415,11 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
   // dependencies. In particular, DUMP SAVE transfers its token to the worker
   // before publishing the worker thread, closing the gap where JoinWorker()
   // alone could observe no worker and return too early.
-  if (!operation_coordinator_.WaitForIdle(std::chrono::seconds(kDefaultSyncShutdownTimeoutSec))) {
-    auto error =
+  if (!operation_coordinator_.WaitForIdle(std::chrono::seconds(kShutdownDrainTimeoutSec))) {
+    return LogFailure(
+        "tcp_server_stop_incomplete",
         MakeError(ErrorCode::kServerShuttingDown,
-                  "TCP shutdown timed out waiting for active long-running operations; dependencies remain alive");
-    mygram::utils::StructuredLog().Event("tcp_server_stop_incomplete").FieldError(error).Error();
-    return MakeUnexpected(std::move(error));
+                  "TCP shutdown timed out waiting for active long-running operations; dependencies remain alive"));
   }
 
   // Step 2: join operation workers while their dependencies are still alive.
@@ -436,13 +439,12 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
 #ifdef USE_MYSQL
   if (sync_manager_) {
     const bool sync_drained = sync_shutdown_wait_hook_for_test_
-                                  ? sync_shutdown_wait_hook_for_test_(kDefaultSyncShutdownTimeoutSec)
-                                  : sync_manager_->WaitForCompletion(kDefaultSyncShutdownTimeoutSec);
+                                  ? sync_shutdown_wait_hook_for_test_(kShutdownDrainTimeoutSec)
+                                  : sync_manager_->WaitForCompletion(kShutdownDrainTimeoutSec);
     if (!sync_drained) {
-      auto error = MakeError(ErrorCode::kServerShuttingDown,
-                             "TCP shutdown timed out waiting for active SYNC workers; dependencies remain alive");
-      mygram::utils::StructuredLog().Event("tcp_server_stop_incomplete").FieldError(error).Error();
-      return MakeUnexpected(std::move(error));
+      return LogFailure("tcp_server_stop_incomplete",
+                        MakeError(ErrorCode::kServerShuttingDown,
+                                  "TCP shutdown timed out waiting for active SYNC workers; dependencies remain alive"));
     }
   }
 #endif
