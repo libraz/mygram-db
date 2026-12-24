@@ -61,6 +61,7 @@ from lib.wait import wait_until_gte
 
 SCENARIOS_PATH = os.path.join(os.path.dirname(__file__), "tests", "benchmark", "scenarios.json")
 THRESHOLDS_PATH = os.path.join(os.path.dirname(__file__), "tests", "benchmark", "thresholds.json")
+MIXED_TITLE_PREFIX = "[mixed-language benchmark] "
 BASELINE_PATH = os.path.join(os.path.dirname(__file__), "results", "baselines", "benchmark.json")
 
 
@@ -70,33 +71,34 @@ def _ensure_data(
     count: int,
     mixed: bool = False,
 ) -> None:
-    """Ensure sufficient data exists in both MySQL and MygramDB."""
-    current = mysql.count("articles")
+    """Ensure sufficient data exists in both MySQL and MygramDB.
+
+    Only ever adds rows. Mixed-language rows carry a title prefix, so they are
+    added even when other scenarios have already filled the table.
+    """
+    where = f"title LIKE '{MIXED_TITLE_PREFIX}%'" if mixed else None
+    current = mysql.count("articles", where)
     if current >= count:
         return
 
     print(f"  Seeding data: {current} -> {count} rows...")
     gen = DataGenerator(seed=42)
     rows = gen.generate_articles(count=count - current, mixed=mixed)
+    if mixed:
+        for row in rows:
+            row["title"] = MIXED_TITLE_PREFIX + row["title"]
     mysql.insert_rows("articles", rows)
 
     # Wait for MygramDB replication
     mygramdb.sync("testdb.articles")
-
-    def _get_doc_count() -> int:
-        info = mygramdb.info()
-        return info.get("total_documents", info.get("doc_count", info.get("documents", 0)))
-
-    # Wait for at least 90% of data (some filtered by required_filters)
-    target = int(count * 0.9)
     wait_until_gte(
-        _get_doc_count,
-        minimum=target,
+        lambda: mygramdb.count("testdb.articles", ""),
+        minimum=mysql.count("articles", "enabled = 1"),
         timeout=120,
         interval=2,
-        description=f"MygramDB to sync {target}+ docs",
+        description="MygramDB to index every enabled article",
     )
-    print(f"  Data ready: MySQL={mysql.count('articles')}, MygramDB={_get_doc_count()}")
+    print(f"  Data ready: {mysql.count('articles')} rows in MySQL")
 
 
 def _run_comparison_mode(
