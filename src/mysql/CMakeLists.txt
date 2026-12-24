@@ -13,6 +13,7 @@ if(USE_MYSQL AND MYSQL_FOUND)
     binlog_reader_utils.cpp
     binlog_replay_obstacles.cpp
     binlog_event_parser.cpp
+    binlog_event_disposition.cpp
     binlog_filter_evaluator.cpp
     required_filter_predicate.cpp
     source_requirements.cpp
