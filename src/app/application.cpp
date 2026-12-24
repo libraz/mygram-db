@@ -67,14 +67,6 @@ int RunSourceCheck(const config::Config& config) {
 }
 #endif
 
-bool HasParentDirectoryComponent(const std::filesystem::path& path) {
-  for (const auto& component : path) {
-    if (component == "..") {
-      return true;
-    }
-  }
-  return false;
-}
 }  // namespace
 
 // NOLINTNEXTLINE(cppcoreguidelines-avoid-c-arrays,modernize-avoid-c-arrays) - Standard C/C++ main signature
@@ -413,14 +405,6 @@ mygram::utils::Expected<void, mygram::utils::Error> Application::VerifyDumpDirec
   try {
     std::filesystem::path dump_path(dump_dir);
 
-    // SECURITY: Reject traversal before create_directories(). Canonical checks
-    // after creation are too late because the path may already have escaped.
-    if (HasParentDirectoryComponent(dump_path)) {
-      return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-          mygram::utils::ErrorCode::kPermissionDenied,
-          "Dump directory path contains '..' component before creation: " + dump_path.string()));
-    }
-
     // Create directory if it doesn't exist
     if (!std::filesystem::exists(dump_path)) {
       mygram::utils::StructuredLog()
@@ -428,20 +412,6 @@ mygram::utils::Expected<void, mygram::utils::Error> Application::VerifyDumpDirec
           .Field(server::log_fields::kFieldFilepath, dump_dir)
           .Info();
       std::filesystem::create_directories(dump_path);
-    }
-
-    // SECURITY: Reject paths containing ".." components to prevent directory traversal attacks.
-    // Use weakly_canonical to resolve symlinks without requiring the path to exist,
-    // then check the normalized form for any remaining ".." components.
-    std::filesystem::path canonical_dump = std::filesystem::weakly_canonical(dump_path);
-    std::filesystem::path normalized = canonical_dump.lexically_normal();
-
-    for (const auto& component : normalized) {
-      if (component == "..") {
-        return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
-            mygram::utils::ErrorCode::kPermissionDenied,
-            "Dump directory path contains '..' component after normalization: " + normalized.string()));
-      }
     }
 
     // Check if directory is writable by attempting to create a test file
@@ -457,7 +427,7 @@ mygram::utils::Expected<void, mygram::utils::Error> Application::VerifyDumpDirec
     mygram::utils::StructuredLog()
         .Event("dump_directory_verified")
         .Field(server::log_fields::kFieldFilepath, dump_dir)
-        .Field("canonical_path", canonical_dump.string())
+        .Field("canonical_path", std::filesystem::weakly_canonical(dump_path).string())
         .Debug();
   } catch (const std::exception& e) {
     return mygram::utils::MakeUnexpected(mygram::utils::MakeError(

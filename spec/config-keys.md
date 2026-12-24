@@ -234,7 +234,7 @@ Every key in this table is constrained by `src/config/config-schema.json`; a cel
 
 | Key | Type | Valid range / allowed values | Default | Mutability | Validated where |
 |---|---|---|---|---|---|
-| `dump.dir` | string | no `..` component, no NUL; also rejected before and after normalization at startup | `/var/lib/mygramdb/dumps` | startup-only | `src/config/config.cpp`, `src/app/application.cpp` |
+| `dump.dir` | string | no `..` component, no NUL | `/var/lib/mygramdb/dumps` | startup-only | `src/config/config.cpp` |
 | `dump.default_filename` | string | non-empty basename (no `/`, no `\`), no `..` component | `mygramdb.dmp` | startup-only | `src/config/config.cpp` |
 | `dump.load_on_startup` | boolean | — | `false` | startup-only | `src/config/config-schema.json`, consumed at `src/app/server_orchestrator.cpp` |
 | `dump.interval_sec` | integer | 0–86400; `0` disables periodic dumps | `0` | startup-only | `src/config/config-schema.json`, consumed at `src/server/snapshot_scheduler.cpp` |
@@ -573,7 +573,6 @@ The types that pass are the ones both paths render identically: the integer widt
 - `..` component or NUL in `dump.dir` — `src/config/config.cpp`
 - `dump.default_filename` that is empty, contains a separator, or contains `..` — `src/config/config.cpp`
 - `..` component or NUL in `logging.file` — `src/config/config.cpp`
-- `dump.dir` containing a `..` component before creation, or after symlink normalization — `src/app/application.cpp`
 - Log file or log directory that cannot be created — `src/app/configuration_manager.cpp`
 - Running as root — `src/app/application.cpp`
 
