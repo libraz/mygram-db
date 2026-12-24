@@ -122,6 +122,9 @@ endif()
 FetchContent_Declare(
   roaring
   GIT_REPOSITORY https://github.com/RoaringBitmap/CRoaring.git
+  # Held at v5.5.5: v5.7.1 rewrites array intersection, in-place unions, range cardinality and
+  # run_optimize, and converts a run container that an edit takes past 2047 runs. Raise it
+  # together with a measurement of search and apply speed against this version.
   GIT_TAG v5.5.5
 )
 set(ENABLE_ROARING_TESTS OFF CACHE BOOL "" FORCE)

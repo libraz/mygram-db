@@ -18,6 +18,7 @@ build-backend = "hatchling.build"
 [tool.rye]
 managed = true
 dev-dependencies = [
+    # Held below the latest by requires-python: newer flake8 and pyflakes need Python 3.11.
     "flake8>=7.3.0",
     "mypy>=1.18.2",
 ]
