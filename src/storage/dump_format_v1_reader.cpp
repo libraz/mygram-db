@@ -173,69 +173,13 @@ Expected<void, Error> ReadDumpV1(
     }
     loaded_gtid = header.gtid;
 
-    uint64_t actual_file_size = 0;
-    {
-      std::streampos saved_pos = ifs.tellg();
-      ifs.seekg(0, std::ios::end);
-      const std::streampos end_pos = ifs.tellg();
-      if (end_pos < 0) {
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Failed to determine V1 dump file size"));
-      }
-      actual_file_size = static_cast<uint64_t>(end_pos);
-      ifs.seekg(saved_pos);  // Restore position
-
-      if (actual_file_size != header.total_file_size) {
-        StructuredLog()
-            .Event("storage_validation_error")
-            .Field("type", "file_size_mismatch")
-            .Field("filepath", filepath)
-            .Field("expected_size", header.total_file_size)
-            .Field("actual_size", actual_file_size)
-            .Error();
-        if (integrity_error != nullptr) {
-          integrity_error->type = dump_format::CRCErrorType::FileCRC;
-          integrity_error->message = "File size mismatch";
-        }
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Read operation failed"));
-      }
+    auto file_size = dump_internal::ValidateFileSizeAndCrc(
+        ifs, {header.total_file_size, header.file_crc32, static_cast<size_t>(kHeaderFileCRC32Offset)}, filepath, "V1",
+        integrity_error);
+    if (!file_size) {
+      return MakeUnexpected(file_size.error());
     }
-
-    // V1 dumps always carry a file CRC. Zero is a valid checksum value, not
-    // an "absent" sentinel.
-    // Use streaming CRC to avoid loading entire file into memory (prevents OOM for large files)
-    {
-      // Save current position
-      std::streampos current_pos = ifs.tellg();
-
-      // Get file size
-      ifs.seekg(0, std::ios::end);
-      auto file_size = static_cast<uint64_t>(ifs.tellg());
-
-      // CRC field offset defined by kHeaderFileCRC32Offset
-      const size_t crc_offset = static_cast<size_t>(kHeaderFileCRC32Offset);
-
-      uint32_t calculated_crc = dump_internal::CalculateCRC32Streaming(ifs, file_size, crc_offset);
-
-      if (calculated_crc != header.file_crc32) {
-        StructuredLog()
-            .Event("storage_validation_error")
-            .Field("type", "crc32_mismatch")
-            .Field("filepath", filepath)
-            .Field("expected_crc", static_cast<uint64_t>(header.file_crc32))
-            .Field("actual_crc", static_cast<uint64_t>(calculated_crc))
-            .Error();
-        if (integrity_error != nullptr) {
-          integrity_error->type = dump_format::CRCErrorType::FileCRC;
-          integrity_error->message = "CRC32 checksum mismatch";
-        }
-        return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Read operation failed"));
-      }
-
-      StructuredLog().Event("dump_crc_verified").Field("crc32", static_cast<uint64_t>(calculated_crc)).Debug();
-
-      // Restore file position
-      ifs.seekg(current_pos);
-    }
+    const uint64_t actual_file_size = *file_size;
 
     // Read config section
     uint32_t config_len = 0;

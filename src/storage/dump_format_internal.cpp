@@ -278,6 +278,53 @@ bool BoundedInputStream::Drain() {
   return true;
 }
 
+Expected<uint64_t, Error> ValidateFileSizeAndCrc(std::ifstream& input, const RecordedFileIntegrity& recorded,
+                                                 const std::string& filepath, std::string_view format_name,
+                                                 dump_format::IntegrityError* integrity_error) {
+  const auto refuse = [integrity_error](const char* what) {
+    if (integrity_error != nullptr) {
+      integrity_error->type = dump_format::CRCErrorType::FileCRC;
+      integrity_error->message = what;
+    }
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError, "Read operation failed"));
+  };
+
+  const std::streampos saved_pos = input.tellg();
+  input.seekg(0, std::ios::end);
+  const std::streampos end_pos = input.tellg();
+  if (end_pos < 0) {
+    return MakeUnexpected(MakeError(ErrorCode::kStorageDumpReadError,
+                                    "Failed to determine " + std::string(format_name) + " dump file size"));
+  }
+  const auto file_size = static_cast<uint64_t>(end_pos);
+  if (file_size != recorded.file_size) {
+    StructuredLog()
+        .Event("storage_validation_error")
+        .Field("type", "file_size_mismatch")
+        .Field("filepath", filepath)
+        .Field("expected_size", recorded.file_size)
+        .Field("actual_size", file_size)
+        .Error();
+    return refuse("File size mismatch");
+  }
+
+  const uint32_t calculated_crc = CalculateCRC32Streaming(input, file_size, recorded.crc_offset);
+  if (calculated_crc != recorded.crc32) {
+    StructuredLog()
+        .Event("storage_validation_error")
+        .Field("type", "crc32_mismatch")
+        .Field("filepath", filepath)
+        .Field("expected_crc", static_cast<uint64_t>(recorded.crc32))
+        .Field("actual_crc", static_cast<uint64_t>(calculated_crc))
+        .Error();
+    return refuse("CRC32 checksum mismatch");
+  }
+  StructuredLog().Event("dump_crc_verified").Field("crc32", static_cast<uint64_t>(calculated_crc)).Debug();
+
+  input.seekg(saved_pos);
+  return file_size;
+}
+
 Expected<void, Error> ValidateRestoreMaterializationBudget(uint64_t staged_memory_bytes, uint64_t encoded_length,
                                                            uint64_t memory_budget_bytes, std::string_view section_name,
                                                            std::string_view format_name,

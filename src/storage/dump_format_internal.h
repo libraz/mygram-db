@@ -26,6 +26,7 @@
 
 #include "index/index.h"
 #include "storage/document_store.h"
+#include "storage/dump_format.h"
 #include "utils/binary_io.h"
 #include "utils/endian_utils.h"
 #include "utils/error.h"
@@ -115,6 +116,24 @@ class BoundedInputStream : public std::istream {
  private:
   BoundedInputStreambuf buffer_;
 };
+
+/// What a dump header records about the whole file.
+struct RecordedFileIntegrity {
+  uint64_t file_size = 0;
+  uint32_t crc32 = 0;
+  /// Where the header holds the CRC, which is computed with that field as zero.
+  size_t crc_offset = 0;
+};
+
+/**
+ * Check the size and the CRC of an open dump file against its header. Zero is a valid CRC, not an absent one.
+ * Leaves the read position as it was; @p integrity_error, when given, receives what failed.
+ *
+ * @return Size of the file
+ */
+Expected<uint64_t, Error> ValidateFileSizeAndCrc(std::ifstream& input, const RecordedFileIntegrity& recorded,
+                                                 const std::string& filepath, std::string_view format_name,
+                                                 dump_format::IntegrityError* integrity_error);
 
 /**
  * Encoded-to-resident expansion of an index payload.
