@@ -49,6 +49,7 @@
 #include "storage/document_store.h"
 #include "support/deterministic_gate.h"
 #include "tcp_server_test_helpers.h"
+#include "utils/fd_guard.h"
 
 namespace mygramdb::server {
 
@@ -402,7 +403,6 @@ TEST_F(TcpServerLifecycleTest, StopCancelsARunningDumpSaveInsteadOfWaitingForIt)
   table_config.ngram_size = 1;
   full_config.tables.push_back(table_config);
   ASSERT_TRUE(table_context_.doc_store->AddDocument("1"));
-  BuildAndStart(&full_config);
 
   // Holds the save after a table's documents, with its temporary file on disk.
   mygramdb::testing::DeterministicGate gate;
@@ -417,7 +417,16 @@ TEST_F(TcpServerLifecycleTest, StopCancelsARunningDumpSaveInsteadOfWaitingForIt)
   auto logger =
       std::make_shared<spdlog::logger>("save_mid_write", std::make_shared<spdlog::sinks::callback_sink_st>(hold_save));
   logger->set_level(spdlog::level::debug);
+  // spdlog reads the default logger without a lock, so it is replaced only while no server thread runs.
   spdlog::set_default_logger(logger);
+  const mygram::utils::ScopeGuard restore_logger([&] {
+    server_.reset();
+    spdlog::set_default_logger(previous_logger);
+  });
+  BuildAndStart(&full_config);
+  if (HasFatalFailure() || IsSkipped()) {
+    return;
+  }
 
   ConnectionContext connection_context;
   const std::string started = server_->GetDispatcher()->Dispatch("DUMP SAVE held.dmp", connection_context);
@@ -427,7 +436,6 @@ TEST_F(TcpServerLifecycleTest, StopCancelsARunningDumpSaveInsteadOfWaitingForIt)
   const auto stop_started_at = std::chrono::steady_clock::now();
   const auto stopped = server_->Stop();
   const auto elapsed = std::chrono::steady_clock::now() - stop_started_at;
-  spdlog::set_default_logger(previous_logger);
 
   EXPECT_EQ(started.rfind("OK DUMP_STARTED ", 0), 0U) << started;
   ASSERT_TRUE(held);

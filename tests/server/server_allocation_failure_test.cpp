@@ -596,7 +596,9 @@ class DrainAllocationFailureTest : public ReactorConnectionTest {
     g_plan.Disarm();
     EXPECT_EQ(reactor.ConnectionCount(), 0U);
     EXPECT_TRUE(WaitUntil([&alive] { return alive.expired(); }));
-    EXPECT_EQ(reactor.MemoryBudget()->UsedBytes(), 0U);
+    // The pointer expires before the destructor on the drain worker gives the budget back.
+    EXPECT_TRUE(WaitUntil([&reactor] { return reactor.MemoryBudget()->UsedBytes() == 0; }))
+        << reactor.MemoryBudget()->UsedBytes() << " bytes are still charged";
     reactor.Stop();
     ::close(fds[0]);
   }
