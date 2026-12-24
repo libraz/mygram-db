@@ -126,24 +126,12 @@ class ConfigurationManager {
    */
   Expected<void, mygram::utils::Error> ReopenLogFile() const;
 
-  /**
-   * @brief Get config file path
-   */
-  const std::string& GetConfigFilePath() const { return config_file_; }
-
-  /**
-   * @brief Get schema file path
-   */
-  const std::string& GetSchemaFilePath() const { return schema_file_; }
-
  private:
   /// Send the log to logging.file, creating its directory; does nothing for stdout.
   Expected<void, mygram::utils::Error> OpenConfiguredLogFile() const;
 
-  ConfigurationManager(std::string config_file, std::string schema_file, config::Config initial_config);
+  explicit ConfigurationManager(config::Config initial_config);
 
-  std::string config_file_;
-  std::string schema_file_;
   config::Config config_;
 };
 

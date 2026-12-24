@@ -107,15 +107,12 @@ mygram::utils::Expected<std::unique_ptr<ConfigurationManager>, mygram::utils::Er
 #endif
 
   // Create manager with loaded config
-  auto manager = std::unique_ptr<ConfigurationManager>(
-      new ConfigurationManager(config_file, schema_file, std::move(*config_result)));
+  auto manager = std::unique_ptr<ConfigurationManager>(new ConfigurationManager(std::move(*config_result)));
 
   return manager;
 }
 
-ConfigurationManager::ConfigurationManager(std::string config_file, std::string schema_file,
-                                           config::Config initial_config)
-    : config_file_(std::move(config_file)), schema_file_(std::move(schema_file)), config_(std::move(initial_config)) {}
+ConfigurationManager::ConfigurationManager(config::Config initial_config) : config_(std::move(initial_config)) {}
 
 mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::PrintConfigTest() const {
   if (auto result = ValidateConfigTestReferences(config_); !result) {
