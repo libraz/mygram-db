@@ -17,6 +17,7 @@
 
 #include "reactor_connection_fixture.h"
 #include "server/connection_acceptor.h"
+#include "server/http_server.h"
 #include "server/rate_limiter.h"
 #include "server/tcp_server.h"
 
@@ -186,7 +187,34 @@ TEST(ThreadPoolAllocationFailureTest, WorkerOutlivesATaskWhoseFailureCannotBeLog
   fail(0);
 }
 
+TEST(ThreadPoolAllocationFailureTest, ShutdownRunsQueuedTasks) {
+  ThreadPool pool(1);
+  std::atomic<bool> release{false};
+  std::atomic<bool> ran{false};
+  ASSERT_TRUE(pool.Submit([&release]() { WaitUntil([&release] { return release.load(); }); }));
+  ASSERT_TRUE(pool.Submit([&ran]() { ran = true; }));
+  const auto level = spdlog::get_level();
+  spdlog::set_level(spdlog::level::debug);
+  g_plan.ArmThisThread(0, std::numeric_limits<int64_t>::max());
+  release = true;
+  pool.Shutdown();
+  g_plan.Disarm();
+  spdlog::set_level(level);
+  EXPECT_TRUE(ran);
+}
+
 TEST(IoReactorAllocationFailureTest, FailedStartIsReportedToTheCaller) {
+  // The buffer for the events of one poll, which the event loop would otherwise allocate itself.
+  constexpr size_t kBuffer = 64 * sizeof(reactor::ReadyEvent);
+  IoReactor reactor{ReactorConfig{}};
+  g_plan.Arm(kBuffer, kBuffer, 1, 0, 1);
+  EXPECT_THROW((void)reactor.Start(), std::bad_alloc);
+  g_plan.Disarm();
+  EXPECT_EQ(g_plan.refused.load(), 1);
+  EXPECT_FALSE(reactor.IsRunning());
+}
+
+TEST(IoReactorAllocationFailureTest, FailedStartLeavesAReactorThatCanStart) {
   int64_t failing = 0;
   for (bool refused = true; refused; ++failing) {
     SCOPED_TRACE(failing);
@@ -202,8 +230,30 @@ TEST(IoReactorAllocationFailureTest, FailedStartIsReportedToTheCaller) {
     EXPECT_TRUE(reactor.Start());
     reactor.Stop();
   }
-  // Refused at least: the multiplexer and the buffer for its events.
-  EXPECT_GT(failing, 2);
+  EXPECT_GT(failing, 1);
+}
+
+/// Has no memory for the text of a failed wake-up.
+class UnwakeableMultiplexer final : public reactor::EventMultiplexer {
+ public:
+  using Result = mygram::utils::Expected<void, mygram::utils::Error>;
+  Result Open() override { return {}; }
+  Result Add(int /*fd*/, uint8_t /*interest*/, reactor::RegistrationToken /*token*/) override { return {}; }
+  Result Modify(int /*fd*/, uint8_t /*interest*/, reactor::RegistrationToken /*token*/) override { return {}; }
+  Result Remove(int /*fd*/) override { return {}; }
+  Result Poll(int /*timeout_ms*/, std::vector<reactor::ReadyEvent>& /*out*/) override {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    return {};
+  }
+  const char* Name() const override { return "unwakeable"; }
+  Result Wake() override { throw std::bad_alloc(); }
+};
+
+TEST(IoReactorAllocationFailureTest, StopEndsWhenTheWakeUpFails) {
+  IoReactor reactor{ReactorConfig{}};
+  reactor.SetMultiplexerFactoryForTest([] { return std::make_unique<UnwakeableMultiplexer>(); });
+  ASSERT_TRUE(reactor.Start());
+  EXPECT_NO_THROW(reactor.Stop());
 }
 
 TEST(IoReactorAllocationFailureTest, EventLoopStartsWithoutAllocating) {
@@ -264,7 +314,9 @@ class TcpServerAllocationFailureTest : public ::testing::Test {
     config.allow_cidrs = {"127.0.0.1/32"};
     // A connection counted twice or never uncounted leaves no room for the next one.
     config.max_connections = 1;
-    server_ = std::make_unique<TcpServer>(config, std::unordered_map<std::string, TableContext*>{});
+    // No such directory: the scan of an existing one allocates inside libstdc++, which ends the process on failure.
+    server_ = std::make_unique<TcpServer>(config, std::unordered_map<std::string, TableContext*>{},
+                                          ::testing::TempDir() + "no_dump_directory");
     ASSERT_TRUE(server_->Start());
   }
 
@@ -329,6 +381,151 @@ TEST_F(TcpServerAllocationFailureTest, AcceptingCostsOneConnection) {
   }
   // Refused at least: the object, one entry in the multiplexer and two in the reactor.
   EXPECT_GT(failing, 4);
+}
+
+TEST_F(TcpServerAllocationFailureTest, DestructorEndsConnectionsAndThreads) {
+  const auto level = spdlog::get_level();
+  for (const auto tried : {spdlog::level::info, spdlog::level::debug}) {
+    SCOPED_TRACE(tried);
+    SetUp();
+    const int fd = Connect();
+    ASSERT_TRUE(WaitUntil([this] { return server_->GetConnectionCount() == 1; }));
+    spdlog::set_level(tried);
+    g_plan.ArmThisThread(0, std::numeric_limits<int64_t>::max());
+    server_.reset();
+    g_plan.Disarm();
+    spdlog::set_level(level);
+    EXPECT_GT(g_plan.refused.load(), 0);
+    char byte = 0;
+    EXPECT_EQ(::recv(fd, &byte, 1, 0), 0);
+    ::close(fd);
+  }
+  SetUp();
+}
+
+TEST_F(TcpServerAllocationFailureTest, FailedStartLeavesAServerThatCanStart) {
+  for (const int64_t count : {int64_t{1}, std::numeric_limits<int64_t>::max()}) {
+    int64_t failing = 0;
+    for (bool refused = true; refused; ++failing) {
+      SCOPED_TRACE(std::to_string(failing) + " of " + std::to_string(count));
+      ASSERT_TRUE(server_->Stop());
+      g_plan.ArmThisThread(failing, count);
+      try {
+        (void)server_->Start();
+      } catch (const std::bad_alloc&) {
+      }
+      g_plan.Disarm();
+      refused = g_plan.refused > 0;
+    }
+    EXPECT_GT(failing, 1);
+    EXPECT_TRUE(Serves());
+  }
+}
+
+class HttpServerAllocationFailureTest : public ::testing::Test {
+ protected:
+  void SetUp() override {
+    // Bound without listening, so the port is taken until the holder is closed.
+    holder_ = ::socket(AF_INET, SOCK_STREAM, 0);
+    socklen_t size = sizeof(address_);
+    address_.sin_family = AF_INET;
+    address_.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    ASSERT_EQ(::bind(holder_, reinterpret_cast<const sockaddr*>(&address_), size), 0);
+    ASSERT_EQ(::getsockname(holder_, reinterpret_cast<sockaddr*>(&address_), &size), 0);
+    config_.bind = "127.0.0.1";
+    config_.port = ntohs(address_.sin_port);
+    config_.allow_cidrs = {"127.0.0.1/32"};
+  }
+
+  void TearDown() override {
+    g_plan.Disarm();
+    ReleasePort();
+  }
+
+  void ReleasePort() {
+    if (holder_ >= 0) {
+      ::close(holder_);
+      holder_ = -1;
+    }
+  }
+
+  /// Whether a request is answered. The accept loop and its workers are up after that.
+  bool Serves() const {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    const std::string request = "GET /health/live HTTP/1.1\r\nHost: x\r\nConnection: close\r\n\r\n";
+    const bool answered = ::connect(fd, reinterpret_cast<const sockaddr*>(&address_), sizeof(address_)) == 0 &&
+                          ::send(fd, request.data(), request.size(), 0) == static_cast<ssize_t>(request.size()) &&
+                          WaitReadable(fd) && ReceiveAvailable(fd).rfind("HTTP/1.1 200", 0) == 0;
+    ::close(fd);
+    return answered;
+  }
+
+  /// Start a server with each allocation of the start refused in turn, alone or with all that follow, and end it.
+  template <typename End>
+  void RefuseEachAllocationOfAStart(End&& end) {
+    for (const int64_t count : {int64_t{1}, std::numeric_limits<int64_t>::max()}) {
+      int64_t failing = 0;
+      for (bool refused = true; refused; ++failing) {
+        SCOPED_TRACE(std::to_string(failing) + " of " + std::to_string(count));
+        HttpServer server(config_, {});
+        g_plan.ArmThisThread(failing, count);
+        try {
+          (void)server.Start();
+        } catch (const std::bad_alloc&) {
+        }
+        g_plan.Disarm();
+        refused = g_plan.refused > 0;
+        end(server);
+      }
+      EXPECT_GT(failing, 1);
+    }
+  }
+
+  HttpServerConfig config_;
+  sockaddr_in address_{};
+  int holder_ = -1;
+};
+
+TEST_F(HttpServerAllocationFailureTest, StopEndsAndCanBeRepeated) {
+  ReleasePort();
+  HttpServer server(config_, {});
+  ASSERT_TRUE(server.Start());
+  g_plan.ArmThisThread(0, std::numeric_limits<int64_t>::max());
+  EXPECT_NO_THROW(server.Stop());
+  g_plan.Disarm();
+  EXPECT_GT(g_plan.refused.load(), 0);
+  EXPECT_FALSE(server.IsRunning());
+  server.Stop();
+  ASSERT_TRUE(server.Start());
+  EXPECT_TRUE(Serves());
+}
+
+TEST_F(HttpServerAllocationFailureTest, ListenerThatFailsLeavesAStoppedServer) {
+  ReleasePort();
+  HttpServer server(config_, {});
+  ASSERT_TRUE(server.Start());
+  ASSERT_TRUE(Serves());
+  g_plan.ArmOtherThreads();
+  server.ForceListenerExitForTesting();
+  EXPECT_TRUE(WaitUntil([&server] { return !server.IsRunning(); }));
+  g_plan.Disarm();
+  EXPECT_GT(g_plan.refused.load(), 0);
+  server.Stop();
+  ASSERT_TRUE(server.Start());
+  EXPECT_TRUE(Serves());
+}
+
+TEST_F(HttpServerAllocationFailureTest, FailedStartLeavesAServerThatCanStart) {
+  ReleasePort();
+  RefuseEachAllocationOfAStart([this](HttpServer& server) {
+    server.Stop();
+    ASSERT_TRUE(server.Start());
+    EXPECT_TRUE(Serves());
+  });
+}
+
+TEST_F(HttpServerAllocationFailureTest, FailedBindLeavesAServerThatCanBeDestroyed) {
+  RefuseEachAllocationOfAStart([](HttpServer& server) { EXPECT_FALSE(server.IsRunning()); });
 }
 
 class DrainAllocationFailureTest : public ReactorConnectionTest {

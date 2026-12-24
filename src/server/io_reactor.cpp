@@ -19,6 +19,7 @@
 #include "server/reactor/event_multiplexer.h"
 #include "utils/error.h"
 #include "utils/expected.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::server {
@@ -34,11 +35,8 @@ constexpr size_t kReadyEventReserve = 64;
 
 /// Log an exception the event loop survives. Out of memory is the likely cause, so the line may be lost.
 void LogLoopException(const char* what) {
-  try {
-    mygram::utils::StructuredLog().Event("reactor_event_loop_exception").Field("error", what).Error();
-  } catch (...) {
-    // Dropped.
-  }
+  mygram::utils::LogOrDrop(
+      [&] { mygram::utils::StructuredLog().Event("reactor_event_loop_exception").Field("error", what).Error(); });
 }
 }  // namespace
 
@@ -145,14 +143,16 @@ void IoReactor::Stop() {
   {
     std::shared_lock<std::shared_mutex> mux_lock(mux_lifecycle_);
     if (mux_) {
-      auto wake_result = mux_->Wake();
-      if (!wake_result) {
-        mygram::utils::StructuredLog()
-            .Event("reactor_stop_wake_failed")
-            .FieldError(wake_result.error())
-            .Field("note", "falling back to poll-timeout-bounded shutdown")
-            .Warn();
-      }
+      // Wake() itself builds a text when it fails; the join below must be reached all the same.
+      mygram::utils::LogOrDrop([this] {
+        if (auto wake_result = mux_->Wake(); !wake_result) {
+          mygram::utils::StructuredLog()
+              .Event("reactor_stop_wake_failed")
+              .FieldError(wake_result.error())
+              .Field("note", "falling back to poll-timeout-bounded shutdown")
+              .Warn();
+        }
+      });
     }
   }
 
@@ -163,7 +163,7 @@ void IoReactor::Stop() {
   if (stop_before_mux_exclusive_hook_for_test_) {
     stop_before_mux_exclusive_hook_for_test_();
   }
-  std::vector<int> closed_fds;
+  decltype(connections_) closed;
   {
     // Wait for every in-flight Register to finish its Add + map publication
     // before clearing the map. Lock order remains mux_lifecycle_ ->
@@ -173,25 +173,24 @@ void IoReactor::Stop() {
 
     // Drop all registered connections. Drain tasks that still hold a
     // shared_ptr copy will keep their connection alive until they finish.
-    // Capture the exact registered fd set so the close callback can run once
-    // per connection after all reactor locks have been released.
+    // They are swapped out, which allocates nothing, so the close callback can
+    // run once per connection after all reactor locks have been released.
     std::unique_lock<std::shared_mutex> conn_lock(connections_mutex_);
-    closed_fds.reserve(connections_.size());
-    for (const auto& [fd, entry] : connections_) {
-      closed_fds.push_back(fd);
+    closed.swap(connections_);
+    for (auto& [fd, entry] : closed) {
+      entry.connection.reset();
     }
-    connections_.clear();
     connection_fds_by_token_.clear();
     mux_.reset();
   }
 
   if (close_callback_) {
-    for (const int fd : closed_fds) {
+    for (const auto& [fd, entry] : closed) {
       close_callback_(fd);
     }
   }
 
-  mygram::utils::StructuredLog().Event("reactor_stopped").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("reactor_stopped").Info(); });
 }
 
 Expected<void, Error> IoReactor::Register(std::shared_ptr<ReactorConnection> conn) {

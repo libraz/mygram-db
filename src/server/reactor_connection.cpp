@@ -29,6 +29,7 @@
 #include "server/server_stats.h"
 #include "server/thread_pool.h"
 #include "utils/fd_guard.h"
+#include "utils/log_or_drop.h"
 #include "utils/network_utils.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
@@ -75,16 +76,14 @@ ssize_t SendFromQueue(int fd, std::deque<std::string>& queue, size_t front_offse
 
 /// Log an exception that ended a drain task. Out of memory is a likely cause, so the line may be lost.
 void LogDrainException(const char* event, int fd, const char* what) {
-  try {
+  mygram::utils::LogOrDrop([&] {
     mygram::utils::StructuredLog log;
     log.Event(event).Field("fd", static_cast<int64_t>(fd));
     if (what != nullptr) {
       log.Field("error", what);
     }
     log.Error();
-  } catch (...) {
-    // Dropped.
-  }
+  });
 }
 
 void BestEffortSendError(int fd, std::string_view message, mygram::utils::ErrorCode code) {

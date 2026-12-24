@@ -20,6 +20,7 @@
 #include "server/log_field_names.h"
 #include "server/response_formatter.h"
 #include "server/socket_utils.h"
+#include "utils/log_or_drop.h"
 #include "utils/network_utils.h"
 #include "utils/secure_compare.h"
 #include "utils/string_utils.h"
@@ -682,11 +683,13 @@ mygram::utils::Expected<void, mygram::utils::Error> HttpServer::Start() {
     std::lock_guard<std::mutex> lock(lifecycle_mutex_);
     if (lifecycle_state_ == LifecycleState::kRunning) {
       // No Stop() was requested, so the accept loop ended on a listener error.
-      mygram::utils::StructuredLog()
-          .Event("http_server_listener_exited")
-          .Field("bind", config_.bind)
-          .Field("port", static_cast<uint64_t>(config_.port))
-          .Error();
+      mygram::utils::LogOrDrop([this] {
+        mygram::utils::StructuredLog()
+            .Event("http_server_listener_exited")
+            .Field("bind", config_.bind)
+            .Field("port", static_cast<uint64_t>(config_.port))
+            .Error();
+      });
       lifecycle_state_ = LifecycleState::kStopped;
       running_.store(false, std::memory_order_release);
       lifecycle_cv_.notify_all();
@@ -742,7 +745,8 @@ void HttpServer::Stop() {
   stopping_.store(true, std::memory_order_release);
   running_.store(false, std::memory_order_release);
 
-  mygram::utils::StructuredLog().Event("http_server_stopping").Info();
+  // Thrown from here, the state would stay kStopping and the next Stop() would wait for good.
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("http_server_stopping").Info(); });
 
   if (server_) {
     server_->stop();
@@ -764,7 +768,7 @@ void HttpServer::Stop() {
   lifecycle_cv_.notify_all();
   lifecycle_lock.unlock();
 
-  mygram::utils::StructuredLog().Event("http_server_stopped").Info();
+  mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("http_server_stopped").Info(); });
 }
 
 void HttpServer::UpdateApiConfig(int default_limit, int max_query_length) {

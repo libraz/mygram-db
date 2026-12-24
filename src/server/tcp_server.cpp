@@ -16,6 +16,7 @@
 #include "server/handlers/dump_handler.h"
 #include "server/handlers/replication_handler.h"
 #include "server/handlers/search_handler.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 #ifdef USE_MYSQL
 #include "server/handlers/sync_handler.h"
@@ -39,7 +40,7 @@ constexpr int kShutdownDrainTimeoutSec = 30;
 
 /// Log @p error under @p event and return it as the failed result.
 mygram::utils::Unexpected<mygram::utils::Error> LogFailure(const char* event, mygram::utils::Error error) {
-  mygram::utils::StructuredLog().Event(event).FieldError(error).Error();
+  mygram::utils::LogOrDrop([&] { mygram::utils::StructuredLog().Event(event).FieldError(error).Error(); });
   return mygram::utils::MakeUnexpected(std::move(error));
 }
 
@@ -68,10 +69,12 @@ TcpServer::TcpServer(ServerConfig config, std::unordered_map<std::string, TableC
 TcpServer::~TcpServer() {
   auto stop_result = Stop();
   if (!stop_result) {
-    mygram::utils::StructuredLog()
-        .Event("tcp_server_destructor_waiting_for_operations")
-        .FieldError(stop_result.error())
-        .Error();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("tcp_server_destructor_waiting_for_operations")
+          .FieldError(stop_result.error())
+          .Error();
+    });
 
     // Public Stop() remains bounded so callers can choose to retry. A
     // destructor cannot leave operations holding raw pointers into members
@@ -131,12 +134,15 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Start(BeforeAccep
   try {
     return StartInternal(std::move(before_accept));
   } catch (const std::exception& e) {
-    mygram::utils::StructuredLog().Event("tcp_server_start_exception").Field("error", e.what()).Error();
+    mygram::utils::LogOrDrop(
+        [&] { mygram::utils::StructuredLog().Event("tcp_server_start_exception").Field("error", e.what()).Error(); });
     (void)Stop();
     return mygram::utils::MakeUnexpected(mygram::utils::MakeError(
         mygram::utils::ErrorCode::kInternalError, std::string("TCP server startup failed: ") + e.what()));
   } catch (...) {
-    mygram::utils::StructuredLog().Event("tcp_server_start_exception").Field("error", "unknown exception").Error();
+    mygram::utils::LogOrDrop([] {
+      mygram::utils::StructuredLog().Event("tcp_server_start_exception").Field("error", "unknown exception").Error();
+    });
     (void)Stop();
     return mygram::utils::MakeUnexpected(
         mygram::utils::MakeError(mygram::utils::ErrorCode::kInternalError, "TCP server startup failed"));
@@ -390,7 +396,9 @@ void TcpServer::BeginShutdown() {
 mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
-  mygram::utils::StructuredLog().Event("tcp_server_stopping").Debug();
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::LogOrDrop([] { mygram::utils::StructuredLog().Event("tcp_server_stopping").Debug(); });
+  }
 
   // Step 1: close long-operation admission and publish shutdown before waiting
   // for any worker. Operations that already own a coordinator token are
@@ -496,7 +504,14 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::Stop() {
   // managed by this server still calls into binlog_reader_, so that drop
   // is safe.
 
-  mygram::utils::StructuredLog().Event("tcp_server_stopped").Field("total_requests", stats_.GetTotalRequests()).Debug();
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::LogOrDrop([this] {
+      mygram::utils::StructuredLog()
+          .Event("tcp_server_stopped")
+          .Field("total_requests", stats_.GetTotalRequests())
+          .Debug();
+    });
+  }
   return {};
 }
 

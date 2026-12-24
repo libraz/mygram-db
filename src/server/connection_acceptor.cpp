@@ -33,6 +33,7 @@
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
+#include "utils/log_or_drop.h"
 #include "utils/network_utils.h"
 #include "utils/structured_log.h"
 
@@ -43,19 +44,17 @@ namespace {
 /// not to busy-loop, short enough to resume soon after resources free up.
 constexpr int kAcceptBackoffMs = 100;
 
-/// Log a debug line of the accept thread. A line that cannot be built is dropped: nothing above the loop catches.
+/// Log a debug line of the accept thread or of a stop. A line that cannot be built is dropped: nothing above catches.
 template <typename Fill>
-void LogLoopLine(Fill&& fill) {
+void LogDebugLine(Fill&& fill) {
   if (!mygram::utils::IsDebugLogEnabled()) {
     return;
   }
-  try {
+  mygram::utils::LogOrDrop([&] {
     mygram::utils::StructuredLog log;
     fill(log);
     log.Debug();
-  } catch (...) {
-    // Dropped.
-  }
+  });
 }
 }  // namespace
 
@@ -336,7 +335,7 @@ void ConnectionAcceptor::Stop() {
     return;
   }
 
-  mygram::utils::StructuredLog().Event("connection_acceptor_stopping").Debug();
+  LogDebugLine([](mygram::utils::StructuredLog& log) { log.Event("connection_acceptor_stopping"); });
   should_stop_.store(true, std::memory_order_release);
 
   // Wake any accept-loop iteration currently sleeping on the EMFILE/ENFILE
@@ -355,10 +354,9 @@ void ConnectionAcceptor::Stop() {
   // Before the listener closes: from then on a successor may replace the file with its own.
   if (!unix_socket_path_.empty()) {
     unlink(unix_socket_path_.c_str());
-    mygram::utils::StructuredLog()
-        .Event("unix_socket_removed")
-        .Field(log_fields::kFieldFilepath, unix_socket_path_)
-        .Debug();
+    LogDebugLine([this](mygram::utils::StructuredLog& log) {
+      log.Event("unix_socket_removed").Field(log_fields::kFieldFilepath, unix_socket_path_);
+    });
   }
 
   // Close server socket to unblock accept(). Atomically swap the fd out so
@@ -400,7 +398,7 @@ void ConnectionAcceptor::Stop() {
     active_fds_.clear();
   }
 
-  mygram::utils::StructuredLog().Event("connection_acceptor_stopped").Debug();
+  LogDebugLine([](mygram::utils::StructuredLog& log) { log.Event("connection_acceptor_stopped"); });
 }
 
 void ConnectionAcceptor::SetReactorHandler(ReactorHandler handler) {
@@ -408,7 +406,7 @@ void ConnectionAcceptor::SetReactorHandler(ReactorHandler handler) {
 }
 
 void ConnectionAcceptor::AcceptLoop() {
-  LogLoopLine([this](mygram::utils::StructuredLog& log) {
+  LogDebugLine([this](mygram::utils::StructuredLog& log) {
     log.Event("accept_loop_started");
     if (IsUnixSocket()) {
       log.Field("unix_socket", unix_socket_path_);
@@ -481,15 +479,13 @@ void ConnectionAcceptor::AcceptLoop() {
       }
     } catch (const std::exception& error) {
       // A client not handed over is closed. Out of memory is the likely cause, so the line may be lost.
-      try {
+      mygram::utils::LogOrDrop([&] {
         mygram::utils::StructuredLog().Event("accept_exception").Field(log_fields::kFieldError, error.what()).Error();
-      } catch (...) {
-        // Dropped.
-      }
+      });
     }
   }
 
-  LogLoopLine([](mygram::utils::StructuredLog& log) { log.Event("accept_loop_exited"); });
+  LogDebugLine([](mygram::utils::StructuredLog& log) { log.Event("accept_loop_exited"); });
 }
 
 void ConnectionAcceptor::AdmitClient(int client_fd) {

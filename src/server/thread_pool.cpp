@@ -9,6 +9,7 @@
 #include <sstream>
 
 #include "utils/fd_guard.h"
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::server {
@@ -18,12 +19,17 @@ namespace {
 constexpr unsigned int kFallbackCpuCount = 4;  ///< Fallback when runtime can't detect core count
 
 void LogShutdown(const char* type, const char* status) {
-  mygram::utils::StructuredLog().Event("thread_pool_shutdown").Field("type", type).Field("status", status).Debug();
+  if (!mygram::utils::IsDebugLogEnabled()) {
+    return;
+  }
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog().Event("thread_pool_shutdown").Field("type", type).Field("status", status).Debug();
+  });
 }
 
 /// Log an exception a task let out. Out of memory is the likely cause, so the line may be lost.
 void LogTaskException(const char* what) {
-  try {
+  mygram::utils::LogOrDrop([&] {
     mygram::utils::StructuredLog log;
     if (what != nullptr) {
       log.Event("worker_thread_exception").Field("error", what);
@@ -33,9 +39,7 @@ void LogTaskException(const char* what) {
       log.Event("worker_thread_unknown_exception").Field("thread_id", tid.str());
     }
     log.Error();
-  } catch (...) {
-    // Dropped.
-  }
+  });
 }
 
 }  // namespace
@@ -137,10 +141,12 @@ void ThreadPool::Shutdown(bool graceful, uint32_t timeout_ms) {
 
     // If not graceful, clear pending tasks
     if (!graceful && pending_tasks > 0) {
-      mygram::utils::StructuredLog()
-          .Event("thread_pool_non_graceful_shutdown")
-          .Field("pending_tasks", static_cast<uint64_t>(pending_tasks))
-          .Warn();
+      mygram::utils::LogOrDrop([&] {
+        mygram::utils::StructuredLog()
+            .Event("thread_pool_non_graceful_shutdown")
+            .Field("pending_tasks", static_cast<uint64_t>(pending_tasks))
+            .Warn();
+      });
       tasks_ = {};
     }
 
@@ -158,10 +164,12 @@ void ThreadPool::Shutdown(bool graceful, uint32_t timeout_ms) {
     return;
   }
 
-  mygram::utils::StructuredLog()
-      .Event("thread_pool_graceful_shutdown")
-      .Field("pending_tasks", static_cast<uint64_t>(pending_tasks))
-      .Info();
+  mygram::utils::LogOrDrop([&] {
+    mygram::utils::StructuredLog()
+        .Event("thread_pool_graceful_shutdown")
+        .Field("pending_tasks", static_cast<uint64_t>(pending_tasks))
+        .Info();
+  });
 
   bool drained = true;
   if (timeout_ms > 0) {
@@ -180,13 +188,15 @@ void ThreadPool::Shutdown(bool graceful, uint32_t timeout_ms) {
       remaining_tasks = tasks_.size();
       tasks_ = {};
     }
-    mygram::utils::StructuredLog()
-        .Event("thread_pool_shutdown_timeout")
-        .Field("timeout_ms", static_cast<uint64_t>(timeout_ms))
-        .Field("remaining_tasks", static_cast<uint64_t>(remaining_tasks))
-        .Field("active_workers", static_cast<uint64_t>(active_workers))
-        .Field("action", remaining_tasks > 0 ? "discarded_pending_tasks" : "waiting_for_active_tasks")
-        .Warn();
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog()
+          .Event("thread_pool_shutdown_timeout")
+          .Field("timeout_ms", static_cast<uint64_t>(timeout_ms))
+          .Field("remaining_tasks", static_cast<uint64_t>(remaining_tasks))
+          .Field("active_workers", static_cast<uint64_t>(active_workers))
+          .Field("action", remaining_tasks > 0 ? "discarded_pending_tasks" : "waiting_for_active_tasks")
+          .Warn();
+    });
   }
 
   JoinWorkers();
