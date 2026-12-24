@@ -97,6 +97,13 @@ class FilterIndex {
   /// failure leaves the index unchanged and is reported to the caller.
   Expected<void, Error> AddDocument(DocId doc_id, const FilterMap& filters);
 
+  /// Index every document of a store at once, into an index that holds none.
+  /// On failure the index stays empty and the error is reported.
+  /// @param column_names Column names by FilterColumnId
+  /// @param documents Each document once; ascending DocIDs are the fast case
+  Expected<void, Error> AddAll(const std::vector<std::string>& column_names,
+                               const std::vector<std::pair<DocId, const DocumentFilterValues*>>& documents);
+
   /// Update bitmaps when filter values change.
   /// On failure the previous values remain untouched and the error is reported;
   /// the document is never left indexed under a partially applied new set.

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <random>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -18,6 +19,7 @@
 #include <variant>
 #include <vector>
 
+#include "support/filter_index_test_access.h"
 #include "utils/roaring_bitmap_ptr.h"
 
 using namespace mygramdb::storage;
@@ -228,6 +230,58 @@ TEST_F(FilterIndexTest, CollectedDocIdsAreASnapshotIndependentOfTheIndex) {
 
   EXPECT_EQ(snapshot, (std::vector<DocId>{1, 2}));
   EXPECT_FALSE(Indexed("category", FilterValue{std::string("tech")}));
+}
+
+TEST_F(FilterIndexTest, AddAllEqualsAddingEachDocument) {
+  // More than 4096 documents share a value and the DocIDs span several containers.
+  const std::vector<std::string> names{"same", "few", "unique", "text", "real", "mixed", "null_only", "unused"};
+  std::mt19937 random(7);
+  std::vector<std::pair<DocId, DocumentFilterValues>> stored;
+  for (DocId doc_id = 1; doc_id < 200'000; doc_id += 1 + random() % 60) {
+    DocumentFilterValues filters;
+    const auto add = [&](FilterColumnId column, FilterValue value) {
+      if (random() % 8 != 0) {
+        filters.entries.emplace_back(column, random() % 8 == 0 ? FilterValue{} : std::move(value));
+      }
+    };
+    add(0, true);
+    add(1, static_cast<uint8_t>(random() % 5));
+    add(2, static_cast<int64_t>(doc_id) - 100'000);
+    add(3, std::string(random() % 30, 'x'));
+    add(4, random() % 2 == 0 ? 0.0 : -0.0);
+    add(5, random() % 2 == 0 ? FilterValue{int32_t{1}} : FilterValue{TimeValue{1}});
+    filters.entries.emplace_back(6, FilterValue{});
+    stored.emplace_back(doc_id, std::move(filters));
+  }
+
+  std::vector<std::pair<DocId, const DocumentFilterValues*>> documents;
+  FilterIndex one_by_one;
+  for (const auto& [doc_id, filters] : stored) {
+    documents.emplace_back(doc_id, &filters);
+    FilterMap by_name;
+    for (const auto& [column, value] : filters.entries) {
+      by_name.emplace(names[column], value);
+    }
+    ASSERT_TRUE(one_by_one.AddDocument(doc_id, by_name));
+  }
+  ASSERT_TRUE(index_.AddAll(names, documents));
+
+  EXPECT_EQ(FilterIndexTestAccess::Entries(index_), FilterIndexTestAccess::Entries(one_by_one));
+  EXPECT_LE(index_.MemoryUsage(), one_by_one.MemoryUsage());
+  for (const auto& name : names) {
+    const auto keys = FilterIndexTestAccess::Keys(one_by_one, name);
+    ASSERT_EQ(FilterIndexTestAccess::Keys(index_, name), keys) << name;
+    for (const auto& key : keys) {
+      std::vector<DocId> expected;
+      std::vector<DocId> actual;
+      one_by_one.CollectEqDocIds(name, key, expected);
+      index_.CollectEqDocIds(name, key, actual);
+      ASSERT_EQ(actual, expected) << name;
+    }
+  }
+  EXPECT_FALSE(index_.HasColumn("unused"));
+
+  EXPECT_FALSE(index_.AddAll(names, documents)) << "an index that holds documents must not be filled over";
 }
 
 TEST_F(FilterIndexTest, ResolveColumnNameUsesLiveColumnIndexIncludingNullValues) {

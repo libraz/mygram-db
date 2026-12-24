@@ -681,9 +681,15 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
   // aborts the load: the alternative is a store that answers filters with fewer
   // documents than it holds.
   auto new_filter_index = std::make_shared<FilterIndex>();
-  for (const auto& [doc_id, filters] : new_doc_filters) {
-    auto indexed = new_filter_index->AddDocument(doc_id, loaded_store.MaterializeFiltersLocked(filters));
-    if (!indexed) {
+  {
+    std::vector<std::pair<DocId, const DocumentFilterValues*>> documents;
+    documents.reserve(new_doc_filters.size());
+    for (const auto& [doc_id, filters] : new_doc_filters) {
+      documents.emplace_back(doc_id, &filters);
+    }
+    std::sort(documents.begin(), documents.end(),
+              [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+    if (auto indexed = new_filter_index->AddAll(loaded_store.filter_column_names_, documents); !indexed) {
       return MakeUnexpected(std::move(indexed).error());
     }
   }

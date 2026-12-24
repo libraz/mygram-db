@@ -329,6 +329,80 @@ Expected<void, Error> FilterIndex::AddDocument(DocId doc_id, const FilterMap& fi
   return ApplyFilterChangesLocked(doc_id, nullptr, &filters);
 }
 
+Expected<void, Error> FilterIndex::AddAll(const std::vector<std::string>& column_names,
+                                          const std::vector<std::pair<DocId, const DocumentFilterValues*>>& documents) {
+  std::unique_lock lock(mutex_);
+  if (!column_ref_counts_.empty()) {
+    return InternalFailure("Filter index to be filled is not empty");
+  }
+
+  const auto add_to = [](mygram::utils::RoaringBitmapPtr& bitmap, DocId doc_id) {
+    mygram::utils::RoaringStagedEdit edit;
+    auto staged = edit.PrepareAdd(bitmap.get(), static_cast<uint32_t>(doc_id));
+    if (!staged) {
+      return staged;
+    }
+    if (bitmap) {
+      edit.Commit();
+    } else {
+      bitmap = edit.TakeCreatedBitmap();
+    }
+    return staged;
+  };
+
+  try {
+    std::vector<ColumnBitmaps> columns(column_names.size());
+    std::vector<size_t> ref_counts(column_names.size(), 0);
+    for (const auto& [doc_id, filters] : documents) {
+      for (const auto& [column_id, value] : filters->entries) {
+        ++ref_counts[column_id];
+        if (std::holds_alternative<std::monostate>(value)) {
+          continue;
+        }
+        ColumnBitmaps& column = columns[column_id];
+        SerializedValueStorage storage{};
+        auto value_iter = column.values.find(MakeSerializedValueProbe(value, storage));
+        if (value_iter == column.values.end()) {
+          const std::string key = SerializeFilterValue(value);
+          value_iter = column.values.try_emplace(std::string(key), nullptr).first;  // the copy has no spare capacity
+        }
+        if (auto added = add_to(value_iter->second, doc_id); !added) {
+          return added;
+        }
+        if (auto added = add_to(column.present, doc_id); !added) {
+          return added;
+        }
+      }
+    }
+
+    decltype(column_bitmaps_) column_bitmaps;
+    decltype(column_ref_counts_) column_ref_counts;
+    ReserveOrThrowUnchanged(column_bitmaps,
+                            static_cast<size_t>(std::count_if(columns.begin(), columns.end(), [](const auto& column) {
+                              return column.present != nullptr;
+                            })));
+    ReserveOrThrowUnchanged(column_ref_counts,
+                            static_cast<size_t>(std::count_if(ref_counts.begin(), ref_counts.end(),
+                                                              [](size_t count) { return count != 0; })));
+    for (size_t column_id = 0; column_id < columns.size(); ++column_id) {
+      if (ref_counts[column_id] == 0) {
+        continue;
+      }
+      std::string count_key = column_names[column_id];
+      column_ref_counts.try_emplace(std::move(count_key), ref_counts[column_id]);
+      if (columns[column_id].present) {
+        std::string bitmaps_key = column_names[column_id];
+        column_bitmaps.try_emplace(std::move(bitmaps_key), std::move(columns[column_id]));
+      }
+    }
+    column_bitmaps_.swap(column_bitmaps);
+    column_ref_counts_.swap(column_ref_counts);
+    return {};
+  } catch (const std::bad_alloc&) {
+    return StorageWriteFailure("Failed to prepare filter index update");
+  }
+}
+
 Expected<void, Error> FilterIndex::UpdateDocument(DocId doc_id, const FilterMap& old_filters,
                                                   const FilterMap& new_filters) {
   std::unique_lock lock(mutex_);

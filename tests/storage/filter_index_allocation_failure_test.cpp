@@ -387,6 +387,61 @@ TEST_F(FilterIndexAllocationFailureTest, NewColumnRollsBackWhenAnyCppAllocationF
 }
 
 /**
+ * @brief Filling an index at once either indexes every document or leaves the index empty.
+ */
+TEST_F(FilterIndexAllocationFailureTest, AddAllLeavesTheIndexEmptyWhenAnyAllocationFails) {
+  const std::vector<std::string> names{"a long enough name to be allocated", "n"};
+  std::vector<DocumentFilterValues> stored(3);
+  std::vector<std::pair<DocId, const DocumentFilterValues*>> documents;
+  for (size_t i = 0; i < stored.size(); ++i) {
+    stored[i].entries = {{0, FilterValue{std::string(40, static_cast<char>('a' + i))}}, {1, FilterValue{int64_t{1}}}};
+    documents.emplace_back(static_cast<DocId>(i * 70'000 + 1), &stored[i]);
+  }
+
+  constexpr int64_t kUnlimited = int64_t{1} << 40U;
+  int64_t cpp_needed = 0;
+  {
+    FilterIndex index;
+    g_cpp_allowance = kUnlimited;
+    const auto filled = index.AddAll(names, documents);
+    cpp_needed = kUnlimited - g_cpp_allowance;
+    g_cpp_allowance = -1;
+    ASSERT_TRUE(filled);
+  }
+  ASSERT_GT(cpp_needed, 0);
+
+  const auto expect_empty_then_fill = [&](FilterIndex& index, const Expected<void, Error>& filled, int64_t allowance) {
+    ASSERT_FALSE(filled) << "allowance " << allowance;
+    EXPECT_EQ(filled.error().code(), mygram::utils::ErrorCode::kStorageWriteError);
+    EXPECT_TRUE(FilterIndexTestAccess::Entries(index).empty()) << "allowance " << allowance;
+    ASSERT_TRUE(index.AddAll(names, documents));
+    EXPECT_EQ(Present(index, "n"), (std::vector<DocId>{1, 70'001, 140'001}));
+  };
+  for (int64_t allowance = 0; allowance < cpp_needed; ++allowance) {
+    FilterIndex index;
+    g_cpp_allowance = allowance;
+    const auto filled = index.AddAll(names, documents);
+    g_cpp_allowance = -1;
+    expect_empty_then_fill(index, filled, allowance);
+  }
+  bool succeeded = false;
+  for (int64_t allowance = 0; !succeeded; ++allowance) {
+    FilterIndex index;
+    Expected<void, Error> filled;
+    {
+      FailingRoaringAllocations fail_after(allowance);
+      filled = index.AddAll(names, documents);
+    }
+    succeeded = filled.has_value();
+    if (!succeeded) {
+      expect_empty_then_fill(index, filled, allowance);
+    } else {
+      EXPECT_GT(allowance, 0);
+    }
+  }
+}
+
+/**
  * @brief A range read that cannot allocate a working bitmap reports it instead of answering short.
  */
 TEST_F(FilterIndexAllocationFailureTest, RangeReadReportsAWorkingBitmapItCannotAllocate) {
