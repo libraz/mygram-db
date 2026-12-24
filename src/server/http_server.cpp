@@ -237,6 +237,10 @@ HttpServer::HttpServer(HttpServerConfig config, std::unordered_map<std::string, 
   // ExpandTrustedProxiesForDualStack).
   server_->set_trusted_proxies(ExpandTrustedProxiesForDualStack(config_.trusted_proxies));
 
+  // cpp-httplib sends a large body apart from its headers. Without this the end
+  // of the body waits for the client's delayed ACK, about 40 ms on Linux.
+  server_->set_tcp_nodelay(true);
+
   // Set timeouts
   server_->set_read_timeout(config_.read_timeout_sec, 0);
   server_->set_write_timeout(config_.write_timeout_sec, 0);

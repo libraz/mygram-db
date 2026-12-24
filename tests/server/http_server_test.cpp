@@ -9,6 +9,7 @@
 #include <gtest/gtest.h>
 #include <httplib.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -46,6 +47,20 @@ int FindListeningDescriptor(int port) {
     // A connection accepted on the port has a peer. SO_ACCEPTCONN cannot be read on macOS.
     addr_len = sizeof(addr);
     if (::getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) != 0) {
+      return fd;
+    }
+  }
+  return -1;
+}
+
+/// The descriptor of this process that a client on @p client_port is connected to, or -1.
+int FindAcceptedDescriptor(int client_port) {
+  constexpr int kMaxScannedDescriptor = 1024;
+  for (int fd = 0; fd < kMaxScannedDescriptor; ++fd) {
+    sockaddr_in addr{};
+    socklen_t addr_len = sizeof(addr);
+    if (::getpeername(fd, reinterpret_cast<sockaddr*>(&addr), &addr_len) == 0 && addr.sin_family == AF_INET &&
+        ntohs(addr.sin_port) == client_port) {
       return fd;
     }
   }
@@ -450,6 +465,31 @@ TEST_F(HttpServerStartupTest, ConcurrentStartCallsNoRace) {
 
   server.Stop();
   EXPECT_FALSE(server.IsRunning());
+}
+
+/// As on the TCP surface: the end of a large reply must not wait for the client's delayed ACK.
+TEST_F(HttpServerStartupTest, AcceptedSocketsHaveTcpNoDelay) {
+  auto cfg = MakeConfig();
+  ASSERT_GT(cfg.port, 0);
+  HttpServer server(cfg, table_contexts_, config_.get());
+  ASSERT_TRUE(server.Start().has_value());
+
+  httplib::Client client("127.0.0.1", cfg.port);
+  client.set_keep_alive(true);
+  ASSERT_TRUE(client.Get("/health/live"));
+
+  sockaddr_in local{};
+  socklen_t local_len = sizeof(local);
+  ASSERT_EQ(::getsockname(client.socket(), reinterpret_cast<sockaddr*>(&local), &local_len), 0);
+  const int accepted = FindAcceptedDescriptor(ntohs(local.sin_port));
+  ASSERT_GE(accepted, 0) << "the kept-alive connection has no server side in this process";
+
+  int no_delay = 0;
+  socklen_t option_len = sizeof(no_delay);
+  ASSERT_EQ(::getsockopt(accepted, IPPROTO_TCP, TCP_NODELAY, &no_delay, &option_len), 0);
+  EXPECT_NE(no_delay, 0);
+
+  server.Stop();
 }
 
 /**
