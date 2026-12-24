@@ -23,6 +23,7 @@
 #include "cache/cache_manager.h"
 #include "server/http_server.h"
 #include "server/server_lifecycle_manager.h"
+#include "server/socket_utils.h"
 #include "utils/network_utils.h"
 
 #ifdef USE_MYSQL
@@ -165,6 +166,9 @@ mygram::utils::Expected<void, mygram::utils::Error> TcpServer::StartInternal(Bef
   if (!operation_coordinator_.ReopenForStartup(&shutdown_in_progress_)) {
     return RefuseStartWhileOperationActive();
   }
+
+  // The rate limiter below starts the first thread of this server.
+  socket_utils::GrowDescriptorTable(config_.max_connections);
 
   // Create rate limiter (if configured). RequestDispatcher enforces the
   // token bucket per peer IP for every TCP command frame.

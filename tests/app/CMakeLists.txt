@@ -24,6 +24,19 @@ gtest_discover_tests(exit_status_test
   DISCOVERY_TIMEOUT 30
 )
 
+# Descriptor table growth at startup
+add_executable(descriptor_table_test descriptor_table_test.cpp)
+target_link_libraries(descriptor_table_test
+    PRIVATE
+    mygramdb_app
+    GTest::gtest_main
+)
+
+gtest_discover_tests(descriptor_table_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 # Replication start positions follow MySQL's GTID grammar.
 # StartupLoader tests: the loader has tables only in MySQL builds, and its retry set is MySQL's.
 if(USE_MYSQL AND MYSQL_FOUND)

@@ -16,7 +16,12 @@ namespace mygramdb::server::socket_utils {
 
 namespace {
 /// Descriptors besides client connections: listeners, MySQL, epoll, logs and dump files.
-constexpr int kNonClientDescriptors = 256;
+constexpr rlim_t kNonClientDescriptors = 256;
+
+/// Descriptors the process needs to serve `max_connections` clients.
+rlim_t RequiredDescriptors(int max_connections) {
+  return static_cast<rlim_t>(max_connections) + kNonClientDescriptors;
+}
 }  // namespace
 
 bool TrySetSockOpt(int fd, int level, int optname, const void* val, socklen_t len, std::string_view label) {
@@ -56,7 +61,7 @@ void ReserveDescriptors(int max_connections, std::string_view setting) {
   if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
     return;
   }
-  const rlim_t required = static_cast<rlim_t>(max_connections) + kNonClientDescriptors;
+  const rlim_t required = RequiredDescriptors(max_connections);
   if (limit.rlim_cur < required) {
     mygram::utils::StructuredLog()
         .Event("open_file_limit_too_low")
@@ -66,13 +71,22 @@ void ReserveDescriptors(int max_connections, std::string_view setting) {
         .Field("open_file_limit", static_cast<uint64_t>(limit.rlim_cur))
         .Warn();
   }
+  GrowDescriptorTable(max_connections);
+}
+
+void GrowDescriptorTable([[maybe_unused]] int max_connections) {
 #ifdef __linux__
+  struct rlimit limit {};
+  if (::getrlimit(RLIMIT_NOFILE, &limit) != 0) {
+    return;
+  }
   // A failure only means that the table grows on demand.
   const int source = ::open("/dev/null", O_RDONLY | O_CLOEXEC);
   if (source < 0) {
     return;
   }
-  const int highest = ::fcntl(source, F_DUPFD_CLOEXEC, static_cast<int>(std::min(required, limit.rlim_cur)) - 1);
+  const rlim_t slots = std::min(RequiredDescriptors(max_connections), limit.rlim_cur);
+  const int highest = ::fcntl(source, F_DUPFD_CLOEXEC, static_cast<int>(slots) - 1);
   if (highest >= 0) {
     ::close(highest);
   }

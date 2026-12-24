@@ -18,6 +18,7 @@
 #include "mysql/source_requirements.h"
 #endif
 #include "server/log_field_names.h"
+#include "server/socket_utils.h"
 #include "utils/daemon_utils.h"
 #include "utils/structured_log.h"
 #include "version.h"
@@ -209,6 +210,10 @@ int Application::Run() {
     LogApplicationError("dump_directory_verification_failed", "startup", dump_check.error());
     return kExitFailure;
   }
+
+  // Before the first thread, which Initialize() may start.
+  const auto& api = config_manager_->GetConfig().api;
+  server::socket_utils::GrowDescriptorTable(api.tcp.max_connections + (api.http.enable ? api.http.max_connections : 0));
 
   // Initialize components
   auto init_result = Initialize();

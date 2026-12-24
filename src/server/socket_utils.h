@@ -57,13 +57,22 @@ bool AcceptErrorNeedsBackoff(int error_number);
  * @brief Prepares the process for `max_connections` descriptors on one listener.
  *
  * Call it before listening. Logs `open_file_limit_too_low` when the soft
- * RLIMIT_NOFILE is too small. On Linux it also grows the descriptor table once
- * up to that limit: in a threaded process every growth waits for the kernel,
- * which would otherwise happen repeatedly while the first clients connect.
+ * RLIMIT_NOFILE is too small, then calls GrowDescriptorTable().
  *
  * @param max_connections Connection limit of the listener.
  * @param setting         Configuration key of that limit, named in the warning.
  */
 void ReserveDescriptors(int max_connections, std::string_view setting);
+
+/**
+ * @brief Grows the Linux descriptor table for `max_connections` clients, up to the soft RLIMIT_NOFILE.
+ *
+ * Free only before the process has a second thread: one more thread is enough
+ * to make the growth wait for the kernel, up to seconds on a busy host. Does
+ * nothing when the table is large enough and on other systems.
+ *
+ * @param max_connections Connection limits of all listeners together.
+ */
+void GrowDescriptorTable(int max_connections);
 
 }  // namespace mygramdb::server::socket_utils
