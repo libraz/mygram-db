@@ -399,7 +399,7 @@ std::optional<mygram::utils::Error> NotTermsFallbackError(
 /// values are already gone and would satisfy IS NULL) is not reported.
 Expected<FullPipelineOutput, Error> ExecuteTextlessPipeline(const query::Query& query,
                                                             const FullPipelineParams& params) {
-  const auto start_time = std::chrono::high_resolution_clock::now();
+  const auto start_time = std::chrono::steady_clock::now();
   auto* doc_store = params.current_doc_store;
   FullPipelineOutput output;
   output.canonical_cache_key = BuildCanonicalCacheQuery(query, params).cache_key;
@@ -455,7 +455,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextlessPipeline(const query::Query& 
   output.match_set = std::move(matches);
   output.pk_order_exceptions = std::move(listing->pk_order_exceptions);
 
-  const auto end_time = std::chrono::high_resolution_clock::now();
+  const auto end_time = std::chrono::steady_clock::now();
   output.query_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
   return output;
 }
@@ -478,12 +478,12 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
   output.canonical_cache_key = cache_query.cache_key;
 
   // Try cache lookup first
-  auto cache_lookup_start = std::chrono::high_resolution_clock::now();
+  auto cache_lookup_start = std::chrono::steady_clock::now();
   CacheMissReason miss_reason = CacheMissReason::kDisabled;
   auto cache_result = TryCacheLookup(cache_query, params.cache_manager, params.current_doc_store, &miss_reason);
   output.cache_miss_reason = miss_reason;
   if (cache_result) {
-    auto cache_lookup_end = std::chrono::high_resolution_clock::now();
+    auto cache_lookup_end = std::chrono::steady_clock::now();
     output.results = std::move(cache_result->results);
     output.cache_hit = true;
     output.cache_age_ms = cache_result->cache_age_ms;
@@ -506,7 +506,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
     // normalization, n-gram generation, and posting-size probes.
     return output;
   }
-  const auto query_work_start = std::chrono::high_resolution_clock::now();
+  const auto query_work_start = std::chrono::steady_clock::now();
 
   // Collect all search terms (main + AND terms)
   if (!query.search_text.empty()) {
@@ -625,7 +625,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
 
   // Query execution cost includes normalization and n-gram construction, but
   // excludes the cache's registration bookkeeping and later payload commit.
-  const auto cache_admission_start = std::chrono::high_resolution_clock::now();
+  const auto cache_admission_start = std::chrono::steady_clock::now();
   auto registration_ngrams = MergeSortedTermNgramsForCache(cache_registration_infos);
   std::optional<cache::CacheManager::PendingInsert> pending_cache_insert;
   if (params.cache_manager != nullptr && params.cache_manager->IsEnabled() && !cache_registration_infos.empty()) {
@@ -633,7 +633,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
         params.cache_manager->BeginInsert(cache_query, registration_ngrams, params.ngram_size, params.kanji_ngram_size,
                                           cross_boundary, invalidate_on_any_text_change);
   }
-  const auto cache_admission_end = std::chrono::high_resolution_clock::now();
+  const auto cache_admission_end = std::chrono::steady_clock::now();
   const double cache_admission_ms =
       std::chrono::duration<double, std::milli>(cache_admission_end - cache_admission_start).count();
 
@@ -664,7 +664,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
     }
   }
 
-  const auto query_cost_ms_at = [&](std::chrono::high_resolution_clock::time_point end_time) {
+  const auto query_cost_ms_at = [&](std::chrono::steady_clock::time_point end_time) {
     return std::max(
         0.0, std::chrono::duration<double, std::milli>(end_time - query_work_start).count() - cache_admission_ms);
   };
@@ -683,7 +683,7 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
     if (!executed.empty_term_detected) {
       output.results = std::move(executed.results);
     }
-    output.query_time_ms = query_cost_ms_at(std::chrono::high_resolution_clock::now());
+    output.query_time_ms = query_cost_ms_at(std::chrono::steady_clock::now());
     if (!output.empty_term_detected && pending_cache_insert &&
         IsCacheAdmissible(output.term_infos, invalidate_on_any_text_change)) {
       params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
@@ -780,7 +780,7 @@ mygram::utils::Expected<FacetPipelineOutput, mygram::utils::Error> ExecuteFacetP
         MakeError(ErrorCode::kIndexNotFound, "Facet column \"" + query.facet_column + "\" not found"));
   }
 
-  const auto start_time = std::chrono::high_resolution_clock::now();
+  const auto start_time = std::chrono::steady_clock::now();
   auto filter_index = current_doc_store->GetFilterIndex();
   if (!filter_index) {
     return MakeUnexpected(MakeError(ErrorCode::kIndexNotFound, "Filter index not available"));
@@ -829,7 +829,7 @@ mygram::utils::Expected<FacetPipelineOutput, mygram::utils::Error> ExecuteFacetP
     output.value_counts.resize(query.limit);
   }
 
-  const auto end_time = std::chrono::high_resolution_clock::now();
+  const auto end_time = std::chrono::steady_clock::now();
   output.query_time_ms = std::chrono::duration<double, std::milli>(end_time - start_time).count();
   return output;
 }
