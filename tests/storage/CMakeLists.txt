@@ -290,6 +290,23 @@ gtest_discover_tests(dump_format_v2_limits_test
     RESOURCE_LOCK storage_io
 )
 
+# Integrity checks and dump info of dump format V2
+add_executable(dump_format_v2_integrity_test
+  dump_format_v2_integrity_test.cpp
+)
+
+target_link_libraries(dump_format_v2_integrity_test
+  mygramdb_storage
+  GTest::gtest_main
+)
+
+# RESOURCE_LOCK: Prevent parallel execution to avoid file I/O conflicts
+gtest_discover_tests(dump_format_v2_integrity_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK storage_io
+)
+
 # DocumentStore retrieval tests
 add_executable(document_store_retrieval_test
   document_store_retrieval_test.cpp
