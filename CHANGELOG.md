@@ -10,6 +10,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [1.15.0] - 2026-12-25
+
+Corrections across search, replication, dumps and shutdown, and cheaper
+application of replicated rows. Under the early-stage SemVer policy the changed
+responses, the newly refused configurations and the new replication stops ship
+in a minor release; the release notes list the actions required before
+upgrading.
+
+### Added
+
+- **`logging.format: jsonl`** writes every log line as one JSON object with its time and level, in the configuration and through `SET`.
+- **Log events** for a low open-file limit, connections accepted again after a shortage, failures while accepting or handling connections, refused HTTP connections, an ended HTTP listener, a failed log reopen, a table that cannot grow and others; the release notes list all fourteen.
+- **Metrics and `INFO` fields** — `mygramdb_requests_denied_total` has a series for `reason="connection_limit",surface="http"`, `INFO` reports `cache_invalidation_index_memory_bytes`, and `GET /info` reports every figure of TCP `INFO` (replication only with the admin token).
+
+### Changed
+
+- **Listeners open before the startup dump is restored** — with `dump.load_on_startup: true`, reads answer `6029` and readiness reports `Dump restore is in progress` until the restore and its catch-up end.
+- **Dumps written by v1.14.0 or earlier are converted on load** when the current text normalization changes a stored text, which makes that load longer. v1.14.0 and earlier refuse dumps written by v1.15.0.
+- **More source statements stop replication** — `ALTER IGNORE TABLE` with a clause that can delete rows (MariaDB) and a rollback logged after rows of a configured table (`2017`); `ALTER TABLE` that drops or renames a configured column and `CREATE OR REPLACE DATABASE` for a database with configured tables (MariaDB) (`2012`).
+- **More configurations are refused with exit status 78**, among them empty bind addresses, out-of-range values of `mysql.datetime_timezone` and `cache.invalidation.max_queue_size`, unquoted booleans as string filter values, unquoted YAML values such as `1e5` where text is expected, and TLS files that do not exist.
+- **Parentheses open a group in any position** — `(machine learning)` requires both words, and `foo ()` is `3010`. Quote text that begins with a parenthesis.
+- **Result order** — negative integer primary keys sort by value, and `FACET` values with equal counts come in ascending order of the value.
+- **Katakana with `memory.normalize.width: narrow`** — an unvoiced final katakana no longer finds its voiced or semi-voiced form, and katakana and Japanese punctuation are kept as ordinary characters.
+- **Error codes and texts** changed for several conditions on TCP, HTTP and in the client library; the release notes have the full tables.
+- **A waiting row change gets its turn after 5 ms of searches** — a table written and searched without a pause answers 10 to 20 percent fewer searches per second, or about 40 percent fewer when the searches are slow.
+- **Container health check** sends `INFO` to the address the server listens on, so `network.allow_cidrs` must contain the address the check connects from.
+- **The DEB no longer enables, starts or restarts the service**, and the DEB and RPM install the same systemd unit as source installs.
+- **`dump.retain`** counts and deletes only files named `auto_YYYYMMDD_HHMMSS.dmp`.
+
+### Fixed
+
+- **Search** — ordering filters compare integers of different stored types by value; `FUZZY` finds a one-character typo in an ASCII term also when `ngram_size` is larger than `kanji_ngram_size`, and `NOT` in it no longer removes rows that only resemble the excluded term; `SORT _score` ranks terms shorter than the n-gram size; 32 levels of parentheses are accepted.
+- **Replication** — `SYNC` recovers from a purged position, a reset GTID history and an event that fails on every retry; a position with a gap no longer skips transactions; a source that has stopped answering no longer holds `REPLICATION START`, `SYNC`, `SYNC STOP` or shutdown for up to `mysql.read_timeout_ms`.
+- **Dumps** — `dump.dir` may be a symlink for automatic snapshots, a dump with bytes after its last index term or a configuration section cut short by one to three bytes is refused, and `DUMP STATUS` agrees with the outcome of the operation.
+- **Shutdown** cancels a running `DUMP SAVE`, `DUMP LOAD`, startup restore or `OPTIMIZE` instead of waiting for it.
+- **Running out of memory** — many cases that ended the process or left wrong results are now handled once the server has started; the release notes list the known cases that remain.
+- **HTTP** — a CORS preflight carries `Access-Control-Allow-Origin` once, large replies no longer wait about 40 ms for an acknowledgement, and the data of a request body must arrive within 60 seconds.
+- **TCP** — an accepted reply is no longer lost when the server closes a busy connection, and valid pipelines of large requests are no longer closed when `api.tcp.max_pending_frame_bytes` is below 4 MiB.
+- **Client library and CLI** — a failed exchange closes the connection, so its remaining reply is not read as the next answer; `IS NULL` and `IS NOT NULL` replies are framed correctly; `mygram-cli` prints primary keys that end in an equals sign.
+
+### Performance
+
+- Each figure compares the code directly before and after one change unless it says otherwise; the release notes give the conditions.
+- Applying replicated row changes takes less CPU time than in v1.14.0, measured on the apply step alone: 39 percent less for inserts and 41 percent less for small text edits on short texts, 51 and 68 percent less on long texts.
+- A `SEARCH` page of 60 rows in primary-key order over 1,000,000 rows with ordered UUID keys takes 0.5–0.7 ms instead of 270–283 ms.
+- Pipelined `GET` on 64 connections with default workers: 922,000 instead of 462,000 requests per second.
+- `FUZZY` with `verify_text: all` takes 1.7–2.3 ms instead of 5.6–5.8 ms for a Japanese term on 50,000 rows.
+- Peak memory of `DUMP LOAD` with 400,000 documents of 200 characters: 865 MB instead of 1099 MB.
+
+### Removed
+
+- The container variable `REPLICATION_STATE_FILE`, which only created a directory.
+- `support/rpm/build-rpm.sh`; use `support/rpm/test-rpm-build.sh`.
+
+### Documentation
+
+- The install steps for the RPM packages no longer add the MySQL repository on EL10, where AppStream provides the client library, and no longer use `--nogpgcheck`.
+- The release notes correct sentences in the notes of v1.9.0 to v1.14.0.
+- `spec/` names the stable log events and describes log reopening on `SIGUSR1` and the end of the process when a table cannot grow.
+
+### Build
+
+- libmybinlog v0.3.5, cpp-httplib v0.72.0.
+- Building from source needs ICU 60 or later.
+- `MYGRAMDB_VERSION` sets the version of an RPM or DEB you build.
+- `make bench-up` runs its stack as its own compose project, and the benchmark suite connects to MySQL on port 23306 by default.
+
+**Detailed Release Notes**: [docs/releases/v1.15.0.md](docs/releases/v1.15.0.md)
+
 ## [1.14.0] - 2026-11-30
 
 `SEARCH` and `COUNT` work without search text, filters gain `IS NULL` and
@@ -1158,7 +1227,8 @@ Initial release with core search engine functionality and MySQL replication supp
 
 ---
 
-[Unreleased]: https://github.com/libraz/mygram-db/compare/v1.14.0...HEAD
+[Unreleased]: https://github.com/libraz/mygram-db/compare/v1.15.0...HEAD
+[1.15.0]: https://github.com/libraz/mygram-db/compare/v1.14.0...v1.15.0
 [1.14.0]: https://github.com/libraz/mygram-db/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/libraz/mygram-db/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/libraz/mygram-db/compare/v1.11.1...v1.12.0
