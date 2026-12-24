@@ -16,27 +16,16 @@
 #include "query/query_parser.h"
 #include "server/handlers/admin_handler.h"
 #include "server/server_types.h"
+#include "support/handler_context.h"
 
 namespace mygramdb::server {
 
 class ConfigHandlerTest : public ::testing::Test {
  protected:
   ConfigHandlerTest()
-      : ctx_{
-            .table_catalog = nullptr,
-            .stats = stats_,
-            .full_config = &test_config_,
-            .dump_dir = "/tmp",
-            .dump_load_in_progress = dump_load_in_progress_,
-            .dump_save_in_progress = dump_save_in_progress_,
-            .optimization_in_progress = optimization_in_progress_,
-            .replication_paused_for_dump = replication_paused_for_dump_,
-#ifdef USE_MYSQL
-            .sync_manager = nullptr,
-#endif
-            .cache_manager = nullptr,
-        } {
-  }
+      : ctx_(mygramdb::testing::MakeHandlerContext(stats_, &test_config_, "/tmp", dump_load_in_progress_,
+                                                   dump_save_in_progress_, optimization_in_progress_,
+                                                   replication_paused_for_dump_)) {}
 
   void SetUp() override {
     // Create a minimal valid config
