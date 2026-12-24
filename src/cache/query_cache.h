@@ -247,8 +247,8 @@ class QueryCache {
    */
   void RefreshLRUForTesting() { RefreshLRU(); }
 
-  /** Size of one periodic-maintenance scan slice, exposed for test sizing. */
-  [[nodiscard]] static constexpr size_t RefreshSliceSizeForTesting(size_t entry_count) {
+  /** Entries one periodic-maintenance pass scans. */
+  [[nodiscard]] static constexpr size_t RefreshSliceSize(size_t entry_count) {
     return std::max(kMinRefreshSliceEntries, entry_count / kRefreshSlicesPerCycle);
   }
 

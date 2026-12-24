@@ -175,7 +175,7 @@ TEST_F(QueryCacheBenchmarkTest, OneMaintenanceTickCostsAFractionOfAFullPass) {
   }
   ASSERT_EQ(cache->GetStatistics().current_entries, kEntries);
 
-  const size_t slice = QueryCache::RefreshSliceSizeForTesting(kEntries);
+  const size_t slice = QueryCache::RefreshSliceSize(kEntries);
   const size_t ticks_per_pass = (kEntries + slice - 1) / slice;
 
   double worst_tick_ms = 0.0;

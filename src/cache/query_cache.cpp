@@ -805,7 +805,7 @@ void QueryCache::RefreshLRU() {
     // std::list iterators are stable across insertions and unrelated erasures,
     // but the resume point is stored as a key so that erasing it simply
     // restarts the cycle instead of leaving a dangling iterator.
-    const size_t slice_size = RefreshSliceSizeForTesting(cache_map_.size());
+    const size_t slice_size = RefreshSliceSize(cache_map_.size());
 
     auto cursor = lru_list_.end();
     if (refresh_cursor_key_.has_value()) {

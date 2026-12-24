@@ -156,7 +156,7 @@ struct CacheMetadata {
 struct CacheEntry {
   CacheKey key;                                            ///< Cache key (16 bytes)
   std::shared_ptr<const std::vector<uint8_t>> compressed;  ///< LZ4-compressed result (shared for lock-free copy)
-  size_t original_size = 0;                                ///< Uncompressed size (bytes)
+  size_t original_size = 0;                                ///< Number of DocIds in the uncompressed result
   size_t compressed_size = 0;                              ///< Compressed size (bytes)
   double query_cost_ms = 0.0;                              ///< Query execution time (ms)
   CacheMetadata metadata;                                  ///< Metadata for invalidation

@@ -3009,7 +3009,7 @@ TEST(QueryCacheTest, MemoryUsageIncludesSharedPtrControlBlockOverhead) {
  */
 TEST(QueryCacheTest, PeriodicRefreshScansBoundedSliceAndResumes) {
   // Size the cache past one slice so that a single pass cannot cover it.
-  const size_t kSliceSize = QueryCache::RefreshSliceSizeForTesting(0);
+  const size_t kSliceSize = QueryCache::RefreshSliceSize(0);
   const size_t kEntryCount = kSliceSize + (kSliceSize / 2);
 
   QueryCache cache(/*max_memory_bytes=*/512UL * 1024 * 1024, /*min_query_cost_ms=*/0.0, /*ttl_seconds=*/0,
@@ -3093,7 +3093,7 @@ TEST(QueryCacheTest, PeriodicRefreshCoversSmallCacheInOnePass) {
  * reports directly whether the resume point survived the flush.
  */
 TEST(QueryCacheTest, PeriodicRefreshResumePointIsResetByClear) {
-  const size_t kSliceSize = QueryCache::RefreshSliceSizeForTesting(0);
+  const size_t kSliceSize = QueryCache::RefreshSliceSize(0);
   const size_t kEntryCount = kSliceSize + (kSliceSize / 2);
 
   QueryCache cache(/*max_memory_bytes=*/512UL * 1024 * 1024, /*min_query_cost_ms=*/0.0, /*ttl_seconds=*/0,
