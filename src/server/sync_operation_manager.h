@@ -388,6 +388,8 @@ class SyncOperationManager {
   std::condition_variable syncing_tables_cv_;  ///< Notified when entries are removed from syncing_tables_
 
   std::unordered_map<std::string, loader::InitialLoader*> active_loaders_;
+  /// Sockets of the SYNCs that are setting up their connection, before they have a loader; guarded by loaders_mutex_
+  std::unordered_map<std::string, mygram::utils::FDGuard> connecting_transports_;
   mutable std::mutex loaders_mutex_;
 
   // Sync threads tracking (non-detached for proper cleanup)
@@ -407,6 +409,12 @@ class SyncOperationManager {
    * @brief Read one coherent configuration snapshot for a SYNC operation.
    */
   [[nodiscard]] std::optional<config::Config> GetCurrentConfigSnapshot() const;
+
+  /**
+   * @brief End what the SYNC of a table waits for on its source; the caller holds loaders_mutex_
+   * @return Whether the SYNC had a connection or a loader to interrupt
+   */
+  bool InterruptSourceLocked(const std::string& table_name);
 
   /**
    * @brief Register active initial loader

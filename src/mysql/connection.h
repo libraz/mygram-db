@@ -225,9 +225,12 @@ class Connection {
   /**
    * @brief Connect to MySQL server
    * @param context Optional context label for logging (e.g., "main", "binlog worker")
+   * @param on_transport Given DuplicateTransport() once the server accepted the login, before the session is set up,
+   *        so that another thread can end the setup
    * @return Expected<void, Error> - success or connection error
    */
-  mygram::utils::Expected<void, mygram::utils::Error> Connect(const std::string& context = "");
+  mygram::utils::Expected<void, mygram::utils::Error> Connect(
+      const std::string& context = "", const std::function<void(mygram::utils::FDGuard)>& on_transport = {});
 
   /**
    * @brief Check if connection is alive

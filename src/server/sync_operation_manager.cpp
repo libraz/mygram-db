@@ -8,6 +8,8 @@
 
 #include "server/sync_operation_manager.h"
 
+#include <sys/socket.h>
+
 #include <iomanip>
 #include <optional>
 #include <shared_mutex>
@@ -491,15 +493,13 @@ std::string SyncOperationManager::StopSync(const std::string& table_name) {
     {
       std::lock_guard<std::mutex> lock(loaders_mutex_);
       for (const auto& tbl : tables_to_stop) {
-        auto iter = active_loaders_.find(tbl);
-        if (iter != active_loaders_.end()) {
+        if (InterruptSourceLocked(tbl)) {
           mygram::utils::StructuredLog()
               .Event("sync_stop")
               .Field(log_fields::kFieldTable, tbl)
               .Field("source", "user_request")
               .Field("scope", "all")
               .Info();
-          iter->second->Cancel();
         }
       }
     }
@@ -534,14 +534,12 @@ std::string SyncOperationManager::StopSync(const std::string& table_name) {
     // observe cancel_requested immediately after registration.
     {
       std::lock_guard<std::mutex> loader_lock(loaders_mutex_);
-      auto iter = active_loaders_.find(table_name);
-      if (iter != active_loaders_.end()) {
+      if (InterruptSourceLocked(table_name)) {
         mygram::utils::StructuredLog()
             .Event("sync_stop")
             .Field(log_fields::kFieldTable, table_name)
             .Field("source", "user_request")
             .Info();
-        iter->second->Cancel();
       }
     }
   }
@@ -556,15 +554,22 @@ void SyncOperationManager::RequestShutdown() {
   operation_coordinator_->BlockNewOperationsForShutdown();
   shutdown_requested_.store(true, std::memory_order_release);
 
-  // Cancel all active loaders
+  // Interrupt every SYNC that is connecting or loading
   std::lock_guard<std::mutex> lock(loaders_mutex_);
-  for (auto& [table_name, loader] : active_loaders_) {
+  std::vector<std::string> interrupted;
+  for (const auto& [table_name, transport] : connecting_transports_) {
+    interrupted.push_back(table_name);
+  }
+  for (const auto& [table_name, loader] : active_loaders_) {
+    interrupted.push_back(table_name);
+  }
+  for (const auto& table_name : interrupted) {
     mygram::utils::StructuredLog()
         .Event("sync_cancelling")
         .Field(log_fields::kFieldTable, table_name)
         .Field("reason", "shutdown_requested")
         .Info();
-    loader->Cancel();
+    InterruptSourceLocked(table_name);
   }
 }
 
@@ -873,8 +878,25 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
     // Connect to MySQL
     auto mysql_conn = std::make_unique<mysql::Connection>(mysql::BuildConnectionConfig(current_config->mysql));
 
-    auto connect_result = mysql_conn->Connect();
-    if (!connect_result) {
+    // Published before the request is read, so a concurrent stop either finds the socket or is seen here.
+    const auto publish_transport = [this, &table_name, &cancellation_requested](mygram::utils::FDGuard transport) {
+      {
+        std::lock_guard<std::mutex> lock(loaders_mutex_);
+        connecting_transports_[table_name] = std::move(transport);
+      }
+      if (cancellation_requested()) {
+        std::lock_guard<std::mutex> lock(loaders_mutex_);
+        InterruptSourceLocked(table_name);
+      }
+    };
+    auto connect_result = [&]() {
+      auto withdraw_transport = mygram::utils::ScopeGuard([this, &table_name]() {
+        std::lock_guard<std::mutex> lock(loaders_mutex_);
+        connecting_transports_.erase(table_name);
+      });
+      return mysql_conn->Connect("", publish_transport);
+    }();
+    if (!connect_result && !cancellation_requested()) {
       std::string error_msg = "Failed to connect: " + connect_result.error().message();
       publish_failed(connect_result.error().code(), error_msg);
       mygram::utils::StructuredLog()
@@ -1330,6 +1352,18 @@ void SyncOperationManager::BuildSnapshotAsync(const std::string& table_name, Syn
 
   // Safety net: should already be false from terminal branch above
   update_state([](SyncState& state) { state.is_running = false; });
+}
+
+bool SyncOperationManager::InterruptSourceLocked(const std::string& table_name) {
+  const auto transport = connecting_transports_.find(table_name);
+  if (transport != connecting_transports_.end() && transport->second.Get() >= 0) {
+    ::shutdown(transport->second.Get(), SHUT_RDWR);
+  }
+  const auto loader = active_loaders_.find(table_name);
+  if (loader != active_loaders_.end()) {
+    loader->second->Cancel();
+  }
+  return transport != connecting_transports_.end() || loader != active_loaders_.end();
 }
 
 void SyncOperationManager::RegisterLoader(const std::string& table_name, loader::InitialLoader* loader) {

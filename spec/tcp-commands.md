@@ -1086,6 +1086,8 @@ A `SYNC` whose replication restart stops again fails with the code and message o
 `ERROR 8 No active SYNC operation for table: <name>` (specific)
 (`src/server/sync_operation_manager.cpp`).
 
+While a `SYNC` waits for the source's reply to its login, `SYNC STOP` and shutdown take effect only when the reply arrives or `mysql.read_timeout_ms` expires.
+
 When `SYNC STOP` cancels an active automatic initial load, the automatic loader gives up on that table. A stop between attempts, when no SYNC is active, returns the same no-active-operation error. A manual `SYNC` can initialize a table the automatic loader has given up on. After giving up on a table the loader moves on to the next uninitialized table, and a manual `SYNC` of the abandoned table returns 4011 while that later table is loading. It succeeds between the loader's attempts or after the loader finishes (§10.2, mutual-exclusion errors).
 
 `SYNC <table>` errors, in the order they are evaluated:

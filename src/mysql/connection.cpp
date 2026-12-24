@@ -331,7 +331,8 @@ Connection& Connection::operator=(Connection&& other) noexcept {
   return *this;
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const std::string& context) {
+mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(
+    const std::string& context, const std::function<void(mygram::utils::FDGuard)>& on_transport) {
   using mygram::utils::Error;
   using mygram::utils::ErrorCode;
   using mygram::utils::MakeError;
@@ -407,6 +408,10 @@ mygram::utils::Expected<void, mygram::utils::Error> Connection::Connect(const st
         .Field("error_code", static_cast<int64_t>(code))
         .Error();
     return MakeUnexpected(MakeError(code, error, config_.host + ":" + std::to_string(config_.port)));
+  }
+
+  if (on_transport) {
+    on_transport(DuplicateTransport());
   }
 
   // Every setup step reports its failure through here, so a lost connection keeps its transient code.

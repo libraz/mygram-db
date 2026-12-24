@@ -572,6 +572,32 @@ TEST_F(SyncScriptedSourceTest, StopReleasesTheLongOperationSlotWhileTheSourceIsS
       << manager_->GetSyncStatus();
 }
 
+TEST_F(SyncScriptedSourceTest, StopEndsASessionSetupTheSourceDoesNotAnswer) {
+  auto session = TwoRowTable();
+  session.unanswered = "SET SESSION time_zone";
+  Start(std::move(session));
+  ASSERT_TRUE(SourceReceived("SET SESSION time_zone"));
+
+  manager_->StopSync("users");
+
+  EXPECT_TRUE(coordinator_.WaitForIdle(std::chrono::milliseconds(kReadTimeoutMs / 2)));
+  EXPECT_NE(manager_->GetSyncStatus().find("table=users status=CANCELLED"), std::string::npos)
+      << manager_->GetSyncStatus();
+}
+
+TEST_F(SyncScriptedSourceTest, ShutdownEndsASessionSetupTheSourceDoesNotAnswer) {
+  auto session = TwoRowTable();
+  session.unanswered = "SET SESSION time_zone";
+  Start(std::move(session));
+  ASSERT_TRUE(SourceReceived("SET SESSION time_zone"));
+
+  manager_->RequestShutdown();
+
+  EXPECT_TRUE(coordinator_.WaitForIdle(std::chrono::milliseconds(kReadTimeoutMs / 2)));
+  EXPECT_NE(manager_->GetSyncStatus().find("table=users status=CANCELLED"), std::string::npos)
+      << manager_->GetSyncStatus();
+}
+
 TEST_F(SyncScriptedSourceTest, FailureCountsTheRowsOfAnIncompleteBatch) {
   constexpr uint16_t kLockDeadlock = 1213;
   auto session = TwoRowTable();
