@@ -179,8 +179,8 @@ std::string Field(MYSQL_ROW row, unsigned long* lengths, size_t index) {
 
 /// The error for a row whose field lengths the client library did not return.
 Error FieldLengthsError(const char* what, const config::TableConfig& table_config) {
-  return MakeError(ErrorCode::kMySQLQueryFailed, std::string("Failed to read ") + what + " field lengths for '" +
-                                                     config::QualifiedTableName(table_config) + "'");
+  return MakeError(ErrorCode::kMySQLQueryFailed, std::string("Reading the ") + what + " field lengths for '" +
+                                                     config::QualifiedTableName(table_config) + "' failed");
 }
 
 bool SameColumn(const DDLColumnMetadata& lhs, const DDLColumnMetadata& rhs) {

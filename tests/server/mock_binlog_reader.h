@@ -11,6 +11,7 @@
 #include <cstdint>
 #include <functional>
 #include <mutex>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -29,9 +30,8 @@ class MockBinlogReader : public mysql::IBinlogReader {
     if (on_start_) {
       on_start_();
     }
-    if (fail_start_) {
-      return mygram::utils::MakeUnexpected(
-          mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLConnectionFailed, "mock Start failure"));
+    if (start_error_.has_value()) {
+      return mygram::utils::MakeUnexpected(*start_error_);
     }
     running_ = true;
     return {};
@@ -87,7 +87,7 @@ class MockBinlogReader : public mysql::IBinlogReader {
   void SetRunningForTest(bool running) { running_ = running; }
   void SetSourceServerUUIDForTest(std::string uuid) { source_server_uuid_ = std::move(uuid); }
   void SetThrowOnSourceUUIDForTest(bool value) { throw_on_source_uuid_ = value; }
-  void SetStartFailureForTest(bool fail) { fail_start_ = fail; }
+  void SetStartErrorForTest(mygram::utils::Error error) { start_error_ = std::move(error); }
 
   /** The next IsRunning() that answers true is followed by a stop nobody called Stop() for. */
   void StopAfterNextTrueIsRunningForTest() { stop_after_next_true_ = true; }
@@ -141,7 +141,7 @@ class MockBinlogReader : public mysql::IBinlogReader {
 
   std::string source_server_uuid_;
   bool throw_on_source_uuid_ = false;
-  bool fail_start_ = false;
+  std::optional<mygram::utils::Error> start_error_;
   std::function<void()> on_start_;
   std::function<void()> on_stop_;
   const std::atomic<bool>* observed_flag_ = nullptr;

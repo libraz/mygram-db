@@ -196,8 +196,8 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
       std::make_unique<Connection>(internal::MakeSubConfig(connection_.GetConfig(), internal::kBinlogReadTimeoutSec));
   auto connect_result = binlog_connection_->Connect("binlog worker");
   if (!connect_result) {
-    SetLastError(MakeError(ErrorCode::kMySQLConnectionFailed,
-                           "Failed to create binlog connection: " + connect_result.error().message()));
+    SetLastError(
+        MakeError(ErrorCode::kMySQLConnectionFailed, "Binlog connection failed: " + connect_result.error().message()));
     mygram::utils::LogBinlogError("connection_failed", current_gtid_, GetLastError());
     return MakeUnexpected(connect_result.error());
   }
@@ -305,7 +305,7 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     release_on_failure.Release();
     return {};
   } catch (const std::exception& e) {
-    SetLastError(MakeError(ErrorCode::kMySQLBinlogError, std::string("Failed to start threads: ") + e.what()));
+    SetLastError(MakeError(ErrorCode::kMySQLBinlogError, std::string("Replication thread start failed: ") + e.what()));
     mygram::utils::LogBinlogError("thread_start_failed", GetCurrentGTID(), GetLastError());
     return MakeUnexpected(GetLastErrorObject());
   }

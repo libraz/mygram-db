@@ -8,6 +8,7 @@
 #ifdef USE_MYSQL
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <future>
@@ -22,7 +23,11 @@
 #include "fake_mysql_server.h"
 #include "mysql/binlog_reader.h"
 #include "mysql/connection.h"
+#include "query/query_parser.h"
+#include "server/handlers/replication_handler.h"
+#include "server/server_stats.h"
 #include "server/server_types.h"
+#include "support/handler_context.h"
 #include "utils/sql_utils.h"
 
 namespace mygramdb::mysql {
@@ -186,6 +191,37 @@ TEST_F(BinlogReaderStartTest, RefusedCredentialsAreReportedAsSuchAfterTheMainCon
   EXPECT_EQ(started.error().code(), mygram::utils::ErrorCode::kMySQLAuthFailed) << started.error().to_string();
 }
 
+TEST_F(BinlogReaderStartTest, ReplicationStartNamesWhyTheStreamWasRefused) {
+  const auto covering = [] {
+    auto session = AnsweringSession();
+    session.answers.insert(session.answers.begin(), {"GTID_SUBSET", {Row{"1", ""}}});
+    return session;
+  };
+  auto refusing = covering();
+  refusing.match = "SET @source_binlog_checksum";
+  refusing.error_code = 1227;  // ER_SPECIFIC_ACCESS_DENIED_ERROR
+  // The main connection, then the metadata and the binlog connection of the start.
+  FakeMysqlServer source({covering(), covering(), refusing});
+  ASSERT_NO_FATAL_FAILURE(ConnectMain(source));
+  reader_->SetCurrentGTID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa:1-5");
+
+  server::ServerStats stats;
+  std::atomic<bool> loading{false};
+  std::atomic<bool> saving{false};
+  std::atomic<bool> optimizing{false};
+  std::atomic<bool> paused{false};
+  auto context = mygramdb::testing::MakeHandlerContext(stats, nullptr, "", loading, saving, optimizing, paused);
+  context.binlog_reader = reader_.get();
+  server::ReplicationHandler handler(context);
+  server::ConnectionContext connection;
+  query::Query start;
+  start.type = query::QueryType::REPLICATION_START;
+
+  EXPECT_EQ(handler.Handle(start, connection),
+            "ERROR 2008 Failed to start replication: "
+            "Setting the binlog checksum to CRC32 failed: refused by the test");
+}
+
 TEST_F(BinlogReaderStartTest, AStartWhoseStreamIsRefusedCanBeRepeated) {
   auto refusing = AnsweringSession();
   refusing.match = "SET @source_binlog_checksum";
@@ -198,7 +234,7 @@ TEST_F(BinlogReaderStartTest, AStartWhoseStreamIsRefusedCanBeRepeated) {
   const auto refused = reader_->Start();
   EXPECT_LT(std::chrono::steady_clock::now() - started_at, seconds(5));
   ASSERT_FALSE(refused);
-  EXPECT_NE(refused.error().message().find("refused by the test"), std::string::npos) << refused.error().to_string();
+  EXPECT_EQ(refused.error().message(), "Setting the binlog checksum to CRC32 failed: refused by the test");
   EXPECT_FALSE(reader_->IsRunning());
 
   const auto started = reader_->Start();

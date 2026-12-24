@@ -30,8 +30,9 @@ mygram::utils::Expected<void, mygram::utils::Error> MySQLBinlogStream::SetupSess
 
   // Request CRC32 checksums so we can verify data integrity on each event
   if (mysql_query(conn.GetHandle(), "SET @source_binlog_checksum='CRC32'") != 0) {
-    return MakeUnexpected(MakeError(ErrorCode::kMySQLBinlogError,
-                                    std::string("Failed to set binlog checksum to CRC32: ") + conn.LastErrorMessage()));
+    return MakeUnexpected(
+        MakeError(ErrorCode::kMySQLBinlogError,
+                  std::string("Setting the binlog checksum to CRC32 failed: ") + conn.LastErrorMessage()));
   }
   mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "checksum_crc32_enabled").Debug();
 
@@ -59,8 +60,7 @@ mygram::utils::Expected<void, StreamOpenError> MySQLBinlogStream::Open(Connectio
     mybinlog::GtidSet gtid_set;
     if (const auto status = mybinlog::GtidSet::Parse(gtid, &gtid_set); status != mybinlog::Status::kOk) {
       return MakeUnexpected(StreamOpenError{MakeError(
-          ErrorCode::kMySQLBinlogError,
-          std::string("Failed to encode GTID set: invalid MySQL GTID set (") + mybinlog::StatusName(status) + ")")});
+          ErrorCode::kMySQLBinlogError, std::string("Invalid MySQL GTID set (") + mybinlog::StatusName(status) + ")")});
     }
     gtid_set.EncodeBinary(&gtid_encoded_data_);
 
@@ -93,7 +93,7 @@ mygram::utils::Expected<void, StreamOpenError> MySQLBinlogStream::Open(Connectio
 }
 
 BinlogFetchResult MySQLBinlogStream::Fetch(Connection& conn) {
-  return FetchBinlogEvent(conn, rpl_, "calling_binlog_fetch", "Failed to fetch binlog event");
+  return FetchBinlogEvent(conn, rpl_, "calling_binlog_fetch", "Fetching a binlog event failed");
 }
 
 void MySQLBinlogStream::Close(Connection& conn) {

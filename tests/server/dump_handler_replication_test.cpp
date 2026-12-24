@@ -361,7 +361,8 @@ TEST_F(DumpHandlerGtidTest, DumpLoadReportsErrorWhenReplicationRestartFails) {
   mock_binlog_reader_->SetGtidForTest("");
   mock_binlog_reader_->SetRunningForTest(true);
   mock_binlog_reader_->ResetTestFlags();
-  mock_binlog_reader_->SetStartFailureForTest(true);
+  mock_binlog_reader_->SetStartErrorForTest(mygram::utils::MakeError(
+      mygram::utils::ErrorCode::kMySQLBinlogError, "Setting the binlog checksum to CRC32 failed: Access denied"));
   ASSERT_TRUE(table_ctx_->doc_store->AddDocument("live-only").has_value());
 
   query::Query load_query;
@@ -369,11 +370,9 @@ TEST_F(DumpHandlerGtidTest, DumpLoadReportsErrorWhenReplicationRestartFails) {
   load_query.filepath = test_filepath_;
   const std::string response = handler_->Handle(load_query, conn_ctx_);
 
-  EXPECT_TRUE(response.find("ERROR") == 0) << response;
-  EXPECT_NE(response.find("Loaded dump from " + test_filepath_ +
-                          ", but replication could not be restarted: mock Start failure"),
-            std::string::npos)
-      << response;
+  EXPECT_EQ(response, "ERROR 2008 Loaded dump from " + test_filepath_ +
+                          ", but replication could not be restarted: "
+                          "Setting the binlog checksum to CRC32 failed: Access denied");
   EXPECT_TRUE(table_ctx_->doc_store->GetDocId("pk1").has_value());
   EXPECT_FALSE(table_ctx_->doc_store->GetDocId("live-only").has_value());
   EXPECT_TRUE(mock_binlog_reader_->WasStopCalled());

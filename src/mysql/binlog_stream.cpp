@@ -47,7 +47,7 @@ StreamOpenError DescribeOpenFailure(const Connection& conn, mygram::utils::Error
                                                "run SYNC command to establish new position."),
             true};
   }
-  return {mygram::utils::MakeError(code, "Failed to open " + label + "binlog stream: " + server_message)};
+  return {mygram::utils::MakeError(code, "Opening the " + label + "binlog stream failed: " + server_message)};
 }
 
 void RequestHeartbeat(Connection& conn, std::string_view failure_action) {

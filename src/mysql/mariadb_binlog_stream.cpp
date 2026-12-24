@@ -52,7 +52,7 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
   if (mysql_query(conn.GetHandle(), "SET @master_binlog_checksum = 'CRC32'") != 0) {
     return MakeUnexpected(
         MakeError(ErrorCode::kMariaDBProtocolError,
-                  std::string("Failed to require CRC32 binlog checksums: ") + conn.LastErrorMessage()));
+                  std::string("Setting the binlog checksum to CRC32 failed: ") + conn.LastErrorMessage()));
   }
   mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "mariadb_checksum_configured").Debug();
 
@@ -64,7 +64,7 @@ mygram::utils::Expected<void, mygram::utils::Error> MariaDBBinlogStream::SetupSe
   if (mysql_query(conn.GetHandle(), "SET @mariadb_slave_capability = 4") != 0) {
     return MakeUnexpected(
         MakeError(ErrorCode::kMariaDBProtocolError,
-                  std::string("Failed to advertise MariaDB replication capabilities: ") + conn.LastErrorMessage()));
+                  std::string("Advertising MariaDB replication capabilities failed: ") + conn.LastErrorMessage()));
   }
   mygram::utils::StructuredLog().Event("binlog_debug").Field("action", "mariadb_capability_configured").Debug();
 
@@ -114,7 +114,7 @@ mygram::utils::Expected<void, StreamOpenError> MariaDBBinlogStream::Open(Connect
   if (mysql_query(conn.GetHandle(), gtid_query.c_str()) != 0) {
     return MakeUnexpected(
         StreamOpenError{MakeError(ErrorCode::kMariaDBProtocolError,
-                                  std::string("Failed to set slave_connect_state: ") + conn.LastErrorMessage())});
+                                  std::string("Setting slave_connect_state failed: ") + conn.LastErrorMessage())});
   }
 
   mygram::utils::StructuredLog()
@@ -148,7 +148,7 @@ mygram::utils::Expected<void, StreamOpenError> MariaDBBinlogStream::Open(Connect
 }
 
 BinlogFetchResult MariaDBBinlogStream::Fetch(Connection& conn) {
-  return FetchBinlogEvent(conn, rpl_, "mariadb_calling_binlog_fetch", "Failed to fetch MariaDB binlog event");
+  return FetchBinlogEvent(conn, rpl_, "mariadb_calling_binlog_fetch", "Fetching a MariaDB binlog event failed");
 }
 
 void MariaDBBinlogStream::Close(Connection& conn) {
