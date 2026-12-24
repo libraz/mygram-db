@@ -236,15 +236,17 @@ std::string SearchHandler::ExecuteSearchPipeline(const query::Query& query, Conn
   // result_count with end-to-end latency. Done after success projection so
   // the fields are populated; the request_start timer captures any overhead
   // between entry and pipeline completion.
-  const auto request_elapsed = std::chrono::steady_clock::now() - request_start;
-  const double elapsed_ms = std::chrono::duration<double, std::milli>(request_elapsed).count();
-  mygram::utils::StructuredLog()
-      .Event("search_completed")
-      .Field(log_fields::kFieldTable, query.table)
-      .Field("query_time_ms", elapsed_ms)
-      .Field("result_count", static_cast<int64_t>(pipeline.total_matched))
-      .Field("cache_hit", pipeline.cache_hit)
-      .Debug();
+  if (mygram::utils::IsDebugLogEnabled()) {
+    const auto request_elapsed = std::chrono::steady_clock::now() - request_start;
+    const double elapsed_ms = std::chrono::duration<double, std::milli>(request_elapsed).count();
+    mygram::utils::StructuredLog()
+        .Event("search_completed")
+        .Field(log_fields::kFieldTable, query.table)
+        .Field("query_time_ms", elapsed_ms)
+        .Field("result_count", static_cast<int64_t>(pipeline.total_matched))
+        .Field("cache_hit", pipeline.cache_hit)
+        .Debug();
+  }
 
   return "";  // Success
 }
