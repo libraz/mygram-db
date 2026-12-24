@@ -127,21 +127,6 @@ class CacheManager {
   bool Erase(const query::Query& query, uint64_t expected_entry_generation);
 
   /**
-   * @brief Insert query result into cache
-   * @param query Parsed query
-   * @param result Search result
-   * @param ngrams Ngrams used in query (for invalidation tracking)
-   * @param query_cost_ms Query execution time
-   * @param ngram_size N-gram size used for this query (for invalidation consistency)
-   * @param kanji_ngram_size Kanji N-gram size used for this query
-   * @param cross_boundary_ngrams Cross-boundary setting used for this query
-   * @return true if cached, false otherwise
-   */
-  bool Insert(const query::Query& query, const std::vector<DocId>& result, const std::vector<std::string>& ngrams,
-              double query_cost_ms, int ngram_size = 0, int kanji_ngram_size = 0, bool cross_boundary_ngrams = true,
-              bool invalidate_on_any_text_change = false);
-
-  /**
    * Register invalidation metadata before running a query. An empty result
    * means this query should execute without cache admission (including when
    * the pending metadata itself cannot fit the shared budget).
@@ -158,12 +143,7 @@ class CacheManager {
   bool InsertIfPending(PendingInsert&& pending, const query::Query& query, const std::vector<DocId>& result,
                        double query_cost_ms);
 
-  /**
-   * @brief Capture the table's data-change generation for guarded cache inserts
-   */
-  [[nodiscard]] uint64_t CaptureDataVersion(const std::string& table_name) const;
-
-  /** Test seam invoked while Insert/InsertIfPending owns the cross-component transaction lock. */
+  /** Test seam invoked while InsertIfPending owns the cross-component transaction lock. */
   void SetAfterQueryCacheInsertHookForTest(std::function<void()> hook) {
     after_query_cache_insert_hook_for_test_ = std::move(hook);
   }
@@ -174,14 +154,6 @@ class CacheManager {
       invalidation_mgr_->SetBeforeResidentIdentityInsertHookForTest(std::move(hook));
     }
   }
-
-  /**
-   * @brief Insert only if no data invalidation/clear occurred since expected_data_version was captured
-   */
-  bool InsertIfVersion(const query::Query& query, const std::vector<DocId>& result,
-                       const std::vector<std::string>& ngrams, double query_cost_ms, uint64_t expected_data_version,
-                       int ngram_size = 0, int kanji_ngram_size = 0, bool cross_boundary_ngrams = true,
-                       bool invalidate_on_any_text_change = false);
 
   /**
    * @brief Invalidate cache entries affected by data modification
@@ -280,20 +252,17 @@ class CacheManager {
   std::atomic<bool> enabled_;
   size_t max_memory_bytes_;
   std::atomic<int> ttl_seconds_;  // TTL configuration in seconds (0 = no expiration)
-  std::atomic<uint64_t> data_version_{0};
   std::atomic<uint64_t> next_entry_generation_{0};
-  std::unordered_map<std::string, uint64_t> table_data_versions_;
-  uint64_t last_global_clear_version_ = 0;
   bool table_invalidation_strategy_ = false;
 
   /// Serializes the *combined* (QueryCache + InvalidationManager) mutating
-  /// operations BeginInsert/Insert/Clear/ClearTable/Invalidate. Each component already owns an
+  /// operations BeginInsert/InsertIfPending/Clear/ClearTable/Invalidate. Each component already owns an
   /// internal lock that protects its own data structures; this mutex closes
   /// the gap *between* the two component-local critical sections.
   ///
   /// Concretely: without this mutex, Clear() runs query_cache_->Clear() then
   /// invalidation_mgr_->Clear() as two independent locked sections, and a
-  /// concurrent Insert() can squeeze in between them and register a key in
+  /// concurrent insert can squeeze in between them and register a key in
   /// InvalidationManager that points to a now-empty QueryCache (phantom
   /// metadata). Holding serialize_mutex_ around pending registration, insert
   /// promotion, Clear / ClearTable, and Invalidate's synchronous mark keeps the

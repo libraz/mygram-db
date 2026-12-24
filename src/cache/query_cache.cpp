@@ -203,7 +203,6 @@ std::optional<std::vector<DocId>> QueryCache::LookupInternal(const CacheKey& key
     metadata->query_cost_ms = query_cost_ms;
     metadata->created_at = entry.metadata.created_at;
     metadata->entry_generation = entry.metadata.entry_generation;
-    metadata->data_version = entry.metadata.data_version;
   }
 
   // Release shared lock before decompression

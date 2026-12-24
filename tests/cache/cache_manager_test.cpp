@@ -276,57 +276,6 @@ TEST(CacheManagerTest, ConcurrentEnableDisableSerializesWholeLifecycleTransition
   EXPECT_TRUE(mgr.IsEnabled());
 }
 
-TEST(CacheManagerTest, InsertIfVersionRejectsStaleResultAfterInvalidate) {
-  config::CacheConfig config;
-  config.enabled = true;
-  config.max_memory_bytes = 10 * 1024 * 1024;
-
-  auto ngram_configs = CreateTestNgramConfigs(3, 2);
-
-  CacheManager mgr(config, std::move(ngram_configs));
-
-  auto query = CreateQuery("posts", "golang");
-  std::vector<DocId> result = {1, 2, 3};
-  std::vector<std::string> ngrams = {"ang", "gol", "lan", "ola"};
-
-  const uint64_t version_before_mutation = mgr.CaptureDataVersion("posts");
-  mgr.Invalidate("posts", "", "unrelated mutation text");
-
-  EXPECT_FALSE(mgr.InsertIfVersion(query, result, ngrams, 15.0, version_before_mutation));
-  EXPECT_EQ(mgr.GetStatistics().rejection_count, 1U);
-  EXPECT_FALSE(mgr.Lookup(query).has_value());
-
-  const uint64_t current_version = mgr.CaptureDataVersion("posts");
-  EXPECT_TRUE(mgr.InsertIfVersion(query, result, ngrams, 15.0, current_version));
-
-  auto cached = mgr.Lookup(query);
-  ASSERT_TRUE(cached.has_value());
-  EXPECT_EQ(result, cached.value());
-}
-
-TEST(CacheManagerTest, InsertIfVersionAllowsUnrelatedTableInvalidation) {
-  config::CacheConfig config;
-  config.enabled = true;
-  config.max_memory_bytes = 10 * 1024 * 1024;
-
-  auto ngram_configs = CreateTestNgramConfigs(3, 2);
-
-  CacheManager mgr(config, std::move(ngram_configs));
-
-  auto query = CreateQuery("posts", "golang");
-  std::vector<DocId> result = {1, 2, 3};
-  std::vector<std::string> ngrams = {"ang", "gol", "lan", "ola"};
-
-  const uint64_t posts_version = mgr.CaptureDataVersion("posts");
-  mgr.Invalidate("comments", "", "unrelated comment mutation");
-
-  EXPECT_TRUE(mgr.InsertIfVersion(query, result, ngrams, 15.0, posts_version, 3, 2, true));
-
-  auto cached = mgr.Lookup(query);
-  ASSERT_TRUE(cached.has_value());
-  EXPECT_EQ(result, cached.value());
-}
-
 TEST(CacheManagerTest, PendingInsertAllowsUnrelatedNgramMutation) {
   config::CacheConfig config;
   config.enabled = true;
@@ -339,13 +288,29 @@ TEST(CacheManagerTest, PendingInsertAllowsUnrelatedNgramMutation) {
   EXPECT_EQ(mgr.GetTrackedInvalidationEntries(), 0U);
   EXPECT_GT(mgr.GetStatistics().invalidation_index_memory_bytes, 0U);
 
-  // A table-wide generation changed, but this text cannot affect the query's
+  // The table changed, but this text cannot affect the query's
   // registered ngrams, so precise admission remains safe.
   mgr.Invalidate("posts", "", "unrelated text");
   const std::vector<DocId> result = {1, 2, 3};
   EXPECT_TRUE(mgr.InsertIfPending(std::move(*pending), query, result, 15.0));
   EXPECT_EQ(mgr.Lookup(query), std::optional<std::vector<DocId>>(result));
   EXPECT_EQ(mgr.GetTrackedInvalidationEntries(), 1U);
+}
+
+TEST(CacheManagerTest, PendingInsertAllowsTheSameTextInAnotherTable) {
+  config::CacheConfig config;
+  config.enabled = true;
+  config.max_memory_bytes = 10 * 1024 * 1024;
+  CacheManager mgr(config, CreateTestNgramConfigs(3, 2));
+
+  const auto query = CreateQuery("posts", "golang");
+  auto pending = mgr.BeginInsert(query, {"gol", "ola", "lan", "ang"}, 3, 2, true);
+  ASSERT_TRUE(pending.has_value());
+  mgr.Invalidate("comments", "", "golang");
+
+  const std::vector<DocId> result = {1, 2, 3};
+  EXPECT_TRUE(mgr.InsertIfPending(std::move(*pending), query, result, 15.0));
+  EXPECT_EQ(mgr.Lookup(query), std::optional<std::vector<DocId>>(result));
 }
 
 TEST(CacheManagerTest, PendingInsertRejectsRelatedMutationAndCountsOnce) {
@@ -633,21 +598,6 @@ TEST(CacheManagerTest, PendingBudgetRejectionDoesNotEvictResidentAndCountsOnce) 
   EXPECT_EQ(stats.rejection_memory_budget, 1U);
   EXPECT_EQ(stats.rejection_count, 0U);
   EXPECT_EQ(mgr.GetTrackedInvalidationEntries(), 1U);
-}
-
-TEST(CacheManagerTest, EmptyGlobalClearRejectsPreviouslyCapturedTableVersion) {
-  config::CacheConfig config;
-  config.enabled = true;
-  config.max_memory_bytes = 10 * 1024 * 1024;
-  CacheManager mgr(config, CreateTestNgramConfigs(3, 2));
-
-  auto query = CreateQuery("posts", "golang");
-  const uint64_t before_clear = mgr.CaptureDataVersion("posts");
-  mgr.Clear();  // Empty clear must still advance the table-visible generation.
-
-  EXPECT_GT(mgr.CaptureDataVersion("posts"), before_clear);
-  EXPECT_FALSE(mgr.InsertIfVersion(query, {1, 2, 3}, {"gol", "ola"}, 15.0, before_clear, 3, 2, true));
-  EXPECT_EQ(mgr.GetStatistics().rejection_count, 1U);
 }
 
 /**

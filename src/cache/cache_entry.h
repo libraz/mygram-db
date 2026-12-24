@@ -46,7 +46,6 @@ constexpr size_t kSharedPtrControlBlockOverhead = 24;
 struct CacheMetadata {
   CacheKey key;                                         ///< Cache key (MD5 hash)
   uint64_t entry_generation = 0;                        ///< Concrete incarnation of this logical cache key
-  uint64_t data_version = 0;                            ///< Table generation used to compute this result
   std::string cache_discriminator;                      ///< Canonical query used to reject MD5 collisions
   std::string table;                                    ///< Table name
   std::vector<std::string> ngrams;                      ///< All ngrams used in this query (sorted)
@@ -71,7 +70,6 @@ struct CacheMetadata {
   CacheMetadata(const CacheMetadata& other)
       : key(other.key),
         entry_generation(other.entry_generation),
-        data_version(other.data_version),
         cache_discriminator(other.cache_discriminator),
         table(other.table),
         ngrams(other.ngrams),
@@ -90,7 +88,6 @@ struct CacheMetadata {
   CacheMetadata(CacheMetadata&& other) noexcept
       : key(other.key),
         entry_generation(other.entry_generation),
-        data_version(other.data_version),
         cache_discriminator(std::move(other.cache_discriminator)),
         table(std::move(other.table)),
         ngrams(std::move(other.ngrams)),
@@ -110,7 +107,6 @@ struct CacheMetadata {
     if (this != &other) {
       key = other.key;
       entry_generation = other.entry_generation;
-      data_version = other.data_version;
       cache_discriminator = other.cache_discriminator;
       table = other.table;
       ngrams = other.ngrams;
@@ -133,7 +129,6 @@ struct CacheMetadata {
     if (this != &other) {
       key = other.key;
       entry_generation = other.entry_generation;
-      data_version = other.data_version;
       cache_discriminator = std::move(other.cache_discriminator);
       table = std::move(other.table);
       ngrams = std::move(other.ngrams);

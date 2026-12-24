@@ -262,7 +262,6 @@ class QueryCache {
     double query_cost_ms = 0.0;                        ///< Original query execution time
     std::chrono::steady_clock::time_point created_at;  ///< When cache entry was created
     uint64_t entry_generation = 0;
-    uint64_t data_version = 0;
     LookupOutcome outcome = LookupOutcome::kNotFound;  ///< Set on every lookup
   };
 

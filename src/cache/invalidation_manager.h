@@ -43,7 +43,6 @@ class QueryCache;
  */
 struct InvalidationMetadata {
   uint64_t entry_generation = 0;
-  uint64_t data_version = 0;
   std::string table;                  ///< Table name
   std::vector<std::string> ngrams;    ///< Ngrams (sorted) for reverse index cleanup
   int ngram_size = 0;                 ///< N-gram size used when entry was created

@@ -221,13 +221,6 @@ bool CacheManager::Erase(const query::Query& query, uint64_t expected_entry_gene
   return query_cache_ != nullptr && query_cache_->Erase(CacheEntryIdentity{key->key, expected_entry_generation});
 }
 
-bool CacheManager::Insert(const query::Query& query, const std::vector<DocId>& result,
-                          const std::vector<std::string>& ngrams, double query_cost_ms, int ngram_size,
-                          int kanji_ngram_size, bool cross_boundary_ngrams, bool invalidate_on_any_text_change) {
-  return InsertIfVersion(query, result, ngrams, query_cost_ms, CaptureDataVersion(query.table), ngram_size,
-                         kanji_ngram_size, cross_boundary_ngrams, invalidate_on_any_text_change);
-}
-
 std::optional<CacheManager::PendingInsert> CacheManager::BeginInsert(const query::Query& query,
                                                                      const std::vector<std::string>& ngrams,
                                                                      int ngram_size, int kanji_ngram_size,
@@ -255,10 +248,6 @@ std::optional<CacheManager::PendingInsert> CacheManager::BeginInsert(const query
     return std::nullopt;
   }
 
-  const auto table_version_it = table_data_versions_.find(query.table);
-  metadata.data_version = table_version_it == table_data_versions_.end()
-                              ? last_global_clear_version_
-                              : std::max(last_global_clear_version_, table_version_it->second);
   metadata.entry_generation = next_entry_generation_.fetch_add(1, std::memory_order_relaxed) + 1;
   const CacheEntryIdentity identity{resolved_key->key, metadata.entry_generation};
   const size_t index_bytes_before = invalidation_mgr_->MemoryUsage();
@@ -366,110 +355,6 @@ bool CacheManager::InsertIfPending(PendingInsert&& pending, const query::Query& 
   return AdmitInsertedEntryLocked(CacheEntryIdentity{metadata.key, metadata.entry_generation});
 }
 
-uint64_t CacheManager::CaptureDataVersion(const std::string& table_name) const {
-  std::lock_guard<std::mutex> serialize_lock(serialize_mutex_);
-  auto it = table_data_versions_.find(table_name);
-  if (it == table_data_versions_.end()) {
-    return last_global_clear_version_;
-  }
-  return std::max(last_global_clear_version_, it->second);
-}
-
-bool CacheManager::InsertIfVersion(const query::Query& query, const std::vector<DocId>& result,
-                                   const std::vector<std::string>& ngrams, double query_cost_ms,
-                                   uint64_t expected_data_version, int ngram_size, int kanji_ngram_size,
-                                   bool cross_boundary_ngrams, bool invalidate_on_any_text_change) {
-  if (!enabled_ || !query_cache_ || !invalidation_mgr_) {
-    return false;
-  }
-
-  // FACET caches its underlying DocId set and shares SEARCH's key namespace.
-  if (query.type != query::QueryType::SEARCH && query.type != query::QueryType::COUNT &&
-      query.type != query::QueryType::FACET) {
-    return false;
-  }
-
-  // Use the same key derivation as Lookup to ensure consistency
-  auto resolved_key = ResolveCacheKey(query);
-  if (!resolved_key.has_value()) {
-    return false;
-  }
-  const CacheKey key = resolved_key->key;
-
-  // Prepare metadata for invalidation tracking.
-  //
-  // created_at / last_accessed are intentionally left default-constructed.
-  // here. QueryCache::Insert() stamps them with std::chrono::steady_clock::now()
-  // immediately before the entry enters cache_map_, and that is the
-  // authoritative timestamp used for TTL accounting. InvalidationManager
-  // copies only table/ngrams/ngram_size/kanji_ngram_size/cross_boundary_ngrams/
-  // has_filters into its own InvalidationMetadata (see RegisterCacheEntry), so
-  // it does not depend on created_at on this path.
-  CacheMetadata metadata;
-  metadata.key = key;
-  metadata.cache_discriminator = resolved_key->discriminator;
-  metadata.table = query.table;
-  metadata.ngrams.assign(ngrams.begin(), ngrams.end());
-  metadata.filters = query.filters;
-  metadata.ngram_size = ngram_size;
-  metadata.kanji_ngram_size = kanji_ngram_size;
-  metadata.cross_boundary_ngrams = cross_boundary_ngrams;
-  metadata.has_not_terms = !query.not_terms.empty();
-  metadata.invalidate_on_any_text_change = invalidate_on_any_text_change;
-  metadata.access_count = 0;
-
-  // Encode outside serialize_mutex_: only the version check and registration need it.
-  auto payload = query_cache_->PreparePayload(result, query_cost_ms);
-  if (!payload.has_value()) {
-    return false;
-  }
-
-  // Serialize Insert with Clear/ClearTable so that we never end up with a key
-  // registered in InvalidationManager but not present in QueryCache (or vice
-  // versa). See serialize_mutex_ doc in cache_manager.h.
-  std::lock_guard<std::mutex> serialize_lock(serialize_mutex_);
-  if (!enabled_.load(std::memory_order_acquire)) {
-    return false;
-  }
-  const auto table_version_it = table_data_versions_.find(query.table);
-  const uint64_t current_table_version = table_data_versions_.end() == table_version_it
-                                             ? last_global_clear_version_
-                                             : std::max(last_global_clear_version_, table_version_it->second);
-  if (current_table_version != expected_data_version) {
-    query_cache_->IncrementInvalidationRejection();
-    return false;
-  }
-  metadata.data_version = expected_data_version;
-  metadata.entry_generation = next_entry_generation_.fetch_add(1, std::memory_order_relaxed) + 1;
-
-  // Insert into cache
-  const bool inserted = query_cache_->InsertPrepared(key, std::move(*payload), metadata, query_cost_ms);
-  if (inserted && after_query_cache_insert_hook_for_test_) {
-    try {
-      after_query_cache_insert_hook_for_test_();
-    } catch (...) {
-      query_cache_->EraseForAdmissionRollback(CacheEntryIdentity{key, metadata.entry_generation});
-      throw;
-    }
-  }
-
-  // Register with invalidation manager
-  if (inserted) {
-    const CacheEntryIdentity inserted_identity{key, metadata.entry_generation};
-    try {
-      invalidation_mgr_->RegisterCacheEntry(key, metadata);
-    } catch (...) {
-      // RegisterCacheEntry rolls back partial index updates. Remove the payload
-      // without invoking a second, out-of-order invalidation callback.
-      query_cache_->EraseForAdmissionRollback(inserted_identity);
-      throw;
-    }
-    return AdmitInsertedEntryLocked(inserted_identity);
-  }
-
-  return inserted;
-}
-
 bool CacheManager::AdmitInsertedEntryLocked(const CacheEntryIdentity& identity) {
   while (query_cache_->MemoryUsage() + invalidation_mgr_->MemoryUsage() + invalidation_queue_->MemoryUsage() >
          max_memory_bytes_) {
@@ -515,14 +400,13 @@ void CacheManager::Invalidate(const std::string& table_name, const std::string& 
   // setting registered in between is extracted inside Enqueue.
   const ChangedNgrams changed_ngrams = invalidation_queue_->PrecomputeChangedNgrams(table_name, old_text, new_text);
 
-  // Serialize the data-version update and synchronous pending/resident mark as
-  // one mutation boundary with pending insert commit. The queue worker never
-  // takes serialize_mutex_, so the worker remains independent of this lock.
+  // The synchronous pending/resident mark and a pending insert commit exclude
+  // each other. The queue worker never takes serialize_mutex_, so it stays
+  // independent of this lock.
   std::lock_guard<std::mutex> serialize_lock(serialize_mutex_);
   if (!enabled_.load(std::memory_order_acquire) || !invalidation_queue_) {
     return;
   }
-  table_data_versions_[table_name] = data_version_.fetch_add(1, std::memory_order_acq_rel) + 1;
 
   // Enqueue for asynchronous invalidation while the mutation boundary remains
   // closed; Enqueue performs the immediate registration mark synchronously.
@@ -534,12 +418,10 @@ void CacheManager::Clear() {
     return;
   }
 
-  // Serialize with Insert so that no key is added to InvalidationManager
+  // Serialize with inserts so that no key is added to InvalidationManager
   // between query_cache_->Clear() and invalidation_mgr_->Clear() that would
   // leave behind phantom metadata. See serialize_mutex_ doc in cache_manager.h.
   std::lock_guard<std::mutex> serialize_lock(serialize_mutex_);
-  last_global_clear_version_ = data_version_.fetch_add(1, std::memory_order_acq_rel) + 1;
-  table_data_versions_.clear();
 
   if (query_cache_) {
     // Clear() fires the eviction callbacks, which unregister every identity; the
@@ -556,10 +438,9 @@ void CacheManager::ClearTable(const std::string& table_name) {
     return;
   }
 
-  // Serialize with Insert; same rationale as Clear(). See serialize_mutex_
+  // Serialize with inserts; same rationale as Clear(). See serialize_mutex_
   // doc in cache_manager.h.
   std::lock_guard<std::mutex> serialize_lock(serialize_mutex_);
-  table_data_versions_[table_name] = data_version_.fetch_add(1, std::memory_order_acq_rel) + 1;
 
   if (query_cache_) {
     query_cache_->ClearTable(table_name);
@@ -660,12 +541,10 @@ void CacheManager::Disable() {
   // silently dropped, so we proactively flush rather than leave potentially
   // stale entries to be served on re-enable.
   // Run the same body as CacheManager::Clear() but bypass the enabled_ guard.
-  // We still take serialize_mutex_ to serialize against any in-flight Insert
-  // that already passed the enabled_ check before we flipped it. Insert()
+  // We still take serialize_mutex_ to serialize against any in-flight insert
+  // that already passed the enabled_ check before we flipped it. An insert
   // re-checks enabled_ after acquiring the same mutex, so a caller that was
   // queued behind this Clear exits without adding post-disable metadata.
-  last_global_clear_version_ = data_version_.fetch_add(1, std::memory_order_acq_rel) + 1;
-  table_data_versions_.clear();
   if (query_cache_) {
     query_cache_->Clear();
   }

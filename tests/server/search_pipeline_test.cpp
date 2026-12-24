@@ -37,6 +37,7 @@
 #include "query/synonym_dictionary.h"
 #include "server/server_types.h"
 #include "storage/document_store.h"
+#include "support/cache_insert.h"
 
 namespace mygramdb::server::search_pipeline {
 
@@ -3273,7 +3274,7 @@ TEST_F(FullPipelineCacheTest, CacheMissReasonStaleVsNotFound) {
   // Staleness detection must remove the resident key. Otherwise the next
   // completed search cannot be cached because QueryCache sees a duplicate.
   EXPECT_FALSE(cache_manager_->Lookup(cache_query).has_value());
-  EXPECT_TRUE(cache_manager_->Insert(cache_query, {999}, {"learning"}, 1.0, 2, 0, false));
+  EXPECT_TRUE(mygramdb::testing::InsertCacheEntry(*cache_manager_, cache_query, {999}, {"learning"}, 1.0, 2, 0, false));
 }
 
 // An entry a data change marked invalidated is reported as invalidated, the

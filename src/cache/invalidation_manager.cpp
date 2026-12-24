@@ -78,7 +78,6 @@ void InvalidationManager::RegisterCacheEntryUnlocked(const CacheEntryIdentity& i
   // Store minimal invalidation metadata (table + ngrams + ngram settings)
   InvalidationMetadata inv_meta;
   inv_meta.entry_generation = identity.generation;
-  inv_meta.data_version = metadata.data_version;
   inv_meta.table = std::move(metadata.table);
   inv_meta.ngrams = std::move(metadata.ngrams);
   inv_meta.ngram_size = metadata.ngram_size;
@@ -205,7 +204,6 @@ InvalidationManager::PendingRegistrationStatus InvalidationManager::CopyPendingC
   const auto& pending_metadata = metadata_it->second;
   metadata.key = identity.key;
   metadata.entry_generation = identity.generation;
-  metadata.data_version = pending_metadata.data_version;
   metadata.cache_discriminator = pending_metadata.pending_discriminator;
   metadata.table = pending_metadata.table;
   metadata.ngrams = pending_metadata.ngrams;
