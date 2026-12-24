@@ -868,12 +868,14 @@ TEST(DocumentStoreTest, PrimaryKeyDocIdOrderValidForMonotonicNumericKeys) {
   EXPECT_TRUE(store.IsPrimaryKeyDocIdOrderValid());
 }
 
-TEST(DocumentStoreTest, PrimaryKeyDocIdOrderInvalidatedByNonNumericKey) {
+TEST(DocumentStoreTest, PrimaryKeyDocIdOrderInvalidatedByIntegerAfterText) {
   DocumentStore store;
 
   ASSERT_TRUE(store.AddDocument("1").has_value());
   ASSERT_TRUE(store.AddDocument("pk2").has_value());
+  EXPECT_TRUE(store.IsPrimaryKeyDocIdOrderValid());
 
+  ASSERT_TRUE(store.AddDocument("2").has_value());
   EXPECT_FALSE(store.IsPrimaryKeyDocIdOrderValid());
 }
 
@@ -902,8 +904,8 @@ TEST(DocumentStoreTest, PrimaryKeyDocIdOrderKeptByRemoveAndResetByClear) {
   EXPECT_TRUE(store.RemoveDocument(*out_of_order));
   EXPECT_TRUE(store.IsPrimaryKeyDocIdOrderValid());
 
-  ASSERT_TRUE(store.AddDocument("3").has_value());
   ASSERT_TRUE(store.AddDocument("x").has_value());
+  ASSERT_TRUE(store.AddDocument("3").has_value());
   EXPECT_FALSE(store.IsPrimaryKeyDocIdOrderValid());
 
   store.Clear();

@@ -109,4 +109,14 @@ inline std::string MakePrimaryKeySortKey(std::string_view pk_str) {
   return padded.has_value() ? std::move(*padded) : std::string(pk_str);
 }
 
+/// Whether @p lhs comes before @p rhs in ascending primary-key order; keys of equal value do not.
+inline bool PrimaryKeyLess(std::string_view lhs, std::string_view rhs) {
+  const auto unsigned_lhs = mygram::utils::ParseNumeric<uint64_t>(lhs);
+  const auto unsigned_rhs = mygram::utils::ParseNumeric<uint64_t>(rhs);
+  if (unsigned_lhs.has_value() && unsigned_rhs.has_value()) {
+    return *unsigned_lhs < *unsigned_rhs;
+  }
+  return MakePrimaryKeySortKey(lhs) < MakePrimaryKeySortKey(rhs);
+}
+
 }  // namespace mygramdb::storage

@@ -9,7 +9,6 @@
 
 #include <algorithm>
 #include <cassert>
-#include <charconv>
 #include <cmath>
 #include <memory>
 #include <mutex>
@@ -21,6 +20,7 @@
 
 #include "storage/document_field_validation.h"
 #include "storage/filter_index.h"
+#include "storage/primary_key_order.h"
 #include "utils/fd_guard.h"
 #include "utils/structured_log.h"
 
@@ -29,20 +29,6 @@ namespace mygramdb::storage {
 using mygram::utils::ErrorCode;
 
 namespace {
-
-std::optional<uint64_t> ParseUnsignedPrimaryKey(std::string_view primary_key) {
-  if (primary_key.empty()) {
-    return std::nullopt;
-  }
-  uint64_t value = 0;
-  const char* begin = primary_key.data();
-  const char* end = begin + primary_key.size();
-  auto [ptr, ec] = std::from_chars(begin, end, value);
-  if (ec != std::errc{} || ptr != end) {
-    return std::nullopt;
-  }
-  return value;
-}
 
 template <typename TextMap>
 class StagedTextUpdate {
@@ -367,8 +353,8 @@ Expected<DocId, Error> DocumentStore::InsertDocumentLocked(std::string_view prim
     normalized_insert.Commit();
     original_insert.Commit();
     rollback_maps.Release();
-    CommitListingAdditionLocked(listing_addition);
     is_order_exception = !listing_addition.ordered_key.has_value();
+    CommitListingAdditionLocked(listing_addition);
     return doc_id;
   } catch (const std::exception& e) {
     log_failure(e.what());
@@ -641,14 +627,12 @@ bool DocumentStore::IsPrimaryKeyDocIdOrderValid() const {
 
 Expected<void, Error> DocumentStore::PrepareListingAdditionLocked(DocId doc_id, std::string_view primary_key,
                                                                   ListingAddition& addition) {
-  const auto numeric_primary_key = ParseUnsignedPrimaryKey(primary_key);
-  const bool in_order =
-      numeric_primary_key.has_value() && (!max_ordered_pk_.has_value() || *numeric_primary_key > *max_ordered_pk_);
+  const bool in_order = !max_ordered_pk_.has_value() || PrimaryKeyLess(*max_ordered_pk_, primary_key);
   if (auto staged = addition.live.PrepareAdd(live_docs_.get(), doc_id); !staged) {
     return staged;
   }
   if (in_order) {
-    addition.ordered_key = numeric_primary_key;
+    addition.ordered_key.emplace(primary_key);
     return {};
   }
   return addition.exception.PrepareAdd(pk_order_exceptions_.get(), doc_id);
@@ -658,7 +642,7 @@ void DocumentStore::CommitListingAdditionLocked(ListingAddition& addition) noexc
   addition.live.Commit();
   addition.exception.Commit();
   if (addition.ordered_key.has_value()) {
-    max_ordered_pk_ = addition.ordered_key;
+    max_ordered_pk_.swap(addition.ordered_key);
   }
 }
 
@@ -675,7 +659,10 @@ void DocumentStore::WarnOnPrimaryKeyOrderExceptionsLocked() {
       .Event("primary_key_order_exceptions_high")
       .Field("exceptions", exception_count)
       .Field("threshold", static_cast<uint64_t>(kPrimaryKeyOrderExceptionWarningThreshold))
-      .Field("hint", "primary-key ordered paging slows with this count; SYNC reassigns DocIDs in primary-key order")
+      .Field(
+          "hint",
+          "primary-key ordered paging slows with this count; SYNC removes exceptions of rows that arrived out of key "
+          "order, but not of keys the database orders differently from their bytes, such as mixed-case text")
       .Warn();
 }
 

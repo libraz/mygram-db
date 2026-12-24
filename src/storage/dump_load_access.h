@@ -77,7 +77,7 @@ struct DumpLoadAccess {
       // Swapped rather than moved so both stores keep valid (non-null) bitmaps.
       replacement.target_doc_store->live_docs_.swap(replacement.loaded_doc_store->live_docs_);
       replacement.target_doc_store->pk_order_exceptions_.swap(replacement.loaded_doc_store->pk_order_exceptions_);
-      replacement.target_doc_store->max_ordered_pk_ = replacement.loaded_doc_store->max_ordered_pk_;
+      replacement.target_doc_store->max_ordered_pk_.swap(replacement.loaded_doc_store->max_ordered_pk_);
       replacement.target_doc_store->pk_order_exception_warning_logged_ =
           replacement.loaded_doc_store->pk_order_exception_warning_logged_;
     }

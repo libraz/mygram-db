@@ -660,11 +660,11 @@ class DocumentStore {
   std::atomic<bool> store_texts_{true};
 
   // Derived from doc_id_to_pk_ and never persisted: live DocIDs, the primary-key
-  // order exceptions among them, the largest in-order numeric primary key, and
+  // order exceptions among them, the largest in-order primary key, and
   // whether the exception-count warning has been logged.
   mygram::utils::RoaringBitmapPtr live_docs_;
   mygram::utils::RoaringBitmapPtr pk_order_exceptions_;
-  std::optional<uint64_t> max_ordered_pk_;
+  std::optional<std::string> max_ordered_pk_;
   bool pk_order_exception_warning_logged_ = false;
 
   // Bitmap-based filter index for fast EQ/NE filter evaluation
@@ -701,7 +701,7 @@ class DocumentStore {
   struct ListingAddition {
     mygram::utils::RoaringStagedEdit live;
     mygram::utils::RoaringStagedEdit exception;
-    std::optional<uint64_t> ordered_key;  ///< Set when the document is in order
+    std::optional<std::string> ordered_key;  ///< Set when the document is in order
   };
 
   /// Allocate everything adding @p doc_id needs; the store is not changed.

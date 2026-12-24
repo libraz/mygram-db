@@ -10,6 +10,7 @@
 #include <atomic>
 #include <new>
 #include <optional>
+#include <random>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -85,21 +86,75 @@ TEST(DocumentStorePkOrderTest, ExceptionDefinitionFollowsLargestInOrderKey) {
   DocumentStore store;
   const DocId five = Add(store, "5");
   const DocId three = Add(store, "3");
-  const DocId text = Add(store, "x");
   const DocId empty = Add(store, "");
   const DocId padded_seven = Add(store, "007");
   const DocId seven = Add(store, "7");
   const DocId negative = Add(store, "-1");
   const DocId plus = Add(store, "+8");
   const DocId uint64_max = Add(store, "18446744073709551615");
-  const DocId overflow = Add(store, "18446744073709551616");
   const DocId after_max = Add(store, "9");
+  // Past the integer range a key is text, and this text sorts after every integer.
+  const DocId overflow = Add(store, "18446744073709551616");
+  const DocId text = Add(store, "x");
+  const DocId integer_after_text = Add(store, "18446744073709551614");
+  const DocId other_script = Add(store, "\xE6\x97\xA5\xE6\x9C\xAC");
+  const DocId latin_after_other_script = Add(store, "z");
 
-  EXPECT_EQ(Exceptions(store), (std::vector<DocId>{three, text, empty, seven, negative, plus, overflow, after_max}));
-  EXPECT_EQ(Live(store), (std::vector<DocId>{five, three, text, empty, padded_seven, seven, negative, plus, uint64_max,
-                                             overflow, after_max}));
+  EXPECT_EQ(Exceptions(store), (std::vector<DocId>{three, empty, seven, negative, plus, after_max, integer_after_text,
+                                                   latin_after_other_script}));
+  EXPECT_EQ(Live(store),
+            (std::vector<DocId>{five, three, empty, padded_seven, seven, negative, plus, uint64_max, after_max,
+                                overflow, text, integer_after_text, other_script, latin_after_other_script}));
   EXPECT_EQ(store.PrimaryKeyOrderExceptionCount(), 8U);
   EXPECT_FALSE(store.IsPrimaryKeyDocIdOrderValid());
+}
+
+TEST(DocumentStorePkOrderTest, KeysReadInTheirOwnOrderHaveNoExceptions) {
+  const std::vector<std::vector<std::string>> tables = {
+      {"-9223372036854775808", "-20", "-3", "0", "7", "10", "18446744073709551615"},
+      {"0b9c2f6e-1f0a-4c55-9d53-0a6f7f1f7a01", "3d0e7a10-52b1-4a8e-8c1c-6b1f0e4d2c3b",
+       "9a4f1f52-0e3c-47d4-b8f6-1d2c3b4a5968", "f81d4fae-7dec-41d0-a765-00a0c91e6bf6"},
+      {"", "A1", "B2", "a1", "b2", "\xC3\xA9"},
+  };
+  for (const auto& keys : tables) {
+    DocumentStore store;
+    for (const auto& key : keys) {
+      Add(store, key);
+    }
+    EXPECT_TRUE(Exceptions(store).empty()) << keys.front() << " .. " << keys.back();
+  }
+}
+
+TEST(DocumentStorePkOrderTest, UnsignedKeysAreComparedByValue) {
+  std::mt19937_64 random(1);
+  DocumentStore store;
+  std::vector<DocId> expected;
+  std::optional<uint64_t> largest;
+  for (int i = 0; i < 5000; ++i) {
+    // Every length from one digit to twenty, with an occasional zero-padded key
+    const uint64_t value = random() >> (63 - (static_cast<unsigned>(i) / 80));
+    const std::string padding(random() % 8 == 0 ? 2 : 0, '0');
+    const size_t size_before = store.Size();
+    auto doc_id = store.AddDocument(padding + std::to_string(value));
+    ASSERT_TRUE(doc_id.has_value());
+    if (store.Size() == size_before) {
+      continue;  // duplicate key
+    }
+    if (largest.has_value() && value <= *largest) {
+      expected.push_back(*doc_id);
+    } else {
+      largest = value;
+    }
+  }
+  EXPECT_EQ(Exceptions(store), expected);
+}
+
+TEST(DocumentStorePkOrderTest, KeysInACaseInsensitiveOrderKeepExceptions) {
+  DocumentStore store;
+  Add(store, "apple");
+  const DocId banana = Add(store, "Banana");
+  Add(store, "cherry");
+  EXPECT_EQ(Exceptions(store), (std::vector<DocId>{banana}));
 }
 
 TEST(DocumentStorePkOrderTest, DuplicatePrimaryKeyChangesNothing) {
@@ -177,7 +232,7 @@ TEST(DocumentStorePkOrderTest, LoadRecomputesInDocIdOrder) {
   Add(source, "10");
   const DocId twenty = Add(source, "20");
   Add(source, "15");
-  const DocId text = Add(source, "abc");
+  const DocId text = Add(source, "+1");
   Add(source, "30");
   ASSERT_TRUE(source.RemoveDocument(twenty));
 

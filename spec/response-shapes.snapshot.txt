@@ -1260,7 +1260,7 @@
 < after_not: 3\r
 < after_filters: 3\r
 < final: 1\r
-< optimization: size-based term ordering\r
+< optimization: Index GetTopN (streaming intersection + DESC + limit)\r
 < sort: id DESC (default)\r
 < limit: 1\r
 < cache: miss\r
