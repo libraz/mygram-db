@@ -285,6 +285,27 @@ TEST(ResultSorterPrimaryKeyPageTest, MissingExceptionKeyReturnsNullopt) {
   EXPECT_FALSE(from_bitmap->has_value());
 }
 
+TEST(ResultSorterPrimaryKeyPageTest, MissingKeyAmongOtherExceptionsReturnsNullopt) {
+  DocumentStore store;
+  const DocId ordered = *store.AddDocument("5");
+  const DocId kept = *store.AddDocument("4");
+  const DocId removed = *store.AddDocument("3");
+  auto exceptions = store.SnapshotPrimaryKeyOrderExceptions();
+  ASSERT_TRUE(exceptions.has_value());
+  ASSERT_EQ(Cardinality(*exceptions), 2U);
+  ASSERT_TRUE(store.RemoveDocument(removed));
+  const std::vector<DocId> matches = {ordered, kept, removed};
+
+  for (bool descending : {true, false}) {
+    for (uint32_t limit : {1U, 10U}) {
+      SCOPED_TRACE(::testing::Message() << "descending=" << descending << " limit=" << limit);
+      auto page = ResultSorter::PrimaryKeyOrderPage(matches, **exceptions, store, descending, 0, limit);
+      ASSERT_TRUE(page.has_value());
+      EXPECT_FALSE(page->has_value());
+    }
+  }
+}
+
 TEST(ResultSorterPrimaryKeyPageTest, MissingOrderedKeyReturnsNullopt) {
   DocumentStore store;
   const DocId removed = *store.AddDocument("1");
