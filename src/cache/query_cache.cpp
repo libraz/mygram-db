@@ -488,6 +488,7 @@ void QueryCache::Clear() {
 void QueryCache::ClearTable(const std::string& table) {
   // collect evicted keys under the lock, fire callbacks after.
   std::vector<CacheEntryIdentity> evicted_entries;
+  const auto report_evicted = mygramdb::utils::ScopeGuard([&]() { FireEvictionCallback(evicted_entries); });
   {
     std::unique_lock lock(mutex_);
 
@@ -514,8 +515,6 @@ void QueryCache::ClearTable(const std::string& table) {
     // bulk-operation accounting.
     stats_.forced_clears.fetch_add(1, std::memory_order_relaxed);
   }
-
-  FireEvictionCallback(evicted_entries);
 }
 
 bool QueryCache::CorruptEntryForTest(const CacheKey& key) {
@@ -773,6 +772,7 @@ void QueryCache::RefreshLRU() {
   // collect evicted keys under the main lock and fire the
   // eviction callback after we release it.
   std::vector<CacheEntryIdentity> evicted_entries;
+  const auto report_evicted = mygramdb::utils::ScopeGuard([&]() { FireEvictionCallback(evicted_entries); });
   {
     std::unique_lock lock(mutex_);
 
@@ -869,8 +869,6 @@ void QueryCache::RefreshLRU() {
     // without updating stats_.
     stats_.current_memory_bytes.store(total_memory_bytes_, std::memory_order_relaxed);
   }
-
-  FireEvictionCallback(evicted_entries);
 }
 
 void QueryCache::FireEvictionCallback(const std::vector<CacheEntryIdentity>& entries) {

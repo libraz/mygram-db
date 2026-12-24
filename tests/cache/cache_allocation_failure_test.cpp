@@ -45,11 +45,12 @@ void* operator new(std::size_t size) {
   return memory;
 }
 
-void operator delete(void* memory) noexcept {
+// Not inlined: GCC would see free() on a pointer from operator new and warn of a mismatch.
+[[gnu::noinline]] void operator delete(void* memory) noexcept {
   std::free(memory);
 }
 
-void operator delete(void* memory, std::size_t /*size*/) noexcept {
+[[gnu::noinline]] void operator delete(void* memory, std::size_t /*size*/) noexcept {
   std::free(memory);
 }
 // NOLINTEND(cppcoreguidelines-no-malloc,cppcoreguidelines-owning-memory)
@@ -316,6 +317,50 @@ TEST(CacheAllocationFailureTest, AnEntryStaysInTheLruListWhenAMaintenancePassFai
     reached = RunWithFailingAllocation(failing, [&] { cache.RefreshLRUForTesting(); });
     EXPECT_EQ(cache.EvictBatch(std::nullopt), kEntries) << "an entry the list has lost can never be evicted";
   }
+}
+
+TEST(CacheAllocationFailureTest, EveryClearedEntryIsReportedWhenATableClearFails) {
+  constexpr size_t kEntries = 9;
+  int64_t failing = 0;
+  size_t cut_short = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    QueryCache cache(1024 * 1024, 0.0, 0, true, 1, /*start_background_worker=*/false);
+    size_t reported = 0;
+    cache.SetEvictionCallback(
+        [&reported](const std::vector<CacheEntryIdentity>& entries) { reported += entries.size(); });
+    for (uint64_t id = 1; id <= kEntries; ++id) {
+      ASSERT_TRUE(cache.Insert(CacheKeyGenerator::Generate(std::to_string(id)), {1, 2, 3}, PostsMetadata(id), 10.0));
+    }
+    reached = RunWithFailingAllocation(failing, [&] { cache.ClearTable("posts"); });
+    const size_t left = cache.GetStatistics().current_entries;
+    EXPECT_EQ(reported, kEntries - left) << "a cleared entry keeps its registration";
+    cut_short += left > 0 && left < kEntries ? 1 : 0;
+  }
+  EXPECT_GT(cut_short, 0U) << "no clear failed after its first removal";
+}
+
+TEST(CacheAllocationFailureTest, EveryPurgedEntryIsReportedWhenAMaintenancePassFails) {
+  constexpr size_t kEntries = 8;
+  int64_t failing = 0;
+  size_t cut_short = 0;
+  for (bool reached = true; reached; ++failing) {
+    SCOPED_TRACE(failing);
+    QueryCache cache(1024 * 1024, 0.0, 0, true, 1, /*start_background_worker=*/false);
+    size_t reported = 0;
+    cache.SetEvictionCallback(
+        [&reported](const std::vector<CacheEntryIdentity>& entries) { reported += entries.size(); });
+    for (uint64_t id = 1; id <= kEntries; ++id) {
+      const CacheKey key = CacheKeyGenerator::Generate(std::to_string(id));
+      ASSERT_TRUE(cache.Insert(key, {1, 2, 3}, PostsMetadata(id), 10.0));
+      ASSERT_TRUE(cache.MarkInvalidated(CacheEntryIdentity{key, id}));
+    }
+    reached = RunWithFailingAllocation(failing, [&] { cache.RefreshLRUForTesting(); });
+    const size_t left = cache.GetStatistics().current_entries;
+    EXPECT_EQ(reported, kEntries - left) << "a purged entry keeps its registration";
+    cut_short += left > 0 && left < kEntries ? 1 : 0;
+  }
+  EXPECT_GT(cut_short, 0U) << "no pass failed after its first removal";
 }
 
 }  // namespace mygramdb::cache
