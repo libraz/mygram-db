@@ -18,6 +18,7 @@
 #include "server/replication_pause_counter.h"
 #include "server/response_formatter.h"
 #include "utils/fd_guard.h"
+#include "utils/log_or_drop.h"
 #include "utils/memory_utils.h"
 #include "utils/structured_log.h"
 #include "utils/writer_turn_mutex.h"
@@ -67,6 +68,20 @@ std::optional<config::Config> SyncOperationManager::GetCurrentConfigSnapshot() c
   return std::nullopt;
 }
 
+namespace {
+
+/// Joins in every case: a thread left joinable ends the process when its owner is destroyed.
+void JoinSyncThread(const std::string& table_name, std::thread& thread) {
+  if (mygram::utils::IsDebugLogEnabled()) {
+    mygram::utils::LogOrDrop([&] {
+      mygram::utils::StructuredLog().Event("sync_thread_joining").Field(log_fields::kFieldTable, table_name).Debug();
+    });
+  }
+  thread.join();
+}
+
+}  // namespace
+
 SyncOperationManager::~SyncOperationManager() {
   RequestShutdown();
   WaitForCompletion(kDefaultSyncWaitTimeoutSec);
@@ -85,8 +100,7 @@ SyncOperationManager::~SyncOperationManager() {
   // Join threads WITHOUT holding sync_mutex_
   for (auto& [table_name, thread] : threads_to_join) {
     if (thread.joinable()) {
-      mygram::utils::StructuredLog().Event("sync_thread_joining").Field(log_fields::kFieldTable, table_name).Debug();
-      thread.join();
+      JoinSyncThread(table_name, thread);
     }
   }
 }
@@ -452,20 +466,21 @@ void SyncOperationManager::RequestShutdown() {
 
   // Interrupt every SYNC that is connecting or loading
   std::lock_guard<std::mutex> lock(loaders_mutex_);
-  std::vector<std::string> interrupted;
+  const auto interrupt = [this](const std::string& table_name) {
+    mygram::utils::LogOrDrop([&table_name] {
+      mygram::utils::StructuredLog()
+          .Event("sync_cancelling")
+          .Field(log_fields::kFieldTable, table_name)
+          .Field("reason", "shutdown_requested")
+          .Info();
+    });
+    InterruptSourceLocked(table_name);
+  };
   for (const auto& [table_name, transport] : connecting_transports_) {
-    interrupted.push_back(table_name);
+    interrupt(table_name);
   }
   for (const auto& [table_name, loader] : active_loaders_) {
-    interrupted.push_back(table_name);
-  }
-  for (const auto& table_name : interrupted) {
-    mygram::utils::StructuredLog()
-        .Event("sync_cancelling")
-        .Field(log_fields::kFieldTable, table_name)
-        .Field("reason", "shutdown_requested")
-        .Info();
-    InterruptSourceLocked(table_name);
+    interrupt(table_name);
   }
 }
 
@@ -481,32 +496,34 @@ bool SyncOperationManager::WaitForCompletion(int timeout_sec) {
         if (syncing_tables_.empty()) {
           break;
         }
-        mygram::utils::StructuredLog()
-            .Event("wait_all_sync_complete_timeout")
-            .Field("timeout_sec", static_cast<uint64_t>(timeout_sec))
-            .Warn();
+        mygram::utils::LogOrDrop([&] {
+          mygram::utils::StructuredLog()
+              .Event("wait_all_sync_complete_timeout")
+              .Field("timeout_sec", static_cast<uint64_t>(timeout_sec))
+              .Warn();
+        });
         return false;
       }
     }
   }
 
-  std::unordered_map<std::string, std::thread> completed_threads;
-  {
-    std::lock_guard<std::mutex> sync_lock(sync_mutex_);
-    std::lock_guard<std::mutex> tables_lock(syncing_tables_mutex_);
-    for (auto iter = sync_threads_.begin(); iter != sync_threads_.end();) {
-      if (syncing_tables_.find(iter->first) == syncing_tables_.end() && iter->second.joinable()) {
-        completed_threads.emplace(iter->first, std::move(iter->second));
-        iter = sync_threads_.erase(iter);
-      } else {
-        ++iter;
+  // Each thread is moved together with its map node, which allocates nothing.
+  while (true) {
+    decltype(sync_threads_)::node_type completed;
+    {
+      std::lock_guard<std::mutex> sync_lock(sync_mutex_);
+      std::lock_guard<std::mutex> tables_lock(syncing_tables_mutex_);
+      for (auto iter = sync_threads_.begin(); iter != sync_threads_.end(); ++iter) {
+        if (syncing_tables_.find(iter->first) == syncing_tables_.end() && iter->second.joinable()) {
+          completed = sync_threads_.extract(iter);
+          break;
+        }
       }
     }
-  }
-
-  for (auto& [table_name, thread] : completed_threads) {
-    mygram::utils::StructuredLog().Event("sync_thread_joining").Field(log_fields::kFieldTable, table_name).Debug();
-    thread.join();
+    if (completed.empty()) {
+      break;
+    }
+    JoinSyncThread(completed.key(), completed.mapped());
   }
 
   return true;
@@ -523,15 +540,12 @@ void SyncOperationManager::WaitForCompletion() {
   {
     std::lock_guard<std::mutex> sync_lock(sync_mutex_);
     std::lock_guard<std::mutex> tables_lock(syncing_tables_mutex_);
-    for (auto iter = sync_threads_.begin(); iter != sync_threads_.end();) {
-      if (iter->second.joinable()) {
-        completed_threads.emplace(iter->first, std::move(iter->second));
-      }
-      iter = sync_threads_.erase(iter);
-    }
+    completed_threads.swap(sync_threads_);
   }
-  for (auto& entry : completed_threads) {
-    entry.second.join();
+  for (auto& [table_name, thread] : completed_threads) {
+    if (thread.joinable()) {
+      thread.join();
+    }
   }
 }
 

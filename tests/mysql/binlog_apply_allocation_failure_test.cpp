@@ -1167,6 +1167,102 @@ TEST_F(SyncWorkerAllocationFailureTest, APositionThatCannotBeRestoredIsReported)
 }
 
 /**
+ * @brief Stopping the SYNC workers needs no memory: every worker is interrupted and joined
+ */
+class SyncShutdownAllocationFailureTest : public SyncWorkerAllocationFailureTest {
+ protected:
+  void SetUp() override {
+    SyncWorkerAllocationFailureTest::SetUp();
+    manager_ = std::make_unique<server::SyncOperationManager>(tables_, &config_, nullptr);
+  }
+
+  void TearDown() override {
+    EndMemoryGone();
+    spdlog::set_level(level_);
+  }
+
+  /// A worker that has published its result and is still on its way out.
+  void InstallFinishingWorker() {
+    manager_->InstallSyncThreadForTest(table_.name, std::thread([this] {
+                                         std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                                         worker_ended_ = true;
+                                       }));
+    manager_->ClearSyncingTableForTest(table_.name);
+  }
+
+  const spdlog::level::level_enum level_ = spdlog::get_level();
+  std::atomic<bool> worker_ended_{false};
+  std::unique_ptr<server::SyncOperationManager> manager_;
+};
+
+TEST_F(SyncShutdownAllocationFailureTest, WaitingJoinsTheWorker) {
+  InstallFinishingWorker();
+  BeginMemoryGone();
+  const bool completed = manager_->WaitForCompletion(/*timeout_sec=*/20);
+  EndMemoryGone();
+  EXPECT_TRUE(completed);
+  EXPECT_TRUE(worker_ended_);
+}
+
+TEST_F(SyncShutdownAllocationFailureTest, WaitingWithoutADeadlineJoinsTheWorker) {
+  InstallFinishingWorker();
+  BeginMemoryGone();
+  manager_->WaitForCompletion();
+  EndMemoryGone();
+  EXPECT_TRUE(worker_ended_);
+}
+
+TEST_F(SyncShutdownAllocationFailureTest, DestroyingTheManagerJoinsTheWorker) {
+  InstallFinishingWorker();
+  BeginMemoryGone();
+  manager_.reset();
+  EndMemoryGone();
+  EXPECT_TRUE(worker_ended_);
+}
+
+TEST_F(SyncShutdownAllocationFailureTest, DestroyingTheManagerJoinsTheWorkerAtDebugLevel) {
+  spdlog::set_level(spdlog::level::debug);
+  InstallFinishingWorker();
+  BeginMemoryGone();
+  manager_.reset();
+  EndMemoryGone();
+  EXPECT_TRUE(worker_ended_);
+}
+
+TEST_F(SyncShutdownAllocationFailureTest, AWaitThatTimesOutSaysSo) {
+  manager_->InstallSyncThreadForTest(table_.name, std::thread([] {}));
+  BeginMemoryGone();
+  const bool completed = manager_->WaitForCompletion(/*timeout_sec=*/0);
+  EndMemoryGone();
+  EXPECT_FALSE(completed);
+  manager_->ClearSyncingTableForTest(table_.name);
+}
+
+/// The source stops answering while the worker connects, so only the interrupt ends the SYNC.
+TEST_F(SyncShutdownAllocationFailureTest, AShutdownInterruptsTheWorker) {
+  mygramdb::mysql::testing::FakeMysqlServer::Session silent;
+  silent.unanswered = "sql_mode";
+  mygramdb::mysql::testing::FakeMysqlServer source({silent});
+  UseSource(source);
+  ASSERT_TRUE(manager_->StartSync(table_.name));
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  const auto waits_for_the_source = [&source] {
+    const auto statements = source.statements();
+    return !statements.empty() && statements.back().find("sql_mode") != std::string::npos;
+  };
+  while (!waits_for_the_source() && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_TRUE(waits_for_the_source());
+  BeginMemoryGone();
+  manager_->RequestShutdown();
+  EndMemoryGone();
+  EXPECT_TRUE(manager_->WaitForCompletion(/*timeout_sec=*/20));
+  const std::string status = manager_->GetSyncStatus();
+  EXPECT_NE(status.find("status=CANCELLED"), std::string::npos) << status;
+}
+
+/**
  * @brief A reader thread that has no memory left stops replication, not the process
  */
 class ReaderThreadAllocationFailureTest : public BinlogReaderFixture {
