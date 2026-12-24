@@ -312,6 +312,21 @@ sum, and an `IS NULL` / `IS NOT NULL` condition contributes its column name only
 
 ## 8. Search-family commands
 
+### Searches while the table changes
+
+`SEARCH`, `COUNT`, `GET` and `FACET` read a table while other readers do; a replicated row change needs
+the table alone. Neither side can hold the other off for good (`kTableGenerationLimits` in
+`src/server/server_types.h`):
+
+- A row change competes with the readers for at most 5 ms. Then new readers wait, and it proceeds when
+  the readers already inside are done.
+- A reader held off this way waits until the readers inside are done, for at most 10 ms of row changes,
+  and for the change in progress at that moment. That one can take longer than 10 ms: `TRUNCATE`,
+  `ALTER TABLE` and `CREATE TABLE`, and an update or delete of a row whose text the server does not have.
+
+These bounds hold at the lock; the time a thread then waits for a processor comes on top. The commands
+do not wait for a `DUMP LOAD` or a `SYNC`: they are refused with 6028 or 6029 (section 8.1).
+
 ### 8.1 `SEARCH`
 
 ```
