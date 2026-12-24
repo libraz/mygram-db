@@ -14,6 +14,7 @@
 
 #include <array>
 #include <cstddef>
+#include <functional>
 #include <map>
 #include <memory>
 #include <nlohmann/json.hpp>
@@ -514,35 +515,6 @@ TEST_F(HttpTcpConsistencyTest, QuotedBooleanKeywordPhraseMatches) {
   EXPECT_EQ(http_count, tcp_count) << "tcp_response=" << tcp_response << " http_body=" << http_res->body;
 }
 
-TEST_F(HttpTcpConsistencyTest, SearchLargeResultTopNOrderAndLimitMatches) {
-  for (int i = 0; i < 80; ++i) {
-    auto id = table_ctx_.doc_store->AddDocument("bulk_" + std::to_string(i), {});
-    ASSERT_TRUE(id);
-    table_ctx_.index->AddDocument(*id, "bulk indexed topic");
-  }
-
-  auto tcp_response = SendTcpRequest(tcp_port_, "SEARCH app.articles bulk LIMIT 5");
-  ASSERT_FALSE(tcp_response.empty()) << "TCP server returned empty response";
-  auto tcp_primary_keys = ParseTcpSearchPrimaryKeys(tcp_response);
-  ASSERT_EQ(tcp_primary_keys.size(), 5U) << "tcp_response=" << tcp_response;
-
-  httplib::Client http_client("http://127.0.0.1:" + std::to_string(http_port_));
-  json req_body;
-  req_body["q"] = "bulk";
-  req_body["limit"] = 5;
-  auto http_res = http_client.Post("/tables/app.articles/search", req_body.dump(), "application/json");
-  ASSERT_TRUE(http_res != nullptr) << "HTTP request returned null";
-  ASSERT_EQ(http_res->status, 200) << "HTTP body: " << http_res->body;
-
-  json http_body = json::parse(http_res->body);
-  EXPECT_EQ(http_body["count"].get<size_t>(), 80u);
-  ASSERT_EQ(http_body["results"].size(), 5U);
-  for (size_t i = 0; i < tcp_primary_keys.size(); ++i) {
-    EXPECT_EQ(http_body["results"][i]["primary_key"].get<std::string>(), tcp_primary_keys[i])
-        << "tcp_response=" << tcp_response << " http_body=" << http_res->body;
-  }
-}
-
 TEST_F(HttpTcpConsistencyTest, FuzzySearchPreservesResultsAcrossTcpAndHttp) {
   auto tcp_response = SendTcpRequest(tcp_port_, "SEARCH app.articles machime FUZZY 1 LIMIT 1");
   ASSERT_FALSE(tcp_response.empty()) << "TCP server returned empty response";
@@ -902,6 +874,87 @@ TEST_F(HttpTcpAlternatePrimaryKeyTest, PrimaryKeyShorthandMatchesTheTcpForm) {
   ASSERT_TRUE(http_response);
   ASSERT_EQ(http_response->status, 200) << http_response->body;
   EXPECT_EQ(HttpSearchPrimaryKeys(http_response->body), tcp_primary_keys) << http_response->body;
+}
+
+// A page much smaller than its result set. Keys that arrive in primary-key
+// order let the page be sliced from the result; any other order sorts it.
+class HttpTcpSmallPageTest : public ::testing::Test {
+ protected:
+  static constexpr int kDocumentCount = 80;
+
+  /// Serve kDocumentCount matching documents whose keys arrive as @p make_key(0), @p make_key(1), ...
+  void Serve(const std::function<std::string(int)>& make_key) {
+    mygramdb::test::SkipIfSocketCreationBlocked();
+    if (IsSkipped()) {
+      return;
+    }
+    auto index = std::make_unique<index::Index>(2);
+    auto doc_store = std::make_unique<storage::DocumentStore>();
+    for (int i = 0; i < kDocumentCount; ++i) {
+      auto doc_id = doc_store->AddDocument(make_key(i), {});
+      ASSERT_TRUE(doc_id.has_value());
+      index->AddDocument(*doc_id, "bulk indexed topic");
+    }
+
+    table_ctx_.name = "articles";
+    table_ctx_.config.name = "articles";
+    table_ctx_.config.database = "app";
+    table_ctx_.config.ngram_size = 2;
+    table_ctx_.config.primary_key = "id";
+    table_ctx_.index = std::move(index);
+    table_ctx_.doc_store = std::move(doc_store);
+    table_contexts_["app.articles"] = &table_ctx_;
+
+    config_ = std::make_unique<config::Config>();
+    config_->tables.push_back(table_ctx_.config);
+
+    ASSERT_TRUE(StartSurfacePair(table_contexts_, *config_, tcp_server_, http_server_, tcp_port_, http_port_));
+  }
+
+  void ExpectFirstPage(const std::string& order, const std::vector<std::string>& expected) {
+    SCOPED_TRACE(order);
+    const auto tcp_response = SendTcpRequest(tcp_port_, "SEARCH app.articles bulk SORT " + order + " LIMIT 5");
+    ASSERT_EQ(ParseTcpCount(tcp_response, "RESULTS"), static_cast<size_t>(kDocumentCount)) << tcp_response;
+    EXPECT_EQ(ParseTcpSearchPrimaryKeys(tcp_response), expected) << tcp_response;
+
+    httplib::Client client("127.0.0.1", http_port_);
+    const json request = {{"q", "bulk"}, {"limit", 5}, {"sort", {{"order", order}}}};
+    auto http_response = client.Post("/tables/app.articles/search", request.dump(), "application/json");
+    ASSERT_TRUE(http_response);
+    ASSERT_EQ(http_response->status, 200) << http_response->body;
+    EXPECT_EQ(json::parse(http_response->body)["count"].get<size_t>(), static_cast<size_t>(kDocumentCount));
+    EXPECT_EQ(HttpSearchPrimaryKeys(http_response->body), expected) << http_response->body;
+  }
+
+  void TearDown() override { StopSurfacePair(tcp_server_.get(), http_server_.get()); }
+
+  TableContext table_ctx_;
+  std::unordered_map<std::string, TableContext*> table_contexts_;
+  std::unique_ptr<config::Config> config_;
+  std::unique_ptr<TcpServer> tcp_server_;
+  std::unique_ptr<HttpServer> http_server_;
+  uint16_t tcp_port_ = 0;
+  uint16_t http_port_ = 0;
+};
+
+TEST_F(HttpTcpSmallPageTest, SlicedPageMatchesWhenKeysArriveInOrder) {
+  Serve([](int i) { return (i < 10 ? "bulk_0" : "bulk_") + std::to_string(i); });
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_TRUE(table_ctx_.doc_store->IsPrimaryKeyDocIdOrderValid()) << "the page would be sorted instead of sliced";
+  ExpectFirstPage("DESC", {"bulk_79", "bulk_78", "bulk_77", "bulk_76", "bulk_75"});
+  ExpectFirstPage("ASC", {"bulk_00", "bulk_01", "bulk_02", "bulk_03", "bulk_04"});
+}
+
+TEST_F(HttpTcpSmallPageTest, SortedPageMatchesWhenKeysArriveOutOfOrder) {
+  Serve([](int i) { return "bulk_" + std::to_string(i); });
+  if (IsSkipped() || HasFatalFailure()) {
+    return;
+  }
+  ASSERT_FALSE(table_ctx_.doc_store->IsPrimaryKeyDocIdOrderValid()) << "the page would be sliced instead of sorted";
+  ExpectFirstPage("DESC", {"bulk_9", "bulk_8", "bulk_79", "bulk_78", "bulk_77"});
+  ExpectFirstPage("ASC", {"bulk_0", "bulk_1", "bulk_10", "bulk_11", "bulk_12"});
 }
 
 // api.max_query_length is documented in characters, so the same query must be
