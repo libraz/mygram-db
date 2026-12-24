@@ -15,6 +15,9 @@
 #include <chrono>
 #include <cstdlib>
 #include <future>
+#include <mutex>
+#include <shared_mutex>
+#include <stdexcept>
 #include <thread>
 
 #include "query/query_parser.h"
@@ -233,6 +236,47 @@ TEST_F(SyncHandlerTest, AnEmptyTableNameIsNotAnOmittedOne) {
   EXPECT_EQ(dispatcher.Dispatch("SYNC STOP", conn_ctx), "OK SYNC CANCELLATION REQUESTED count=1");
   release.set_value();
   EXPECT_TRUE(sync_mgr.WaitForCompletion(/*timeout_sec=*/20));
+}
+
+TEST_F(SyncHandlerTest, StartingASyncLeavesTheTableLockFree) {
+  SyncOperationManager sync_mgr(table_contexts_, config_.get(), nullptr);
+  TableCatalog catalog(table_contexts_);
+
+  // StartSync asks for the configuration first, then its worker does; failing the worker there ends the SYNC.
+  std::atomic<int> config_requests{0};
+  std::atomic<bool> lock_was_free{false};
+  sync_mgr.SetCurrentConfigProvider([&]() -> config::Config {
+    if (config_requests.fetch_add(1) > 0) {
+      throw std::runtime_error("no configuration for the worker");
+    }
+    lock_was_free =
+        std::async(std::launch::async, [&] {
+          return std::unique_lock<std::shared_mutex>(*table_ctx_->generation_mutex, std::try_to_lock).owns_lock();
+        }).get();
+    return *config_;
+  });
+
+  std::atomic<bool> dump_load{false};
+  std::atomic<bool> dump_save{false};
+  std::atomic<bool> optimization{false};
+  std::atomic<bool> replication_paused{false};
+  auto ctx = mygramdb::testing::MakeHandlerContext(*stats_, config_.get(), "/tmp/test", dump_load, dump_save,
+                                                   optimization, replication_paused);
+  ctx.table_catalog = &catalog;
+  ctx.sync_manager = &sync_mgr;
+  auto handler = SyncHandler::Create(ctx, &sync_mgr);
+  ASSERT_TRUE(handler) << handler.error().to_string();
+
+  query::QueryParser parser;
+  auto query = parser.Parse("SYNC test_table");
+  ASSERT_TRUE(query);
+  ConnectionContext conn_ctx;
+  const std::string response = (*handler)->Handle(*query, conn_ctx);
+  sync_mgr.WaitForCompletion();
+
+  EXPECT_NE(response.find("SYNC STARTED table=test_table"), std::string::npos) << response;
+  EXPECT_EQ(config_requests.load(), 2);
+  EXPECT_TRUE(lock_was_free.load()) << "a writer of the table has to wait for StartSync";
 }
 
 TEST_F(SyncHandlerTest, SyncRejectedWhileOptimizeInProgress) {

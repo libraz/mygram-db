@@ -51,6 +51,8 @@ std::string SyncHandler::HandleSync(const query::Query& query) {
     return ResponseFormatter::FormatError("Cannot start SYNC while OPTIMIZE is in progress",
                                           mygram::utils::ErrorCode::kServerBusy);
   }
+  // StartSync joins the table's previous SYNC thread, which takes this lock exclusively.
+  table_context->generation_lock.unlock();
   auto result = sync_manager_->StartSync(*resolved);
   if (!result) {
     return ResponseFormatter::FormatError(result.error());
