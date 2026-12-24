@@ -75,11 +75,6 @@ namespace {
 /// repeated short-term queries rescan the whole corpus every time.
 bool ContainsEmptyPostingTerm(const std::vector<SearchTermInfo>& term_infos, bool invalidate_on_any_text_change) {
   return std::any_of(term_infos.begin(), term_infos.end(), [&](const SearchTermInfo& term_info) {
-    // NOT-term infos are registered for cache invalidation only; an empty
-    // posting list is their normal state and must not block caching.
-    if (term_info.is_not_term) {
-      return false;
-    }
     if (term_info.ngrams.empty()) {
       return term_info.normalized_term.empty() || !invalidate_on_any_text_change;
     }
@@ -541,9 +536,6 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
     not_term_infos = GenerateTermInfoNgrams(query.not_terms, params.current_index, params.ngram_size,
                                             params.kanji_ngram_size, cross_boundary);
   }
-  for (auto& not_term_info : not_term_infos) {
-    not_term_info.is_not_term = true;
-  }
   std::vector<SynonymTermGroup> synonym_groups;
   std::vector<SynonymTermGroup> not_synonym_groups;
   std::vector<SearchTermInfo> cache_registration_infos;
@@ -682,160 +674,63 @@ Expected<FullPipelineOutput, Error> ExecuteTextPipeline(const query::Query& quer
         0.0, std::chrono::duration<double, std::milli>(end_time - query_work_start).count() - cache_admission_ms);
   };
 
-  if (boolean_path) {
-    auto pipeline_result = ExecuteWithBooleanAst(
-        query, *boolean_ast, params.current_index, params.current_doc_store, params.full_config,
-        synonym_path ? FlattenSynonymVariants(synonym_groups) : verify_terms_for_mode, params.ngram_size,
-        params.kanji_ngram_size, cross_boundary, query.fuzzy_max_distance, expansion_synonyms, &term_info_lookup);
-
-    if (!fuzzy_path && !synonym_path && pipeline_result.results.empty() &&
-        // The boolean path always inserts with invalidation on any text change.
-        ContainsEmptyPostingTerm(output.term_infos, /*invalidate_on_any_text_change=*/true)) {
-      pipeline_result.empty_term_detected = true;
+  // Takes over what an execution path found and caches it. An early exit is not cached: a posting list that
+  // is empty now may be filled before the next query, and the empty entry would hide its documents.
+  const auto finish = [&](SearchPipelineResult executed) {
+    output.empty_term_detected = executed.empty_term_detected;
+    output.total_candidates = executed.total_candidates;
+    output.after_intersection = executed.after_intersection;
+    output.after_not = executed.after_not;
+    output.after_filters = executed.after_filters;
+    if (!executed.empty_term_detected) {
+      output.results = std::move(executed.results);
     }
-
-    output.empty_term_detected = pipeline_result.empty_term_detected;
-    output.total_candidates = pipeline_result.total_candidates;
-    output.after_intersection = pipeline_result.after_intersection;
-    output.after_not = pipeline_result.after_not;
-    output.after_filters = pipeline_result.after_filters;
-    if (pipeline_result.empty_term_detected) {
-      output.results.clear();
-    } else {
-      output.results = std::move(pipeline_result.results);
-    }
-
-    auto end_time = std::chrono::high_resolution_clock::now();
-    output.query_time_ms = query_cost_ms_at(end_time);
-
-    if (!output.empty_term_detected) {
-      auto cache_term_infos = SelectTermInfos(all_boolean_terms, term_info_lookup);
-      auto not_term_infos = SelectTermInfos(query.not_terms, term_info_lookup);
-      for (auto& not_term_info : not_term_infos) {
-        not_term_info.is_not_term = true;
-      }
-      cache_term_infos.insert(cache_term_infos.end(), std::make_move_iterator(not_term_infos.begin()),
-                              std::make_move_iterator(not_term_infos.end()));
-      if (IsCacheAdmissible(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
-        params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
-                                              output.query_time_ms);
-      }
-    }
-    return output;
-  }
-
-  // Fuzzy search path (takes precedence over synonyms)
-  if (query.fuzzy_max_distance.has_value()) {
-    auto pipeline_result =
-        ExecuteWithFuzzy(query, output.term_infos, output.all_search_terms, *query.fuzzy_max_distance,
-                         params.current_index, params.current_doc_store, params.full_config, params.ngram_size,
-                         params.kanji_ngram_size, cross_boundary, params.filter_threshold);
-
-    output.empty_term_detected = pipeline_result.empty_term_detected;
-    output.total_candidates = pipeline_result.total_candidates;
-    output.after_intersection = pipeline_result.after_intersection;
-    output.after_not = pipeline_result.after_not;
-    output.after_filters = pipeline_result.after_filters;
-    if (pipeline_result.empty_term_detected) {
-      output.results.clear();
-    } else {
-      output.results = std::move(pipeline_result.results);
-    }
-
-    auto end_time = std::chrono::high_resolution_clock::now();
-    output.query_time_ms = query_cost_ms_at(end_time);
-
-    // Do not cache early-exit (empty posting list) results: a missing posting
-    // list during one query may not be missing for the next, and a cached
-    // empty entry would mask future legitimate results until invalidated.
-    if (!output.empty_term_detected) {
-      auto cache_term_infos = output.term_infos;
-      cache_term_infos.insert(cache_term_infos.end(), not_term_infos.begin(), not_term_infos.end());
-      if (IsCacheAdmissible(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
-        params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
-                                              output.query_time_ms);
-      }
-    }
-    return output;
-  }
-
-  // Synonym-aware search path
-  if (synonym_path) {
-    auto pipeline_result = ExecuteWithSynonyms(query, synonym_groups, params.current_index, params.current_doc_store,
-                                               params.full_config, params.ngram_size, params.kanji_ngram_size,
-                                               cross_boundary, params.filter_threshold, expansion_synonyms);
-
-    output.empty_term_detected = pipeline_result.empty_term_detected;
-    output.total_candidates = pipeline_result.total_candidates;
-    output.after_intersection = pipeline_result.after_intersection;
-    output.after_not = pipeline_result.after_not;
-    output.after_filters = pipeline_result.after_filters;
-    if (pipeline_result.empty_term_detected) {
-      output.results.clear();
-    } else {
-      output.results = std::move(pipeline_result.results);
-    }
-
-    auto end_time = std::chrono::high_resolution_clock::now();
-    output.query_time_ms = query_cost_ms_at(end_time);
-
-    // Skip caching for early-exit (empty posting list) -- see fuzzy path comment.
-    if (!output.empty_term_detected) {
-      std::vector<SearchTermInfo> all_term_infos;
-      for (const auto& group : synonym_groups) {
-        for (const auto& variant : group.variants) {
-          all_term_infos.push_back(variant);
-        }
-      }
-      all_term_infos.insert(all_term_infos.end(), not_term_infos.begin(), not_term_infos.end());
-      if (IsCacheAdmissible(all_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
-        params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
-                                              output.query_time_ms);
-      }
-    }
-    return output;
-  }
-
-  // Standard search path: generate n-grams for each term and estimate result sizes
-  // Sort terms by estimated size (smallest first for faster intersection)
-  std::sort(
-      output.term_infos.begin(), output.term_infos.end(),
-      [](const SearchTermInfo& lhs, const SearchTermInfo& rhs) { return lhs.estimated_size < rhs.estimated_size; });
-
-  // Execute the core search pipeline (intersection, NOT filter, filters, verify_text)
-  auto pipeline_result =
-      Execute(query, output.term_infos, output.all_search_terms, params.current_index, params.current_doc_store,
-              params.full_config, params.ngram_size, params.kanji_ngram_size, cross_boundary, params.filter_threshold);
-
-  output.empty_term_detected = pipeline_result.empty_term_detected;
-  output.total_candidates = pipeline_result.total_candidates;
-  output.after_intersection = pipeline_result.after_intersection;
-  output.after_not = pipeline_result.after_not;
-  output.after_filters = pipeline_result.after_filters;
-  if (pipeline_result.empty_term_detected) {
-    output.results.clear();
-  } else {
-    output.results = std::move(pipeline_result.results);
-  }
-  output.semantics_reproducible_by_single_term_ngram_and =
-      output.all_search_terms.size() == 1 && output.term_infos.size() == 1 && query.not_terms.empty() &&
-      query.filters.empty() && !verify_text_required && !hybrid_exact_required;
-
-  // Calculate query execution time
-  auto end_time = std::chrono::high_resolution_clock::now();
-  output.query_time_ms = query_cost_ms_at(end_time);
-
-  // Store in cache if enabled. Skip on early-exit (empty posting list); see
-  // the fuzzy path for the rationale.
-  if (!output.empty_term_detected) {
-    auto cache_term_infos = output.term_infos;
-    cache_term_infos.insert(cache_term_infos.end(), not_term_infos.begin(), not_term_infos.end());
-    if (IsCacheAdmissible(cache_term_infos, invalidate_on_any_text_change) && pending_cache_insert) {
+    output.query_time_ms = query_cost_ms_at(std::chrono::high_resolution_clock::now());
+    if (!output.empty_term_detected && pending_cache_insert &&
+        IsCacheAdmissible(output.term_infos, invalidate_on_any_text_change)) {
       params.cache_manager->InsertIfPending(std::move(*pending_cache_insert), cache_query, output.results,
                                             output.query_time_ms);
     }
+  };
+
+  if (boolean_path) {
+    auto executed = ExecuteWithBooleanAst(
+        query, *boolean_ast, params.current_index, params.current_doc_store, params.full_config,
+        synonym_path ? FlattenSynonymVariants(synonym_groups) : verify_terms_for_mode, params.ngram_size,
+        params.kanji_ngram_size, cross_boundary, query.fuzzy_max_distance, expansion_synonyms, &term_info_lookup);
+    if (!fuzzy_path && !synonym_path && executed.results.empty() &&
+        ContainsEmptyPostingTerm(output.term_infos, invalidate_on_any_text_change)) {
+      executed.empty_term_detected = true;
+    }
+    finish(std::move(executed));
+    return output;
   }
 
+  // FUZZY takes precedence over synonyms
+  if (fuzzy_path) {
+    finish(ExecuteWithFuzzy(query, output.term_infos, output.all_search_terms, *query.fuzzy_max_distance,
+                            params.current_index, params.current_doc_store, params.full_config, params.ngram_size,
+                            params.kanji_ngram_size, cross_boundary, params.filter_threshold));
+    return output;
+  }
+
+  if (synonym_path) {
+    finish(ExecuteWithSynonyms(query, synonym_groups, params.current_index, params.current_doc_store,
+                               params.full_config, params.ngram_size, params.kanji_ngram_size, cross_boundary,
+                               params.filter_threshold, expansion_synonyms));
+    return output;
+  }
+
+  // Smallest estimate first, for a faster intersection
+  std::sort(
+      output.term_infos.begin(), output.term_infos.end(),
+      [](const SearchTermInfo& lhs, const SearchTermInfo& rhs) { return lhs.estimated_size < rhs.estimated_size; });
+  output.semantics_reproducible_by_single_term_ngram_and =
+      output.all_search_terms.size() == 1 && output.term_infos.size() == 1 && query.not_terms.empty() &&
+      query.filters.empty() && !verify_text_required && !hybrid_exact_required;
+  finish(Execute(query, output.term_infos, output.all_search_terms, params.current_index, params.current_doc_store,
+                 params.full_config, params.ngram_size, params.kanji_ngram_size, cross_boundary,
+                 params.filter_threshold));
   return output;
 }
 
