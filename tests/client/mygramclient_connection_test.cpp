@@ -34,6 +34,7 @@
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
 #include "support/client_server_fixture.h"
+#include "support/socket_wait.h"
 #include "utils/error.h"
 #include "utils/string_utils.h"
 
@@ -1169,4 +1170,35 @@ TEST_F(MygramClientTest, ReplyThatCannotBeStoredDoesNotLeakIntoTheNextCommand) {
   auto next = client.Count("t", "hello");
   ASSERT_FALSE(next);
   EXPECT_EQ(next.error().code(), mygram::utils::ErrorCode::kClientNotConnected);
+}
+
+TEST(WireRecorderTest, EndsWithoutAClient) {
+  WireRecorder asked({std::string(kCountSeven)});
+  ASSERT_NE(asked.port(), 0);
+  EXPECT_TRUE(asked.Commands().empty());
+
+  const WireRecorder destroyed({std::string(kCountSeven)});
+  EXPECT_NE(destroyed.port(), 0);
+}
+
+TEST(WireRecorderTest, EndsWhileAClientHoldsTheConnection) {
+  WireRecorder recorder({std::string(kCountSeven), std::string(kCountSeven)});
+  ASSERT_NE(recorder.port(), 0);
+  MygramClient client(RecorderConfig(recorder));
+  ASSERT_TRUE(client.Connect());
+  ASSERT_TRUE(client.Count("t", "hello"));
+
+  EXPECT_EQ(recorder.Commands(), (std::vector<std::string>{"COUNT t hello"}));
+}
+
+TEST(SocketWaitTest, ReportsWhatArrivedBeforeTheStop) {
+  std::array<int, 2> ends{};
+  ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, ends.data()), 0);
+  SocketWait wait;
+  wait.Stop();
+  EXPECT_FALSE(wait.Readable(ends[0]));
+  EXPECT_EQ(::send(ends[1], "x", 1, 0), 1);
+  EXPECT_TRUE(wait.Readable(ends[0]));
+  ::close(ends[0]);
+  ::close(ends[1]);
 }

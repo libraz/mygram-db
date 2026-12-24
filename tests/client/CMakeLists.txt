@@ -40,7 +40,7 @@ foreach(client_test
   gtest_discover_tests(${client_test}
     DISCOVERY_MODE POST_BUILD
     DISCOVERY_TIMEOUT 30
-    PROPERTIES RESOURCE_LOCK client_server_connection
+    PROPERTIES RESOURCE_LOCK client_server_connection TIMEOUT 60
   )
 endforeach()
 

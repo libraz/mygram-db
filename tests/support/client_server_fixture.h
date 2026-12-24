@@ -27,6 +27,7 @@
 #include "index/index.h"
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
+#include "support/socket_wait.h"
 #include "utils/string_utils.h"
 
 namespace mygramdb::testing {
@@ -37,9 +38,9 @@ using client::MygramClient;
 /**
  * @brief Loopback server that answers each command line with the next scripted reply
  *
- * Records every command it received, CRLF stripped. Commands() waits until the
- * script ran out or the client went away, so a test sends exactly as many
- * commands as it scripted replies (or disconnects first).
+ * Records every command it received, CRLF stripped. Commands() ends the server
+ * and returns what arrived until then; neither it nor the destructor waits for a
+ * client that never connects or stops sending.
  */
 class WireRecorder {
  public:
@@ -62,9 +63,7 @@ class WireRecorder {
   }
 
   ~WireRecorder() {
-    if (thread_.joinable()) {
-      thread_.join();
-    }
+    End();
     if (listener_ >= 0) {
       ::close(listener_);
     }
@@ -78,14 +77,22 @@ class WireRecorder {
   [[nodiscard]] uint16_t port() const { return port_; }
 
   std::vector<std::string> Commands() {
-    if (thread_.joinable()) {
-      thread_.join();
-    }
+    End();
     return commands_;
   }
 
  private:
+  void End() {
+    wait_.Stop();
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
   void Serve() {
+    if (!wait_.Readable(listener_)) {
+      return;
+    }
     const int connection = ::accept(listener_, nullptr, nullptr);
     if (connection < 0) {
       return;
@@ -94,7 +101,7 @@ class WireRecorder {
     for (const auto& reply : replies_) {
       std::array<char, 256> buffer{};
       while (pending.find("\r\n") == std::string::npos) {
-        const ssize_t received = ::recv(connection, buffer.data(), buffer.size(), 0);
+        const ssize_t received = wait_.Readable(connection) ? ::recv(connection, buffer.data(), buffer.size(), 0) : 0;
         if (received <= 0) {
           ::close(connection);
           return;
@@ -115,6 +122,7 @@ class WireRecorder {
   std::vector<std::string> commands_;
   int listener_ = -1;
   uint16_t port_ = 0;
+  SocketWait wait_;
   std::thread thread_;
 };
 

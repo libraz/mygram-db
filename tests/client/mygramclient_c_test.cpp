@@ -404,13 +404,6 @@ TEST_F(MygramClientCApiTest, IncompleteReplyIsAnErrorAndClosesTheConnection) {
     ASSERT_EQ(bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
     ASSERT_EQ(listen(listen_fd, 1), 0);
     ASSERT_EQ(getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &addr_len), 0);
-    std::thread server([&] {
-      const int client_fd = accept(listen_fd, nullptr, nullptr);
-      std::array<char, 128> request{};
-      (void)recv(client_fd, request.data(), request.size(), 0);
-      (void)send(client_fd, test_case.reply.data(), test_case.reply.size(), 0);
-      close(client_fd);
-    });
 
     MygramClientConfigV2_C config{};
     config.struct_size = sizeof(config);
@@ -420,8 +413,17 @@ TEST_F(MygramClientCApiTest, IncompleteReplyIsAnErrorAndClosesTheConnection) {
     config.timeout_ms = 5000;
     config.max_response_bytes = test_case.max_response_bytes;
     MygramClient_C* client = mygramclient_create_v2(&config);
-    EXPECT_NE(client, nullptr);
-    EXPECT_EQ(mygramclient_connect(client), 0);
+    ASSERT_NE(client, nullptr);
+    ASSERT_EQ(mygramclient_connect(client), 0);
+
+    std::thread server([&] {
+      const int client_fd = accept(listen_fd, nullptr, nullptr);
+      std::array<char, 128> request{};
+      (void)recv(client_fd, request.data(), request.size(), 0);
+      (void)send(client_fd, test_case.reply.data(), test_case.reply.size(), 0);
+      close(client_fd);
+    });
+
     char unset = 0;
     char* response = &unset;
     EXPECT_EQ(mygramclient_send_command(client, "INFO", &response), -1);

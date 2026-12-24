@@ -33,6 +33,7 @@
 using mygram::utils::ToUpper;
 
 #include "support/network_test_utils.h"
+#include "support/socket_wait.h"
 
 namespace {
 
@@ -238,8 +239,12 @@ TEST_F(CliConstantsTest, WaitReadyReconnectsAfterDroppedConnection) {
   const int listener = loopback.fd;
 
   std::atomic<int> served{0};
+  mygramdb::testing::SocketWait wait;
   std::thread server([&] {
     for (int connection_index = 0; connection_index < 2; ++connection_index) {
+      if (!wait.Readable(listener)) {
+        return;
+      }
       int connection = accept(listener, nullptr, nullptr);
       if (connection < 0) {
         return;
@@ -266,6 +271,7 @@ TEST_F(CliConstantsTest, WaitReadyReconnectsAfterDroppedConnection) {
   ASSERT_TRUE(client.Connect());
   EXPECT_EQ(client.RunSingleCommand("INFO"), 0);
 
+  wait.Stop();
   server.join();
   close(listener);
   EXPECT_EQ(served.load(), 2);
@@ -286,16 +292,8 @@ class DroppingServer {
   /// Stop accepting and return the requests received so far.
   std::vector<std::string> Stop() {
     if (thread_.joinable()) {
-      stopping_ = true;
-      // A plain connection wakes accept() on every platform.
-      const int waker = socket(AF_INET, SOCK_STREAM, 0);
-      sockaddr_in address{};
-      address.sin_family = AF_INET;
-      address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-      address.sin_port = htons(loopback_.port);
-      (void)connect(waker, reinterpret_cast<sockaddr*>(&address), sizeof(address));
+      wait_.Stop();
       thread_.join();
-      close(waker);
       close(loopback_.fd);
     }
     return requests_;
@@ -303,14 +301,13 @@ class DroppingServer {
 
  private:
   void Serve() {
-    while (true) {
+    while (wait_.Readable(loopback_.fd)) {
       const int connection = accept(loopback_.fd, nullptr, nullptr);
-      if (connection < 0 || stopping_) {
-        close(connection);
+      if (connection < 0) {
         return;
       }
       std::array<char, 256> buffer{};
-      const ssize_t size = recv(connection, buffer.data(), buffer.size(), 0);
+      const ssize_t size = wait_.Readable(connection) ? recv(connection, buffer.data(), buffer.size(), 0) : 0;
       if (size > 0) {
         requests_.emplace_back(buffer.data(), static_cast<size_t>(size));
       }
@@ -319,7 +316,7 @@ class DroppingServer {
   }
 
   LoopbackListener loopback_;
-  std::atomic<bool> stopping_{false};
+  mygramdb::testing::SocketWait wait_;
   std::vector<std::string> requests_;
   std::thread thread_;
 };
@@ -368,9 +365,10 @@ class ReplyingServer {
 
   [[nodiscard]] uint16_t port() const { return loopback_.port; }
 
-  /// Wait for the client to close and return the requests it sent.
+  /// End the server and return the requests that arrived until then.
   std::vector<std::string> Join() {
     if (thread_.joinable()) {
+      wait_.Stop();
       thread_.join();
       close(loopback_.fd);
     }
@@ -379,6 +377,9 @@ class ReplyingServer {
 
  private:
   void Serve() {
+    if (!wait_.Readable(loopback_.fd)) {
+      return;
+    }
     const int connection = accept(loopback_.fd, nullptr, nullptr);
     if (connection < 0) {
       return;
@@ -386,7 +387,7 @@ class ReplyingServer {
     SuppressSigpipe(connection);
     std::array<char, 256> buffer{};
     ssize_t size = 0;
-    while ((size = recv(connection, buffer.data(), buffer.size(), 0)) > 0) {
+    while (wait_.Readable(connection) && (size = recv(connection, buffer.data(), buffer.size(), 0)) > 0) {
       requests_.emplace_back(buffer.data(), static_cast<size_t>(size));
       const std::string reply = reply_(requests_.back());
       for (size_t sent = 0; sent < reply.size();) {
@@ -402,9 +403,17 @@ class ReplyingServer {
 
   LoopbackListener loopback_;
   std::function<std::string(const std::string&)> reply_;
+  mygramdb::testing::SocketWait wait_;
   std::vector<std::string> requests_;
   std::thread thread_;
 };
+
+TEST_F(CliConstantsTest, HelperServersEndWithoutAClient) {
+  DroppingServer dropping;
+  EXPECT_TRUE(dropping.Stop().empty());
+  ReplyingServer replying([](const std::string&) { return std::string(); });
+  EXPECT_TRUE(replying.Join().empty());
+}
 
 TEST_F(CliConstantsTest, InteractiveSessionSurvivesADumpSaveThatOutlastsItsTimeout) {
   ReplyingServer server([](const std::string& request) -> std::string {
@@ -511,7 +520,6 @@ TEST_F(CliConstantsTest, InteractiveLinesAreCleanedLikeArguments) {
   Config config;
   config.port = server.port();
   {
-    // Closed before Stop(), which would otherwise wait for a request that a refused line never sends.
     MygramClient client(config);
     ASSERT_TRUE(client.Connect());
     StdinRedirect input("SEARCH\tt\x7F x\x01\n");

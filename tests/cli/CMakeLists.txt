@@ -22,6 +22,7 @@ target_link_libraries(mygram_cli_test PRIVATE
 gtest_discover_tests(mygram_cli_test
   DISCOVERY_MODE POST_BUILD
   DISCOVERY_TIMEOUT 30
+  PROPERTIES TIMEOUT 60
 )
 
 # The tab-completion keyword sets only exist when the CLI is built with
