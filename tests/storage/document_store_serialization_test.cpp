@@ -4,6 +4,8 @@
  */
 
 #include <gtest/gtest.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <algorithm>
@@ -20,11 +22,6 @@
 #include <thread>
 #include <utility>
 #include <vector>
-
-#ifndef _WIN32
-#include <sys/resource.h>
-#include <sys/wait.h>
-#endif
 
 #include "storage/document_store.h"
 #include "storage/document_store_internal.h"
@@ -797,7 +794,6 @@ TEST_F(DocumentStoreSerializationTest, SaveToFilePreservesOriginalOnFailure) {
   std::filesystem::remove_all(existing_dir);
 }
 
-#ifndef _WIN32
 TEST_F(DocumentStoreSerializationTest, SaveToFileRejectsCloseFlushFailureAndPreservesOriginal) {
   const std::string filepath = test_file_ + ".docs";
   const std::string original_contents = "previous-good-document-store";
@@ -839,7 +835,6 @@ TEST_F(DocumentStoreSerializationTest, SaveToFileRejectsCloseFlushFailureAndPres
   EXPECT_EQ(final_contents, original_contents);
   ExpectNoTemporaryArtifacts(filepath);
 }
-#endif
 
 /**
  * @brief Test that temp file is cleaned up after a failed save attempt

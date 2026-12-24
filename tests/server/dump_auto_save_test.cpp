@@ -116,8 +116,7 @@ TEST_F(DumpAutoSaveTest, DumpDirectoryPermission) {
   std::filesystem::path readonly_dir = test_dir_ / "readonly";
   std::filesystem::create_directories(readonly_dir);
 
-#ifndef _WIN32
-  // Make directory read-only (Unix only)
+  // Make directory read-only
   std::filesystem::permissions(readonly_dir, std::filesystem::perms::owner_read | std::filesystem::perms::owner_exec,
                                std::filesystem::perm_options::replace);
 
@@ -128,7 +127,6 @@ TEST_F(DumpAutoSaveTest, DumpDirectoryPermission) {
 
   // Restore permissions for cleanup
   std::filesystem::permissions(readonly_dir, std::filesystem::perms::owner_all, std::filesystem::perm_options::replace);
-#endif
 }
 
 /**

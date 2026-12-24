@@ -58,11 +58,9 @@ TEST(DumpSecurityTest, NormalDumpCreation) {
   EXPECT_TRUE(std::filesystem::exists(dump_path)) << "Dump file should exist";
 
   // Verify file permissions are restrictive (600 = rw-------)
-#ifndef _WIN32
   struct stat st;
   ASSERT_EQ(stat(dump_path.c_str(), &st), 0) << "stat() should succeed";
   EXPECT_EQ(st.st_mode & 0777, S_IRUSR | S_IWUSR) << "File should have 600 permissions";
-#endif
 
   // Cleanup
   std::filesystem::remove_all(temp_dir);
@@ -72,7 +70,6 @@ TEST(DumpSecurityTest, NormalDumpCreation) {
  * @brief Test that symlink in dump path is rejected
  */
 TEST(DumpSecurityTest, RejectSymlinkInPath) {
-#ifndef _WIN32
   std::filesystem::path temp_dir = std::filesystem::temp_directory_path() / "dump_security_symlink_test";
   std::filesystem::create_directories(temp_dir);
 
@@ -97,16 +94,12 @@ TEST(DumpSecurityTest, RejectSymlinkInPath) {
 
   // Cleanup
   std::filesystem::remove_all(temp_dir);
-#else
-  GTEST_SKIP() << "Symlink test not applicable on Windows";
-#endif
 }
 
 /**
  * @brief Test that symlink directory is rejected
  */
 TEST(DumpSecurityTest, RejectSymlinkDirectory) {
-#ifndef _WIN32
   std::filesystem::path temp_dir = std::filesystem::temp_directory_path() / "dump_security_dir_symlink_test";
   std::filesystem::create_directories(temp_dir);
 
@@ -129,9 +122,6 @@ TEST(DumpSecurityTest, RejectSymlinkDirectory) {
 
   // Cleanup
   std::filesystem::remove_all(temp_dir);
-#else
-  GTEST_SKIP() << "Symlink test not applicable on Windows";
-#endif
 }
 
 /**
@@ -211,12 +201,10 @@ TEST(DumpSecurityTest, OwnershipVerification) {
 
   EXPECT_TRUE(success) << "Dump creation should succeed with correct ownership";
 
-#ifndef _WIN32
   // Verify file is owned by current user
   struct stat st;
   ASSERT_EQ(stat(dump_path.c_str(), &st), 0) << "stat() should succeed";
   EXPECT_EQ(st.st_uid, geteuid()) << "File should be owned by current user";
-#endif
 
   // Cleanup
   std::filesystem::remove_all(temp_dir);
@@ -287,7 +275,6 @@ TEST(DumpSecurityTest, ConcurrentDumpCreation) {
  * integrity verification.
  */
 TEST(DumpSecurityTest, FdBasedWriteProducesValidDump) {
-#ifndef _WIN32
   std::filesystem::path temp_dir = std::filesystem::temp_directory_path() / "dump_security_fd_write_test";
   std::filesystem::create_directories(temp_dir);
 
@@ -331,7 +318,4 @@ TEST(DumpSecurityTest, FdBasedWriteProducesValidDump) {
 
   // Cleanup
   std::filesystem::remove_all(temp_dir);
-#else
-  GTEST_SKIP() << "fd-based write test not applicable on Windows";
-#endif
 }

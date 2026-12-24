@@ -655,11 +655,9 @@ TEST_F(SnapshotSchedulerTest, CleanupContinuesOnDeleteFailure) {
   // The key behavior is that cleanup does not throw and continues.
   auto oldest_path = test_dir_ / "auto_20240101_120000.dmp";
 
-#ifndef _WIN32
   // Make the file read-only (remove write permission from directory to prevent deletion)
   auto original_perms = std::filesystem::status(test_dir_).permissions();
   std::filesystem::permissions(test_dir_, std::filesystem::perms::owner_write, std::filesystem::perm_options::remove);
-#endif
 
   DumpConfig dump_config;
   dump_config.interval_sec = 1;
@@ -673,10 +671,8 @@ TEST_F(SnapshotSchedulerTest, CleanupContinuesOnDeleteFailure) {
   std::this_thread::sleep_for(std::chrono::seconds(3));
   scheduler.Stop();
 
-#ifndef _WIN32
   // Restore permissions so TearDown can clean up
   std::filesystem::permissions(test_dir_, original_perms, std::filesystem::perm_options::replace);
-#endif
 
   // The test passes as long as no exception was thrown and the scheduler
   // stopped cleanly. The error-code path logs warnings instead of throwing.

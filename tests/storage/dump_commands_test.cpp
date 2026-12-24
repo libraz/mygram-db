@@ -5,6 +5,7 @@
 
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 #include <chrono>
@@ -13,10 +14,6 @@
 #include <fstream>
 #include <sstream>
 #include <thread>
-
-#ifndef _WIN32
-#include <sys/stat.h>
-#endif
 
 #include "config/config.h"
 #include "index/index.h"
@@ -479,8 +476,7 @@ TEST_F(DumpCommandsTest, CredentialsNotLoadedFromDump) {
   EXPECT_EQ(loaded_config.tables[1].database, "test");
 }
 
-// Test dump file permissions (Unix only)
-#ifndef _WIN32
+// Test dump file permissions
 TEST_F(DumpCommandsTest, RestrictiveFilePermissions) {
   std::unordered_map<std::string, std::pair<index::Index*, storage::DocumentStore*>> contexts;
   contexts["table1"] = std::make_pair(index1_.get(), doc_store1_.get());
@@ -496,7 +492,6 @@ TEST_F(DumpCommandsTest, RestrictiveFilePermissions) {
   mode_t mode = st.st_mode & 0777;
   EXPECT_EQ(mode, S_IRUSR | S_IWUSR) << "File should have 600 permissions (owner read/write only)";
 }
-#endif
 
 int main(int argc, char** argv) {
   ::testing::InitGoogleTest(&argc, argv);

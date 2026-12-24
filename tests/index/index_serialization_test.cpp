@@ -7,8 +7,12 @@
  */
 
 #include <gtest/gtest.h>
+#include <sys/resource.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 #include <algorithm>
+#include <csignal>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -17,14 +21,6 @@
 #include <sstream>
 #include <string>
 #include <vector>
-
-#ifndef _WIN32
-#include <sys/resource.h>
-#include <sys/wait.h>
-#include <unistd.h>
-
-#include <csignal>
-#endif
 
 #include "index/index.h"
 #include "utils/crc32.h"
@@ -356,7 +352,6 @@ TEST(IndexSerializationTest, LoadFromStreamRejectsNgramSizeMismatch) {
   EXPECT_EQ(result.error().code(), ErrorCode::kStorageVersionMismatch);
 }
 
-#ifndef _WIN32
 TEST(IndexSerializationTest, SaveToFilePreservesExistingTargetWhenWriteLimitIsReached) {
   const auto directory = std::filesystem::temp_directory_path() /
                          ("mygramdb_index_atomic_save_" + std::to_string(static_cast<long long>(getpid())));
@@ -399,7 +394,6 @@ TEST(IndexSerializationTest, SaveToFilePreservesExistingTargetWhenWriteLimitIsRe
   EXPECT_TRUE(FindTemporaryArtifacts(filepath).empty()) << "Unique temp files remain after failed save";
   std::filesystem::remove_all(directory);
 }
-#endif
 
 TEST(IndexSerializationTest, LoadFromStreamRejectsKanjiNgramSizeMismatch) {
   Index source(2, 1);
