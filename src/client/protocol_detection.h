@@ -200,7 +200,7 @@ inline bool IsClauseKeyword(std::string_view token) {
  *
  * Mirrors ParseSearchTextTokens (query_parser_commands.cpp). The text is a
  * Boolean expression when it opens with NOT, or when a top-level OR, or a
- * parenthesized group after a top-level AND/NOT, comes before the first
+ * token opening a parenthesized group after a top-level AND/NOT, comes before the first
  * clause keyword. A Boolean expression ends only at a top-level
  * non-expression clause keyword; a flat one also at AND, OR or NOT. Quoted
  * tokens are never keywords and their parentheses never count.
@@ -221,7 +221,7 @@ inline size_t SkipSearchText(const std::vector<RequestToken>& tokens, size_t sta
     if (tokens[i].quoted) {
       continue;
     }
-    if (depth == 0 && seen_operator && text.find('(') != std::string_view::npos) {
+    if (depth == 0 && seen_operator && !text.empty() && text.front() == '(') {
       boolean_expression = true;
     }
     depth += paren_delta(text);

@@ -127,6 +127,13 @@ TEST(ResponseFrameTest, QuotedSortOperandIsAColumnAndNotAKeyword) {
   ExpectExactFrame("SEARCH t foo SORT BY \"desc\" ASC HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
 }
 
+TEST(ResponseFrameTest, OnlyALeadingParenthesisOpensAGroupAfterAnOperator) {
+  // "main()" is an ordinary term, so the second AND still starts a clause.
+  ExpectExactFrame("SEARCH t a AND main() AND highlight", "OK RESULTS 0\r\n");
+  ExpectExactFrame("SEARCH t a AND main() AND b HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
+  ExpectExactFrame("SEARCH t a AND (b OR c) HIGHLIGHT", "OK RESULTS 0\r\n\r\n");
+}
+
 TEST(ResponseFrameTest, EveryFilterFormLeavesTheNextClauseInPosition) {
   const std::vector<std::string> filters = {
       "cid IS NULL", "cid is null",  "cid IS NOT NULL", "cid is not null", "cid = 1",        "cid != 1",  "cid >= 1",
