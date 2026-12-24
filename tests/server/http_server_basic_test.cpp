@@ -277,6 +277,54 @@ TEST_F(HttpServerTest, StartPreparesDescriptorsForItsConnectionLimit) {
 #endif
 }
 
+TEST_F(HttpServerTest, ConnectionLimitRefusalLogIsBounded) {
+  HttpServerConfig http_config;
+  http_config.bind = "127.0.0.1";
+  http_config.port = port_;
+  http_config.allow_cidrs = {"127.0.0.1/32"};
+  http_config.max_connections = 1;
+  HttpServer server(http_config, table_contexts_, config_.get());
+  mygramdb::testing::LogCapture capture;
+  ASSERT_TRUE(server.Start());
+
+  const auto connect_to_server = [this]() {
+    const int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    addr.sin_port = htons(static_cast<uint16_t>(port_));
+    EXPECT_EQ(::connect(fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    timeval timeout{5, 0};
+    EXPECT_EQ(::setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)), 0);
+    return fd;
+  };
+
+  const int held = connect_to_server();
+  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+  while (server.GetActiveConnectionCount() != 1 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  ASSERT_EQ(server.GetActiveConnectionCount(), 1U);
+
+  constexpr int kRefused = 5;
+  for (int i = 0; i < kRefused; ++i) {
+    const int refused = connect_to_server();
+    char byte = 0;
+    const ssize_t received = ::recv(refused, &byte, sizeof(byte), 0);
+    EXPECT_TRUE(received == 0 || (received < 0 && errno == ECONNRESET)) << "connection " << i << " was not refused";
+    ::close(refused);
+  }
+  ::close(held);
+  server.Stop();
+
+  const std::string text = capture.Text();
+  const std::string event = "http_connection_limit_reached";
+  const auto first = text.find(event);
+  ASSERT_NE(first, std::string::npos) << text;
+  EXPECT_EQ(text.find(event, first + event.size()), std::string::npos)
+      << "repeated refusals must be suppressed within the limiter interval: " << text;
+}
+
 TEST_F(HttpServerTest, ListeningPortRefusesASecondBinderAskingToShareIt) {
   ASSERT_TRUE(http_server_->Start());
 

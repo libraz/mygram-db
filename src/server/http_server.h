@@ -449,6 +449,7 @@ class HttpServer {
   bool components_adopted_ = false;
   std::vector<mygram::utils::CIDR> parsed_allow_cidrs_;
   DenialLogLimiter denial_log_limiter_;
+  DenialLogLimiter connection_limit_log_limiter_;
   std::atomic<bool>* loading_;  // Shared loading flag (owned by TcpServer)
   ServerStats* tcp_stats_;      // Pointer to TCP server's statistics (for /info and /metrics)
   std::atomic<bool>* replication_paused_for_dump_ = nullptr;

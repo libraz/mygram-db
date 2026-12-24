@@ -44,9 +44,10 @@ using mygram::utils::MakeUnexpected;
 // sockets, including clients that never finish an HTTP request.
 class CappedHttpTaskQueue final : public httplib::TaskQueue {
  public:
-  CappedHttpTaskQueue(size_t max_connections, std::atomic<size_t>* active_connections)
+  CappedHttpTaskQueue(size_t max_connections, std::atomic<size_t>* active_connections, DenialLogLimiter* log_limiter)
       : max_connections_(max_connections),
         active_connections_(active_connections),
+        log_limiter_(log_limiter),
         delegate_(
             std::make_unique<httplib::ThreadPool>(CPPHTTPLIB_THREAD_POOL_COUNT, CPPHTTPLIB_THREAD_POOL_MAX_COUNT)) {}
 
@@ -69,6 +70,7 @@ class CappedHttpTaskQueue final : public httplib::TaskQueue {
         return queued;
       }
     }
+    LogRefusal(active);
     return false;
   }
 
@@ -76,8 +78,22 @@ class CappedHttpTaskQueue final : public httplib::TaskQueue {
   void on_idle() override { delegate_->on_idle(); }
 
  private:
+  /// The queue never sees the peer address, so all refusals share one log key.
+  void LogRefusal(size_t active) {
+    const auto decision = log_limiter_->Record("http");
+    if (decision.should_log) {
+      mygram::utils::StructuredLog()
+          .Event("http_connection_limit_reached")
+          .Field("active_connections", static_cast<uint64_t>(active))
+          .Field("max_connections", static_cast<uint64_t>(max_connections_))
+          .Field("suppressed_since_last_log", decision.suppressed_count)
+          .Warn();
+    }
+  }
+
   size_t max_connections_;
   std::atomic<size_t>* active_connections_;
+  DenialLogLimiter* log_limiter_;
   std::unique_ptr<httplib::TaskQueue> delegate_;
 };
 
@@ -219,8 +235,9 @@ HttpServer::HttpServer(HttpServerConfig config, std::unordered_map<std::string, 
   // Config schema validation requires a positive value; clamp direct C++ API
   // callers as a defensive fallback.
   const size_t max_connections = static_cast<size_t>(std::max(config_.max_connections, 1));
-  server_->new_task_queue = [max_connections, active_connections = &active_connections_]() {
-    return new CappedHttpTaskQueue(max_connections, active_connections);
+  server_->new_task_queue = [max_connections, active_connections = &active_connections_,
+                             log_limiter = &connection_limit_log_limiter_]() {
+    return new CappedHttpTaskQueue(max_connections, active_connections, log_limiter);
   };
 
   // cpp-httplib only substitutes req.remote_addr from X-Forwarded-For when
