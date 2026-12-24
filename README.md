@@ -25,7 +25,7 @@
 - **Client libraries** — C/C++ ships in this repository; Go, Node.js and Python live alongside it. [go-mygram-client](https://github.com/libraz/go-mygram-client) · [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) · [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client)
 - **Shared binlog libraries** — the binlog wire format is decoded by libmybinlog, which refuses malformed input instead of guessing; mysql-event-stream is a standalone CDC engine for MySQL/MariaDB with Node.js and Python bindings, built on the same decoding. [libmybinlog](https://github.com/libraz/libmybinlog) · [mysql-event-stream](https://github.com/libraz/mysql-event-stream)
 
-The source server needs `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` and `binlog_checksum=CRC32`, plus `log_replica_updates` (MariaDB: `log_slave_updates`) when the source is itself a replica. MygramDB checks these at startup and refuses to start when one is missing.
+The source server needs `log_bin=ON`, `binlog_format=ROW`, `binlog_row_image=FULL`, `binlog_row_metadata=FULL` and `binlog_checksum=CRC32`. MySQL also needs `gtid_mode=ON`, `binlog_transaction_compression=OFF` and no `PARTIAL_JSON` in `binlog_row_value_options`; MariaDB also needs `log_bin_compress=OFF` and `binlog_storage_engine` unset. A source that is itself a replica needs `log_replica_updates=ON` (MariaDB: `log_slave_updates=ON`). MygramDB checks all of this at startup and refuses to start when a requirement is not met.
 
 ## Installation
 
@@ -79,7 +79,7 @@ The MySQL connection is fixed at startup. Changing `mysql.host` or `mysql.port` 
 
 ## Network safety
 
-The shipped Docker environment listens on localhost only. A non-loopback TCP bind requires a high-entropy `API_ADMIN_TOKEN`, and the configuration is rejected without one. A TCP connection must send `AUTH <token>` before any administrative command (`SET`, `SHOW VARIABLES`, `DUMP`, `SYNC`, `REPLICATION`, `OPTIMIZE`, `CACHE`, `CONFIG`, `DEBUG`); HTTP `POST /optimize`, `GET /config` and `GET /replication/status` take the same token as `Authorization: Bearer <token>`. Docker Compose refuses to start until the placeholder token in `.env` is replaced.
+The shipped Docker environment listens on localhost only. A non-loopback TCP bind requires a high-entropy `API_ADMIN_TOKEN`, and the configuration is rejected without one. When `api.admin_token` is set, as it is in this environment, a TCP connection must send `AUTH <token>` before any administrative command (`SET`, `SHOW VARIABLES`, `DUMP`, `SYNC`, `REPLICATION`, `OPTIMIZE`, `CACHE`, `CONFIG`, `DEBUG`); HTTP `POST /optimize`, `GET /config` and `GET /replication/status` take the same token as `Authorization: Bearer <token>`. Without a token, all of these are open to every client the network settings admit. Docker Compose refuses to start until the placeholder token in `.env` is replaced.
 
 Keep the TCP port behind a restrictive `NETWORK_ALLOW_CIDRS` list on a private or encrypted network: the protocol does not encrypt the `AUTH` token, and an allow-all IPv4 or IPv6 list combined with a public bind is rejected. Under Docker the address the server sees is the bridge gateway, not the client host, so the shipped compose files allow the bridge range and limit exposure through loopback port mappings. [Network security](https://mygramdb.libraz.net/docs/configuration#network-security)
 

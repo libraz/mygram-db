@@ -25,7 +25,7 @@
 - **クライアントライブラリ** — C/C++ はこのリポジトリに同梱し、Go・Node.js・Python は別リポジトリで提供しています。[go-mygram-client](https://github.com/libraz/go-mygram-client) · [node-mygramdb-client](https://github.com/libraz/node-mygramdb-client) · [python-mygramdb-client](https://github.com/libraz/python-mygramdb-client)
 - **binlog 関連ライブラリ** — binlog のワイヤーフォーマットは libmybinlog がデコードし、不正な入力は推測で読まずに拒否します。mysql-event-stream は同じデコード処理を土台にした MySQL/MariaDB 向けの独立した CDC エンジンで、Node.js と Python のバインディングを備えています。[libmybinlog](https://github.com/libraz/libmybinlog) · [mysql-event-stream](https://github.com/libraz/mysql-event-stream)
 
-ソースサーバーには `log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、`binlog_row_metadata=FULL`、`binlog_checksum=CRC32` が必要です。ソース自身がレプリカの場合は `log_replica_updates`（MariaDB は `log_slave_updates`）も ON にします。MygramDB は起動時にこれらを検査し、満たさない場合は起動しません。
+ソースサーバーには `log_bin=ON`、`binlog_format=ROW`、`binlog_row_image=FULL`、`binlog_row_metadata=FULL`、`binlog_checksum=CRC32` が必要です。MySQL ではさらに `gtid_mode=ON` と `binlog_transaction_compression=OFF` を設定し、`binlog_row_value_options` から `PARTIAL_JSON` を外します。MariaDB では `log_bin_compress=OFF` にし、`binlog_storage_engine` は設定しません。ソース自身がレプリカの場合は `log_replica_updates=ON`（MariaDB は `log_slave_updates=ON`）も必要です。MygramDB は起動時にすべて検査し、満たさない項目があれば起動しません。
 
 ## インストール
 
@@ -79,7 +79,7 @@ MySQL の接続先は起動時に確定します。`mysql.host` や `mysql.port`
 
 ## ネットワークの安全性
 
-同梱の Docker 環境は既定で localhost のみで待ち受けます。非ループバックの TCP bind には高エントロピーの `API_ADMIN_TOKEN` が必須で、未設定なら設定を拒否します。TCP 接続では、管理コマンド（`SET`、`SHOW VARIABLES`、`DUMP`、`SYNC`、`REPLICATION`、`OPTIMIZE`、`CACHE`、`CONFIG`、`DEBUG`）の前に同一接続で `AUTH <token>` を送る必要があります。HTTP の `POST /optimize`、`GET /config`、`GET /replication/status` は同じトークンを `Authorization: Bearer <token>` として受け取ります。Docker Compose は `.env` のプレースホルダーを置き換えるまで起動を拒否します。
+同梱の Docker 環境は既定で localhost のみで待ち受けます。非ループバックの TCP bind には高エントロピーの `API_ADMIN_TOKEN` が必須で、未設定なら設定を拒否します。この環境のように `api.admin_token` を設定した場合、TCP 接続では管理コマンド（`SET`、`SHOW VARIABLES`、`DUMP`、`SYNC`、`REPLICATION`、`OPTIMIZE`、`CACHE`、`CONFIG`、`DEBUG`）の前に同一接続で `AUTH <token>` を送る必要があります。HTTP の `POST /optimize`、`GET /config`、`GET /replication/status` は同じトークンを `Authorization: Bearer <token>` として受け取ります。トークンを設定していなければ、接続を許可されたクライアントは誰でもこれらを実行できます。Docker Compose は `.env` のプレースホルダーを置き換えるまで起動を拒否します。
 
 TCP ポートは限定した `NETWORK_ALLOW_CIDRS` と、プライベートまたは暗号化されたネットワークの内側に置いてください。プロトコルは `AUTH` トークンを暗号化せず、IPv4/IPv6 の全許可リストと public bind の組み合わせは拒否します。Docker ではサーバーから見えるアドレスがクライアントのホストではなく bridge gateway になるため、同梱の compose は bridge のレンジを許可し、公開範囲は loopback への ports マッピングで絞っています。[ネットワークセキュリティ](https://mygramdb.libraz.net/ja/docs/configuration#ネットワークセキュリティ)
 
