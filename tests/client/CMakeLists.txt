@@ -70,14 +70,24 @@ mygramdb_split_compiler_launcher(CMAKE_C_COMPILER CMAKE_C_COMPILER_ARG1
 mygramdb_split_compiler_launcher(CMAKE_CXX_COMPILER CMAKE_CXX_COMPILER_ARG1
   consumer_cxx_compiler consumer_cxx_launcher)
 
-# A coverage build instruments the client library, so linking it from an
-# uninstrumented consumer leaves the gcov symbols undefined. The consumer links
-# the runtime too, which keeps the export and header checks meaningful under
-# coverage instead of dropping the test from the only job that runs it.
+# A coverage or sanitizer build instruments the client library, so linking it
+# from an uninstrumented consumer leaves the runtime's symbols undefined. The
+# consumer links the runtime too, which keeps the export and header checks
+# meaningful in those builds.
 set(consumer_exe_linker_flags "")
 if(ENABLE_COVERAGE)
-  set(consumer_exe_linker_flags "--coverage")
+  string(APPEND consumer_exe_linker_flags " --coverage")
 endif()
+if(ENABLE_ASAN)
+  string(APPEND consumer_exe_linker_flags " -fsanitize=address")
+endif()
+if(ENABLE_TSAN)
+  string(APPEND consumer_exe_linker_flags " -fsanitize=thread")
+endif()
+if(ENABLE_UBSAN)
+  string(APPEND consumer_exe_linker_flags " -fsanitize=undefined")
+endif()
+string(STRIP "${consumer_exe_linker_flags}" consumer_exe_linker_flags)
 
 # Validate the installed SDK from a separate consumer project. This catches
 # missing transitive headers, broken CMake exports, and unusable pkg-config
@@ -130,8 +140,13 @@ gtest_discover_tests(search_expression_test
   DISCOVERY_TIMEOUT 30
 )
 
+# An instrumented client library needs the sanitizer runtime in the process that
+# loads it, and a stock Python interpreter has none. The smoke test checks the
+# exported C ABI, which instrumentation does not change.
 find_package(Python3 COMPONENTS Interpreter QUIET)
-if(Python3_Interpreter_FOUND)
+if(ENABLE_ASAN OR ENABLE_TSAN OR ENABLE_UBSAN)
+  message(STATUS "Sanitizer build: MygramClientCtypesSmokeTest will not be registered")
+elseif(Python3_Interpreter_FOUND)
   add_test(
     NAME MygramClientCtypesSmokeTest
     COMMAND ${Python3_EXECUTABLE}
