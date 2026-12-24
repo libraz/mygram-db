@@ -62,6 +62,8 @@ def build_mygramdb_command(scenario: Scenario, query: str) -> str:
 def build_mysql_query(scenario: Scenario, query: str) -> tuple[str, tuple]:
     """Build a MySQL query and parameters for the given scenario and query.
 
+    The conditions select the rows the e2e configuration indexes: enabled ones.
+
     Args:
         scenario: The benchmark scenario definition.
         query: The search term to use.
@@ -78,7 +80,7 @@ def build_mysql_query(scenario: Scenario, query: str) -> tuple[str, tuple]:
         sql = (
             "SELECT COUNT(*) as cnt FROM articles"
             " WHERE MATCH(content) AGAINST(%s IN BOOLEAN MODE)"
-            " AND enabled = 1 AND deleted_at IS NULL"
+            " AND enabled = 1"
         )
         if scenario.filters:
             for key, val in scenario.filters.items():
@@ -87,18 +89,17 @@ def build_mysql_query(scenario: Scenario, query: str) -> tuple[str, tuple]:
         return (sql, tuple(params))
 
     # search
-    sql = (
-        "SELECT id FROM articles"
-        " WHERE MATCH(content) AGAINST(%s IN BOOLEAN MODE)"
-        " AND enabled = 1 AND deleted_at IS NULL"
-    )
+    sql = "SELECT id FROM articles WHERE MATCH(content) AGAINST(%s IN BOOLEAN MODE) AND enabled = 1"
     if scenario.filters:
         for key, val in scenario.filters.items():
             sql += f" AND {key} = %s"
             params.append(val)
     if scenario.sort:
         sql += f" ORDER BY {scenario.sort}"
-    sql += f" LIMIT {scenario.limit}"
+    if scenario.offset > 0:
+        sql += f" LIMIT {scenario.offset}, {scenario.limit}"
+    else:
+        sql += f" LIMIT {scenario.limit}"
     return (sql, tuple(params))
 
 
