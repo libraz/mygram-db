@@ -9,6 +9,7 @@
 
 #include <spdlog/spdlog.h>
 
+#include <algorithm>
 #include <chrono>
 #include <optional>
 #include <utility>
@@ -518,9 +519,7 @@ void BinlogReader::ReaderThreadFunc() {
       std::string reader_failure_table;  // Empty when the failed event could not be tied to a table
       auto request_processing_failure_reconnect = [&](ProcessingFailureKind kind) {
         PublishProcessingFailure(kind);
-        if (static_cast<uint8_t>(kind) > static_cast<uint8_t>(processing_failure)) {
-          processing_failure = kind;
-        }
+        processing_failure = std::max(processing_failure, kind);
         connection_lost = true;
         if (binlog_stream_ != nullptr && binlog_connection_ != nullptr && binlog_connection_->IsConnected()) {
           binlog_stream_->Close(*binlog_connection_);
@@ -561,9 +560,7 @@ void BinlogReader::ReaderThreadFunc() {
         const auto requested_after_fetch =
             processing_failure_reconnect_requested_.exchange(ProcessingFailureKind::kNone, std::memory_order_acq_rel);
         if (requested_after_fetch != ProcessingFailureKind::kNone) {
-          if (static_cast<uint8_t>(requested_after_fetch) > static_cast<uint8_t>(processing_failure)) {
-            processing_failure = requested_after_fetch;
-          }
+          processing_failure = std::max(processing_failure, requested_after_fetch);
           connection_lost = true;
           binlog_stream_->Close(*binlog_connection_);
           break;
@@ -846,8 +843,7 @@ void BinlogReader::ReaderThreadFunc() {
               event.statement_tables = statement_tables;
             }
             if (spdlog::should_log(spdlog::level::debug)) {
-              if (event.type == BinlogEventType::INSERT || event.type == BinlogEventType::UPDATE ||
-                  event.type == BinlogEventType::DELETE) {
+              if (IsRowMutation(event.type)) {
                 const char* event_type_str = "UNKNOWN";
                 if (event.type == BinlogEventType::INSERT) {
                   event_type_str = "INSERT";
@@ -866,8 +862,7 @@ void BinlogReader::ReaderThreadFunc() {
               }
             }
 
-            if (event.type == BinlogEventType::INSERT || event.type == BinlogEventType::UPDATE ||
-                event.type == BinlogEventType::DELETE) {
+            if (IsRowMutation(event.type)) {
               position_state_.ObserveRows();
             }
             // The position moves only once the whole transaction is applied: after the last table a
@@ -910,10 +905,7 @@ void BinlogReader::ReaderThreadFunc() {
                (query_boundary == BinlogEventParser::QueryTransactionBoundary::kNone && !query_was_inside_transaction &&
                 safe_ignored_query));
           if (standalone_query_completed) {
-            auto progress = std::make_unique<BinlogEvent>();
-            progress->type = BinlogEventType::COMMIT;
-            progress->gtid = position_state_.received_gtid();
-            PushEvent(std::move(progress));
+            PushReceivedCommit();
           } else if (event_type == mybinlog::EventType::kQueryEvent && query_parsed &&
                      query_boundary == BinlogEventParser::QueryTransactionBoundary::kNone && !safe_ignored_query) {
             RejectUnsafeStatementEvent(query_data.query);
@@ -931,10 +923,7 @@ void BinlogReader::ReaderThreadFunc() {
         }
         if (position_state_.mariadb_standalone_group_open() &&
             BinlogEventParser::IsRowsStatementEnd(event_buffer, static_cast<unsigned long>(event_length))) {
-          auto progress = std::make_unique<BinlogEvent>();
-          progress->type = BinlogEventType::COMMIT;
-          progress->gtid = position_state_.received_gtid();
-          PushEvent(std::move(progress));
+          PushReceivedCommit();
           position_state_.CloseMariaDBStandaloneGroup();
         } else if (position_state_.mariadb_standalone_group_open() && event_type == mybinlog::EventType::kQueryEvent) {
           // Standalone QUERY_EVENT completion is handled above. Clear the group
@@ -966,9 +955,7 @@ void BinlogReader::ReaderThreadFunc() {
               processing_failure_reconnect_requested_.exchange(ProcessingFailureKind::kNone, std::memory_order_acq_rel);
           worker_failure_table.swap(worker_failure_table_);
         }
-        if (static_cast<uint8_t>(published) > static_cast<uint8_t>(processing_failure)) {
-          processing_failure = published;
-        }
+        processing_failure = std::max(processing_failure, published);
         const std::string applied_gtid = GetCurrentGTID();
         ResetProcessingBackoffAfterProgress(applied_gtid, last_processing_recovery_gtid, processing_reconnect_attempt);
         if (ShouldStopForProcessingFailure(processing_failure, applied_gtid, last_processing_failure_gtid,
@@ -999,19 +986,9 @@ void BinlogReader::ReaderThreadFunc() {
     }
 
   } catch (const std::exception& error) {
-    SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError,
-                                          std::string("Unhandled exception in binlog reader thread: ") + error.what()));
-    mygram::utils::StructuredLog()
-        .Event("binlog_fatal_error")
-        .Field("type", "reader_thread_exception")
-        .Field("error", error.what())
-        .Error();
-    should_stop_.store(true, std::memory_order_release);
+    StopOnThreadException("reader", &error);
   } catch (...) {
-    SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError,
-                                          "Unhandled non-standard exception in binlog reader thread"));
-    mygram::utils::StructuredLog().Event("binlog_fatal_error").Field("type", "reader_thread_unknown_exception").Error();
-    should_stop_.store(true, std::memory_order_release);
+    StopOnThreadException("reader", nullptr);
   }
 
   // Wake the worker thread in case it is blocked in PopEvent() waiting on

@@ -65,6 +65,11 @@ enum class BinlogEventType : uint8_t {
   UNKNOWN
 };
 
+/// Whether an event of this type carries a row change.
+constexpr bool IsRowMutation(BinlogEventType type) {
+  return type == BinlogEventType::INSERT || type == BinlogEventType::UPDATE || type == BinlogEventType::DELETE;
+}
+
 /**
  * @brief Binlog event
  *
@@ -569,6 +574,9 @@ class BinlogReader final : public IBinlogReader {
    */
   void WorkerThreadFunc();
 
+  /// Publish an exception that escaped a background thread, null when it is no std::exception, and stop.
+  void StopOnThreadException(const std::string& thread_name, const std::exception* error);
+
   /** Drop every queued event; the caller holds queue_mutex_. */
   void ClearQueueLocked();
 
@@ -708,6 +716,9 @@ class BinlogReader final : public IBinlogReader {
    * @param event Event to push (ownership transferred)
    */
   void PushEvent(std::unique_ptr<BinlogEvent> event);
+
+  /// Queue the commit of the received transaction behind the work parsed before it.
+  void PushReceivedCommit();
 
   /**
    * @brief Pop event from queue (blocking if empty)

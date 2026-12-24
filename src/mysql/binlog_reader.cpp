@@ -24,6 +24,7 @@
 #include "mysql/mariadb_binlog_stream.h"
 #include "mysql/mysql_binlog_stream.h"
 #include "server/server_types.h"  // For TableContext definition
+#include "utils/fd_guard.h"
 #include "utils/structured_log.h"
 
 // NOLINTBEGIN(cppcoreguidelines-pro-*,cppcoreguidelines-avoid-*,readability-magic-numbers)
@@ -116,88 +117,26 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     worker_failure_table_.reset();
   }
 
-  // RAII guard to manage all resources on failure
-  struct StartupGuard {
-    std::atomic<bool>& running_flag;
-    std::atomic<bool>& starting_flag;
-    std::unique_ptr<std::thread>& worker_thread;
-    std::unique_ptr<std::thread>& reader_thread;
-    std::unique_ptr<Connection>& binlog_conn;
-    std::unique_ptr<Connection>& metadata_conn;
-    std::unique_ptr<IBinlogStream>& stream;
-    std::atomic<bool>& should_stop;
-    std::mutex& queue_mutex;
-    std::condition_variable& queue_cv;
-    std::condition_variable& queue_full_cv;
-    bool success = false;
+  // Every failed start releases what it created. should_stop_ stays set; the next Start() clears it.
+  mygram::utils::ScopeGuard release_on_failure([this]() {
+    should_stop_.store(true, std::memory_order_release);
+    WakeQueueWaiters();
+    JoinThreadsAndReleaseConnections();
+    running_ = false;
+    starting_.store(false, std::memory_order_release);
+  });
 
-    StartupGuard(std::atomic<bool>& running, std::atomic<bool>& starting, std::unique_ptr<std::thread>& worker,
-                 std::unique_ptr<std::thread>& reader, std::unique_ptr<Connection>& conn,
-                 std::unique_ptr<Connection>& meta_conn, std::unique_ptr<IBinlogStream>& binlog_stream,
-                 std::atomic<bool>& stop, std::mutex& event_mutex, std::condition_variable& event_cv,
-                 std::condition_variable& event_full_cv)
-        : running_flag(running),
-          starting_flag(starting),
-          worker_thread(worker),
-          reader_thread(reader),
-          binlog_conn(conn),
-          metadata_conn(meta_conn),
-          stream(binlog_stream),
-          should_stop(stop),
-          queue_mutex(event_mutex),
-          queue_cv(event_cv),
-          queue_full_cv(event_full_cv) {}
-
-    ~StartupGuard() {
-      if (success) {
-        return;  // Success - don't clean up
-      }
-
-      // Failure - clean up all resources
-      should_stop = true;
-      { std::scoped_lock lock(queue_mutex); }
-      queue_cv.notify_all();
-      queue_full_cv.notify_all();
-
-      // Join threads if they were created
-      if (worker_thread && worker_thread->joinable()) {
-        worker_thread->join();
-      }
-      if (reader_thread && reader_thread->joinable()) {
-        reader_thread->join();
-      }
-
-      // Reset thread objects
-      worker_thread.reset();
-      reader_thread.reset();
-
-      // Reset connections and stream
-      stream.reset();
-      binlog_conn.reset();
-      metadata_conn.reset();
-
-      // Clear running flag to allow future Start() calls.
-      // Note: should_stop is NOT reset here — the next Start() call
-      // sets should_stop_ = false explicitly before launching threads.
-      running_flag = false;
-      starting_flag.store(false, std::memory_order_release);
-    }
-
-    StartupGuard(const StartupGuard&) = delete;
-    StartupGuard& operator=(const StartupGuard&) = delete;
-    StartupGuard(StartupGuard&&) = delete;
-    StartupGuard& operator=(StartupGuard&&) = delete;
+  const auto fail_start = [this](const char* type, const Error& error) {
+    SetLastError(error);
+    mygram::utils::LogBinlogError(type, current_gtid_, error.message());
+    return MakeUnexpected(error);
   };
-
-  StartupGuard guard(running_, starting_, worker_thread_, reader_thread_, binlog_connection_, metadata_connection_,
-                     binlog_stream_, should_stop_, queue_mutex_, queue_cv_, queue_full_cv_);
 
   // Validate server_id (must be non-zero for replication)
   if (config_.server_id == 0) {
-    SetLastError(
+    return fail_start(
+        "invalid_server_id",
         MakeError(ErrorCode::kMySQLBinlogError, "server_id must be set to a non-zero value for binlog replication"));
-    mygram::utils::LogBinlogError("invalid_server_id", current_gtid_, GetLastError());
-    return MakeUnexpected(GetLastErrorObject());
   }
 
   // The checks and later the column queries run on this connection. The main connection_ may have died unnoticed while
@@ -208,26 +147,23 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
   if (!metadata_connect_result) {
     const auto& failure = metadata_connect_result.error();
     const bool unreachable = failure.code() == ErrorCode::kMySQLConnectionFailed;
-    SetLastError(unreachable ? MakeError(ErrorCode::kMySQLDisconnected,
-                                         "MySQL connection not established: " + failure.message(), failure.context())
-                             : failure);
-    mygram::utils::LogBinlogError("startup_failed", current_gtid_, GetLastError());
-    return MakeUnexpected(GetLastErrorObject());
+    return fail_start("startup_failed",
+                      unreachable
+                          ? MakeError(ErrorCode::kMySQLDisconnected,
+                                      "MySQL connection not established: " + failure.message(), failure.context())
+                          : failure);
   }
 
   // Check if GTID mode is enabled
   auto gtid_mode_enabled = metadata_connection_->IsGTIDModeEnabled();
   if (!gtid_mode_enabled) {
-    SetLastError(gtid_mode_enabled.error());
-    mygram::utils::LogBinlogError("gtid_mode_query_failed", current_gtid_, GetLastError());
-    return MakeUnexpected(GetLastErrorObject());
+    return fail_start("gtid_mode_query_failed", gtid_mode_enabled.error());
   }
   if (!*gtid_mode_enabled) {
-    SetLastError(MakeError(ErrorCode::kMySQLGTIDNotEnabled,
-                           "GTID mode is not enabled on MySQL server. "
-                           "Please enable GTID mode (gtid_mode=ON) for binlog replication."));
-    mygram::utils::LogBinlogError("gtid_mode_disabled", current_gtid_, GetLastError());
-    return MakeUnexpected(GetLastErrorObject());
+    return fail_start("gtid_mode_disabled",
+                      MakeError(ErrorCode::kMySQLGTIDNotEnabled,
+                                "GTID mode is not enabled on MySQL server. "
+                                "Please enable GTID mode (gtid_mode=ON) for binlog replication."));
   }
 
   for (const auto& [table_name, ctx] : table_contexts_) {
@@ -263,7 +199,6 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
     SetLastError(MakeError(ErrorCode::kMySQLConnectionFailed,
                            "Failed to create binlog connection: " + connect_result.error().message()));
     mygram::utils::LogBinlogError("connection_failed", current_gtid_, GetLastError());
-    // StartupGuard will clean up binlog_connection_
     return MakeUnexpected(connect_result.error());
   }
 
@@ -296,7 +231,6 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
   // Validate connection before starting replication
   if (!ValidateConnection()) {
     mygram::utils::LogBinlogError("validation_failed", current_gtid_, GetLastError());
-    // StartupGuard will clean up binlog_connection_
     return MakeUnexpected(GetLastErrorObject());
   }
   mygram::utils::StructuredLog().Event("binlog_connection_validated").Field("gtid", current_gtid_).Info();
@@ -367,12 +301,11 @@ mygram::utils::Expected<void, mygram::utils::Error> BinlogReader::Start() {
         .Field("server_id", static_cast<int64_t>(config_.server_id))
         .Info();
     starting_.store(false, std::memory_order_release);
-    guard.success = true;  // Mark start as successful - StartupGuard won't clean up
+    release_on_failure.Release();
     return {};
   } catch (const std::exception& e) {
     SetLastError(MakeError(ErrorCode::kMySQLBinlogError, std::string("Failed to start threads: ") + e.what()));
     mygram::utils::LogBinlogError("thread_start_failed", GetCurrentGTID(), GetLastError());
-    // StartupGuard destructor will clean up all resources automatically
     return MakeUnexpected(GetLastErrorObject());
   }
 }
@@ -451,9 +384,7 @@ void BinlogReader::SetCurrentGTID(const std::string& gtid) {
   // a persistent schema incompatibility.
   schema_incompatible_.store(false, std::memory_order_release);
   SetLastError(mygram::utils::Error{});
-  last_applied_unix_time_.store(
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
-      std::memory_order_release);
+  last_applied_unix_time_.store(internal::UnixSecondsNow(), std::memory_order_release);
   mygram::utils::StructuredLog().Event("binlog_gtid_set").Field("gtid", gtid).Info();
 }
 
@@ -480,9 +411,7 @@ int64_t BinlogReader::GetSecondsSinceLastApplied() const {
     return -1;
   }
 
-  const int64_t now =
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-  return std::max<int64_t>(0, now - last_applied);
+  return std::max<int64_t>(0, internal::UnixSecondsNow() - last_applied);
 }
 
 size_t BinlogReader::GetQueueSize() const {

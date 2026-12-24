@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 #include <mutex>
 #include <optional>
 #include <string>
@@ -86,9 +87,8 @@ BinlogReader::ProcessingFailureKind BinlogReader::ClassifyProcessingFailure(mygr
 
 void BinlogReader::PublishProcessingFailure(ProcessingFailureKind kind) {
   auto current = processing_failure_reconnect_requested_.load(std::memory_order_acquire);
-  while (static_cast<uint8_t>(current) < static_cast<uint8_t>(kind) &&
-         !processing_failure_reconnect_requested_.compare_exchange_weak(current, kind, std::memory_order_release,
-                                                                        std::memory_order_acquire)) {
+  while (current < kind && !processing_failure_reconnect_requested_.compare_exchange_weak(
+                               current, kind, std::memory_order_release, std::memory_order_acquire)) {
   }
 }
 
@@ -129,6 +129,24 @@ void BinlogReader::FailClosedOnUnevaluableReplayWatermark(const std::string& tab
       .Field("gtid", gtid)
       .FieldError(error)
       .Error();
+  should_stop_.store(true, std::memory_order_release);
+}
+
+void BinlogReader::StopOnThreadException(const std::string& thread_name, const std::exception* error) {
+  using mygram::utils::ErrorCode;
+  using mygram::utils::MakeError;
+  mygram::utils::StructuredLog log;
+  log.Event("binlog_fatal_error");
+  if (error != nullptr) {
+    SetLastError(MakeError(ErrorCode::kMySQLBinlogError,
+                           "Unhandled exception in binlog " + thread_name + " thread: " + error->what()));
+    log.Field("type", thread_name + "_thread_exception").Field("error", error->what());
+  } else {
+    SetLastError(MakeError(ErrorCode::kMySQLBinlogError,
+                           "Unhandled non-standard exception in binlog " + thread_name + " thread"));
+    log.Field("type", thread_name + "_thread_unknown_exception");
+  }
+  log.Error();
   should_stop_.store(true, std::memory_order_release);
 }
 

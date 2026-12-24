@@ -129,19 +129,9 @@ void BinlogReader::WorkerThreadFunc() {
       }
     }
   } catch (const std::exception& error) {
-    SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError,
-                                          std::string("Unhandled exception in binlog worker thread: ") + error.what()));
-    mygram::utils::StructuredLog()
-        .Event("binlog_fatal_error")
-        .Field("type", "worker_thread_exception")
-        .Field("error", error.what())
-        .Error();
-    should_stop_.store(true, std::memory_order_release);
+    StopOnThreadException("worker", &error);
   } catch (...) {
-    SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError,
-                                          "Unhandled non-standard exception in binlog worker thread"));
-    mygram::utils::StructuredLog().Event("binlog_fatal_error").Field("type", "worker_thread_unknown_exception").Error();
-    should_stop_.store(true, std::memory_order_release);
+    StopOnThreadException("worker", nullptr);
   }
 
   WakeQueueWaiters();
@@ -242,6 +232,13 @@ void BinlogReader::PushEvent(std::unique_ptr<BinlogEvent> event) {
 
   event_queue_.push(std::move(event));
   queue_cv_.notify_one();
+}
+
+void BinlogReader::PushReceivedCommit() {
+  auto progress = std::make_unique<BinlogEvent>();
+  progress->type = BinlogEventType::COMMIT;
+  progress->gtid = position_state_.received_gtid();
+  PushEvent(std::move(progress));
 }
 
 std::unique_ptr<BinlogEvent> BinlogReader::PopEvent() {

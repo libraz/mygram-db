@@ -334,9 +334,7 @@ mygram::utils::Expected<std::string, mygram::utils::Error> BinlogReader::UpdateC
   // from. The commit path updates the position under an already-held lock, and
   // a lag figure that never moves reads as "perfectly caught up" no matter how
   // far behind replication really is.
-  last_applied_unix_time_.store(
-      std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch()).count(),
-      std::memory_order_release);
+  last_applied_unix_time_.store(internal::UnixSecondsNow(), std::memory_order_release);
   return applied_gtid;
 }
 
@@ -422,12 +420,8 @@ bool BinlogReader::ValidateConnection() {
                                                               same_server)) {
       RecordReplayObstacle(*obstacle);
     }
-    if (result.error_code.has_value()) {
-      SetLastError(mygram::utils::Error(*result.error_code, "Connection validation failed: " + result.error_message));
-    } else {
-      SetLastError(mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLBinlogError,
-                                            "Connection validation failed: " + result.error_message));
-    }
+    SetLastError(mygram::utils::MakeError(result.error_code.value_or(mygram::utils::ErrorCode::kMySQLBinlogError),
+                                          "Connection validation failed: " + result.error_message));
     mygram::utils::StructuredLog()
         .Event("binlog_connection_validation_failed")
         .Field("gtid", GetCurrentGTID())
