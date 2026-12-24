@@ -37,6 +37,26 @@ gtest_discover_tests(config_mysql_test
   PROPERTIES RESOURCE_LOCK config_file_io
 )
 
+# Listener exposure: client allow lists, the admin token, CORS and trusted proxies
+add_executable(config_network_test
+  config_network_test.cpp
+)
+
+target_link_libraries(config_network_test PRIVATE
+  mygramdb_config
+  GTest::gtest_main
+)
+target_compile_definitions(config_network_test PRIVATE
+  MYGRAMDB_SOURCE_DIR="${PROJECT_SOURCE_DIR}"
+)
+
+# RESOURCE_LOCK: Prevent parallel execution to avoid config file I/O conflicts
+gtest_discover_tests(config_network_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+  PROPERTIES RESOURCE_LOCK config_file_io
+)
+
 add_test(
   NAME DockerEntrypoint.ConfigSurfaceAndEscaping
   COMMAND sh
