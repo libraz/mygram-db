@@ -133,11 +133,21 @@ void RejectDocumentFields(const mygram::utils::Error& error, const char* event_t
 /// Drop every row of a table from the index, the store, the statistics and the cache.
 void ClearTableData(const std::string& table_name, index::Index& index, storage::DocumentStore& doc_store,
                     server::BM25Stats* bm25_stats, cache::CacheManager* cache_manager) {
-  index.Clear();
+  const auto clear_postings = [&] {
+    if (bm25_stats != nullptr) {
+      bm25_stats->Reset();
+    }
+    index.Clear();
+  };
+  // The store decides: postings stay when it kept its rows and go when it dropped them.
+  mygram::utils::ScopeGuard settle([&] {
+    if (doc_store.Size() == 0) {
+      clear_postings();
+    }
+  });
   doc_store.Clear();
-  if (bm25_stats != nullptr) {
-    bm25_stats->Reset();
-  }
+  settle.Release();
+  clear_postings();
   if (cache_manager != nullptr) {
     cache_manager->ClearTable(table_name);
   }

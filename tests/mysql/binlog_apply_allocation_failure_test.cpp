@@ -106,6 +106,7 @@ void* operator new(size_t size) {
 #include <algorithm>
 #include <chrono>
 #include <csignal>
+#include <limits>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -379,6 +380,15 @@ TEST_F(BinlogApplyReplayTest, ADeleteCutShortInTheStoreIsUndoneAndReplays) {
   CutShortEverywhere(
       StringOfLength(kPrimaryKeyLength), MakeEvent(BinlogEventType::DELETE, primary_key, 1, kOldText),
       [this, &primary_key] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, primary_key, 1, kOldText))); });
+}
+
+TEST_F(BinlogApplyReplayTest, AClearedTableCutShortKeepsEverythingOrNothing) {
+  constexpr SizeRange kAnySize = {0, std::numeric_limits<size_t>::max()};
+  for (const char* statement : {"TRUNCATE TABLE ", "DROP TABLE "}) {
+    SCOPED_TRACE(statement);
+    CutShortEverywhere(kAnySize, BinlogEvent::CreateDDL(table_config_, statement + table_config_.name),
+                       [this] { ASSERT_TRUE(Apply(MakeEvent(BinlogEventType::INSERT, "1", 1, kOldText))); });
+  }
 }
 
 /**
