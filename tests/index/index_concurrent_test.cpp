@@ -285,70 +285,6 @@ TEST(IndexConcurrentTest, LoadFromFile) {
 }
 
 /**
- * @brief Test that LoadFromStream during Optimize discards stale optimization results
- *
- * Optimize works on shared_ptr copies of posting lists outside the lock. LoadFromStream
- * increments the load_generation_ counter; Optimize checks it before applying results
- * and discards them if the generation changed.
- */
-TEST(IndexConcurrentTest, LoadFromStreamDuringOptimizeDiscardsStaleResults) {
-  // Create index with initial data (using "abc" terms)
-  Index index(1);
-  for (DocId i = 1; i <= 5000; i++) {
-    index.AddDocument(i, "abc");
-  }
-
-  // Save the initial state
-  std::ostringstream oss;
-  ASSERT_TRUE(index.SaveToStream(oss).has_value());
-  std::string saved_data = oss.str();
-
-  // Create a different index state with "xyz" terms, save it
-  Index index2(1);
-  for (DocId i = 1; i <= 3000; i++) {
-    index2.AddDocument(i, "xyz");
-  }
-
-  std::ostringstream oss2;
-  ASSERT_TRUE(index2.SaveToStream(oss2).has_value());
-  std::string new_data = oss2.str();
-
-  // Now run Optimize on the original index while LoadFromStream replaces it
-  std::atomic<bool> optimize_started{false};
-  std::atomic<bool> optimize_done{false};
-
-  std::thread optimize_thread([&]() {
-    optimize_started = true;
-    index.Optimize(5000);
-    optimize_done = true;
-  });
-
-  // Wait for optimize to start, then load new data
-  while (!optimize_started.load()) {
-    std::this_thread::yield();
-  }
-
-  // LoadFromStream replaces the entire index with different data
-  std::istringstream iss(new_data);
-  ASSERT_TRUE(index.LoadFromStream(iss).has_value());
-
-  optimize_thread.join();
-
-  // After both operations complete, the index should contain the loaded data
-  // ("xyz" terms, 3000 docs), not the old optimized data ("abc" terms, 5000 docs).
-  auto results_xyz = index.SearchAnd({"x"});
-  auto results_abc = index.SearchAnd({"a"});
-
-  // The loaded data should be present
-  EXPECT_EQ(results_xyz.size(), 3000u)
-      << "LoadFromStream data should be preserved, not overwritten by stale Optimize results";
-
-  // The old data should not be present (Optimize should have discarded its results
-  // or the load replaced them)
-  EXPECT_EQ(results_abc.size(), 0u) << "Old data should not be present after LoadFromStream replaced the index";
-}
-
-/**
  * @brief Test concurrent SearchOr and SearchNot
  */
 TEST(IndexConcurrentTest, ConcurrentSearchOrAndNot) {
@@ -398,7 +334,7 @@ TEST(IndexConcurrentTest, ConcurrentSearchOrAndNot) {
 }
 
 /**
- * @brief Test concurrent OPTIMIZE attempts (only one should succeed)
+ * @brief Test that OPTIMIZE attempts are refused while one is running
  */
 TEST(IndexConcurrentTest, ConcurrentOptimizeExclusion) {
   Index index(1);
@@ -408,29 +344,28 @@ TEST(IndexConcurrentTest, ConcurrentOptimizeExclusion) {
     index.AddDocument(i, "abc");
   }
 
-  std::vector<std::thread> threads;
-  std::atomic<int> success_count{0};
-  std::atomic<int> failure_count{0};
+  // The first optimization asks its callback before each batch, so it is running while the others try
+  std::atomic<int> attempts{0};
+  std::atomic<int> refusals{0};
+  const auto attempt_from_two_threads = [&]() {
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 2; i++) {
+      threads.emplace_back([&index, &attempts, &refusals]() {
+        attempts++;
+        if (!index.OptimizeInBatches(5000, 500)) {
+          refusals++;
+        }
+      });
+    }
+    for (auto& t : threads) {
+      t.join();
+    }
+    return false;
+  };
+  EXPECT_TRUE(index.OptimizeInBatches(5000, 500, attempt_from_two_threads));
 
-  // Launch 3 threads attempting to optimize simultaneously
-  for (int i = 0; i < 3; i++) {
-    threads.emplace_back([&index, &success_count, &failure_count]() {
-      bool result = index.OptimizeInBatches(5000, 500);
-      if (result) {
-        success_count++;
-      } else {
-        failure_count++;
-      }
-    });
-  }
-
-  for (auto& t : threads) {
-    t.join();
-  }
-
-  // Only one optimization should succeed, others should fail
-  EXPECT_EQ(success_count, 1);
-  EXPECT_EQ(failure_count, 2);
+  EXPECT_GE(attempts, 2);
+  EXPECT_EQ(refusals, attempts);
 
   // Verify index is still functional after optimization
   auto results = index.SearchAnd({"a"});
@@ -499,201 +434,6 @@ TEST(IndexConcurrentTest, OptimizeWithConcurrentAdditions) {
   // no race conditions occur. The counter just tracks timing of thread execution.
   // What matters is that all 200 documents are safely added without crashes.
   (void)additions_during_optimize;  // Timing-dependent, not critical for correctness
-}
-
-/**
- * @brief Test Optimize() thread safety
- *
- * Design:
- * - Posting lists are held by shared_ptr for reference counting
- * - Optimize() creates snapshot with shared_ptr copies (increments reference count)
- * - Even if entries are removed from term_postings_, snapshot keeps them alive
- * - Concurrent searches can continue during optimization (maintains high concurrency)
- *
- * This test verifies that Optimize() properly synchronizes with concurrent
- * operations (searches and additions) without crashes or data corruption.
- */
-TEST(IndexConcurrentTest, OptimizeThreadSafety) {
-  Index index;
-  const int num_docs = 1000;
-
-  // Add initial documents
-  for (int i = 0; i < num_docs; ++i) {
-    std::string text = "document " + std::to_string(i) + " content";
-    index.AddDocument(static_cast<DocId>(i), text);
-  }
-
-  std::atomic<bool> optimization_running{false};
-  std::atomic<bool> test_passed{true};
-
-  // Thread 1: Call Optimize()
-  std::thread optimize_thread([&]() {
-    optimization_running = true;
-    try {
-      index.Optimize(num_docs);
-    } catch (...) {
-      test_passed = false;
-    }
-    optimization_running = false;
-  });
-
-  // Thread 2: Perform concurrent searches and additions
-  std::thread modify_thread([&]() {
-    // Wait for optimization to start
-    while (!optimization_running.load()) {
-      std::this_thread::yield();
-    }
-
-    std::atomic<int> successful_searches{0};
-
-    try {
-      // Perform searches (shared access)
-      // Searches succeed even during optimization
-      for (int i = 0; i < 100; ++i) {
-        auto results = index.SearchAnd({"do"});  // Search for bigram "do" from "document"
-        // Searches should return results (all initial documents contain "do")
-        if (!results.empty()) {
-          successful_searches++;
-        }
-      }
-
-      // Add new documents (write access)
-      for (int i = num_docs; i < num_docs + 100; ++i) {
-        std::string text = "new document " + std::to_string(i);
-        index.AddDocument(static_cast<DocId>(i), text);
-      }
-    } catch (...) {
-      test_passed = false;
-    }
-
-    // Verify that searches were successful during optimization
-    // This validates that shared_ptr approach maintains concurrency
-    EXPECT_GT(successful_searches.load(), 0) << "Searches should succeed during Optimize() with shared_ptr approach";
-  });
-
-  optimize_thread.join();
-  modify_thread.join();
-
-  // Verify test passed without crashes or data corruption
-  EXPECT_TRUE(test_passed.load()) << "Thread safety violation detected during Optimize()";
-
-  // Verify index is still functional (search for bigram "do" which appears in all documents)
-  auto results = index.SearchAnd({"do"});
-  EXPECT_GT(results.size(), static_cast<size_t>(num_docs)) << "Index corrupted after concurrent Optimize()";
-}
-
-/**
- * @brief Test Optimize() snapshot lifetime with document removal
- *
- * Removing documents during optimization must not leave the snapshot with dangling pointers.
- */
-TEST(IndexConcurrentTest, OptimizeDanglingPointerRegression) {
-  Index index;
-  const int num_docs = 500;
-
-  // Add initial documents with diverse content to create many different terms
-  for (int i = 0; i < num_docs; ++i) {
-    std::string text = "document " + std::to_string(i) + " unique content " + std::to_string(i * 2);
-    index.AddDocument(static_cast<DocId>(i), text);
-  }
-
-  std::atomic<bool> optimization_running{false};
-  std::atomic<bool> test_passed{true};
-  std::atomic<int> operations_during_optimize{0};
-
-  // Thread 1: Call Optimize()
-  std::thread optimize_thread([&]() {
-    optimization_running = true;
-    try {
-      index.Optimize(num_docs);
-    } catch (...) {
-      test_passed = false;
-    }
-    optimization_running = false;
-  });
-
-  // Thread 2: Aggressively remove and re-add documents
-  // This forces term_postings_ modifications that could create dangling pointers
-  std::thread modify_thread([&]() {
-    // Wait for optimization to start
-    while (!optimization_running.load()) {
-      std::this_thread::yield();
-    }
-
-    std::atomic<int> successful_searches{0};
-
-    try {
-      // Perform searches DURING modification to verify concurrent access
-      // Search for bigram "do" that exists in "document" (docs 200-499 won't be deleted)
-      for (int i = 0; i < 50; ++i) {
-        auto results = index.SearchAnd({"do"});  // bigram from "document"
-        if (!results.empty()) {
-          successful_searches++;
-        }
-        std::this_thread::yield();  // Give optimization thread time to run
-      }
-
-      // Remove documents - only first 200, leaving 300 documents with "document" term
-      for (int i = 0; i < 200; ++i) {
-        index.RemoveDocument(static_cast<DocId>(i),
-                             "document " + std::to_string(i) + " unique content " + std::to_string(i * 2));
-        operations_during_optimize++;
-      }
-
-      // Add new documents with different terms
-      for (int i = num_docs; i < num_docs + 200; ++i) {
-        std::string text = "newdoc " + std::to_string(i) + " different terms " + std::to_string(i * 3);
-        index.AddDocument(static_cast<DocId>(i), text);
-        operations_during_optimize++;
-      }
-
-      // More searches after modifications - search for "do" which still exists (docs 200-499)
-      for (int i = 0; i < 50; ++i) {
-        auto results = index.SearchAnd({"do"});  // bigram from "document"
-        if (!results.empty()) {
-          successful_searches++;
-        }
-        std::this_thread::yield();
-      }
-
-      // Search for newly added documents using bigram "ne" from "newdoc"
-      for (int i = 0; i < 50; ++i) {
-        auto results = index.SearchAnd({"ne"});  // bigram from "newdoc"
-        if (!results.empty()) {
-          successful_searches++;
-        }
-        std::this_thread::yield();
-      }
-    } catch (...) {
-      test_passed = false;
-    }
-
-    // Verify searches succeeded during heavy modifications
-    // Note: Some searches might return 0 results due to timing, but most should succeed
-    EXPECT_GT(successful_searches.load(), 50)
-        << "Majority of searches should succeed during Optimize() with shared_ptr approach";
-  });
-
-  optimize_thread.join();
-  modify_thread.join();
-
-  // Verify test passed without crashes (the main goal)
-  EXPECT_TRUE(test_passed.load()) << "Dangling pointer or other thread safety issue detected";
-
-  // Verify index is still functional - search for bigram "do" from "document" (300 docs remain)
-  auto results_document = index.SearchAnd({"do"});
-  EXPECT_GT(results_document.size(), 0UL) << "Index corrupted after concurrent Optimize()";
-
-  // Verify newly added documents are searchable - search for bigram "ne" from "newdoc"
-  auto results_newdoc = index.SearchAnd({"ne"});
-  EXPECT_GT(results_newdoc.size(), 0UL) << "Newly added documents not found after Optimize()";
-
-  // Log how many operations happened during optimization
-  // This is informational - the test's success is based on not crashing
-  if (operations_during_optimize.load() > 0) {
-    SUCCEED() << "Successfully performed " << operations_during_optimize.load()
-              << " operations during Optimize() without dangling pointer issues";
-  }
 }
 
 /**

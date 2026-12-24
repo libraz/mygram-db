@@ -73,6 +73,10 @@ void Index::Optimize(uint64_t total_docs) {
     optimized_postings[std::string(term)] = posting->Clone(total_docs);
   }
 
+  if (before_batch_optimization_publish_hook_for_test_) {
+    before_batch_optimization_publish_hook_for_test_();
+  }
+
   // Step 2: Atomically swap the old index with the new optimized index
   // Brief exclusive lock to update the map
   size_t term_count = 0;
