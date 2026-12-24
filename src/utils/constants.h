@@ -70,13 +70,6 @@ constexpr size_t kEstimatedBytesPerBinlogRow = 100;
 constexpr size_t kMaxPreReserveRows = 10000;
 
 // ============================================================================
-// GTID constants
-// ============================================================================
-
-/// Length of the "gtid=" prefix in start_from configuration
-constexpr size_t kGtidPrefixLength = 5;
-
-// ============================================================================
 // Character encoding constants
 // ============================================================================
 
