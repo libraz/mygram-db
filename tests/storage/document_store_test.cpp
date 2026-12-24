@@ -734,7 +734,7 @@ TEST(DocumentStoreTest, ComplexEmoji) {
  * After adding and removing many documents, calling Compact() should
  * reduce memory usage by rehashing the internal hash maps.
  */
-TEST(DocumentStoreTest, Bug20_CompactReducesMemoryUsage) {
+TEST(DocumentStoreTest, CompactReducesMemoryUsage) {
   DocumentStore store;
 
   // Add many documents
@@ -783,7 +783,7 @@ TEST(DocumentStoreTest, Bug20_CompactReducesMemoryUsage) {
 /**
  * @test Clear() should also reclaim memory
  */
-TEST(DocumentStoreTest, Bug20_ClearReclaimsMemory) {
+TEST(DocumentStoreTest, ClearReclaimsMemory) {
   DocumentStore store;
 
   // Add many documents

@@ -16,17 +16,8 @@
 
 using namespace mygramdb::storage;
 
-/**
- * @test Stream error checking during LoadFromFile
- *
- * This test verifies that stream read operations during snapshot loading
- * have proper error checking to detect corrupted or truncated files.
- * ifs.good() is checked after each ifs.read().
- *
- * Note: Direct testing of stream errors requires creating corrupted files,
- * which is complex in unit tests. This test verifies basic load functionality.
- */
-TEST(DocumentStoreTest, Bug36_LoadFromFileBasicValidation) {
+// Integer, string, floating point and boolean filter values survive a save and a load.
+TEST(DocumentStoreTest, SaveAndLoadKeepPrimaryKeysAndFilterValues) {
   DocumentStore store;
 
   // Add documents with various filter types to exercise all read paths
@@ -42,7 +33,7 @@ TEST(DocumentStoreTest, Bug36_LoadFromFileBasicValidation) {
   EXPECT_TRUE(store.AddDocument("pk2", filters2).has_value());
 
   // Save to file
-  std::string filepath = "/tmp/bug36_test_snapshot.bin";
+  std::string filepath = "/tmp/document_store_filter_round_trip.bin";
   auto save_result = store.SaveToFile(filepath);
   ASSERT_TRUE(save_result.has_value()) << "Save should succeed";
 
@@ -65,6 +56,11 @@ TEST(DocumentStoreTest, Bug36_LoadFromFileBasicValidation) {
   auto name = store2.GetFilterValue(*doc1, "name");
   ASSERT_TRUE(name.has_value());
   EXPECT_EQ(std::get<std::string>(*name), "test document with long name");
+  EXPECT_EQ(store2.GetFilterValue(*doc1, "score"), FilterValue(95.5));
+
+  const auto doc2 = store2.GetDocId("pk2");
+  EXPECT_EQ(store2.GetFilterValue(*doc2, "status"), FilterValue(int64_t{2}));
+  EXPECT_EQ(store2.GetFilterValue(*doc2, "is_active"), FilterValue(true));
 
   // Clean up
   std::remove(filepath.c_str());
