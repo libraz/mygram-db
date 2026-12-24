@@ -11,6 +11,11 @@
 #include <fstream>
 #include <iterator>
 #include <nlohmann/json.hpp>
+#include <regex>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
 
 #include "config/config_help.h"
 #include "config/config_internal.h"
@@ -27,6 +32,44 @@ namespace {
 /// True for the bind addresses that keep a listener off every external interface.
 bool BindsLoopbackOnly(const std::string& bind) {
   return bind == "localhost" || bind == "::1" || bind.rfind("127.", 0) == 0;
+}
+
+/// Adds the dotted path of every key @p schema declares below @p prefix; array items add no path component.
+void CollectSchemaKeys(const json& schema, const std::string& prefix, std::set<std::string>& keys) {
+  if (schema.contains("items")) {
+    CollectSchemaKeys(schema["items"], prefix, keys);
+  }
+  if (!schema.contains("properties")) {
+    return;
+  }
+  for (const auto& [name, property] : schema["properties"].items()) {
+    const std::string path = prefix.empty() ? name : prefix + "." + name;
+    keys.insert(path);
+    CollectSchemaKeys(property, path, keys);
+  }
+}
+
+/// Dotted paths of the keys in a block-style YAML template, commented-out keys ("# key:") included.
+std::set<std::string> TemplateKeys(std::istream& input) {
+  static const std::regex comment_marker(R"(^(\s*)# )");
+  static const std::regex key_line(R"(^(\s*(?:- )?)([a-z0-9_]+):(?:\s|$))");
+  std::set<std::string> keys;
+  std::vector<std::pair<size_t, std::string>> parents;  // column and path of each enclosing key
+  for (std::string line; std::getline(input, line);) {
+    line = std::regex_replace(line, comment_marker, "$1");
+    std::smatch match;
+    if (!std::regex_search(line, match, key_line)) {
+      continue;
+    }
+    const auto column = static_cast<size_t>(match[1].length());
+    while (!parents.empty() && parents.back().first >= column) {
+      parents.pop_back();
+    }
+    const std::string path = parents.empty() ? match[2].str() : parents.back().second + "." + match[2].str();
+    parents.emplace_back(column, path);
+    keys.insert(path);
+  }
+  return keys;
 }
 
 }  // namespace
@@ -1182,6 +1225,26 @@ TEST(ConfigTest, CompleteExampleCoversTheKeysThatCanRefuseStartup) {
       << "the complete template omits api.admin_token, which a non-loopback bind requires";
   EXPECT_NE(text.find("openssl rand -hex 32"), std::string::npos)
       << "the complete template names api.admin_token without saying how to generate one";
+}
+
+TEST(ConfigTest, CompleteExampleCarriesEverySchemaKey) {
+  std::ifstream schema_file(SourcePath("src/config/config-schema.json"));
+  ASSERT_TRUE(schema_file) << "cannot read src/config/config-schema.json";
+  json schema = json::parse(schema_file);
+  // The template leaves these out on purpose and says so in its header.
+  for (const auto* legacy : {"index", "server"}) {
+    ASSERT_EQ(schema["properties"].erase(legacy), 1U) << legacy;
+  }
+  std::set<std::string> schema_keys;
+  CollectSchemaKeys(schema, "", schema_keys);
+  ASSERT_TRUE(schema_keys.count("tables.text_source.column") == 1) << "the schema walk misses nested keys";
+
+  std::ifstream complete(SourcePath("examples/config.yaml"));
+  ASSERT_TRUE(complete) << "cannot read examples/config.yaml";
+  const auto template_keys = TemplateKeys(complete);
+  for (const auto& key : schema_keys) {
+    EXPECT_EQ(template_keys.count(key), 1U) << "examples/config.yaml has no line for " << key;
+  }
 }
 
 TEST(ConfigTest, CompleteYamlAndJsonExamplesHaveIdenticalCanonicalProjection) {
