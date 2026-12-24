@@ -33,6 +33,12 @@ def test_package_installs_the_shared_unit(source: Path) -> None:
     assert not (ROOT / "support/deb/debian/mygramdb.service").exists()
 
 
+def test_rpm_leaves_a_running_service_alone_on_upgrade() -> None:
+    lines = (ROOT / RPM_SPEC).read_text(encoding="utf-8").splitlines()
+    assert "%systemd_postun %{name}.service" in lines
+    assert not any(line.startswith("%systemd_postun_with_restart") for line in lines)
+
+
 def test_deb_leaves_service_state_to_the_operator() -> None:
     rules = (ROOT / DEB_RULES).read_text(encoding="utf-8")
     assert "dh_installsystemd --name=mygramdb --no-enable --no-start --no-stop-on-upgrade" in rules

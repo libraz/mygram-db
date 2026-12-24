@@ -138,14 +138,17 @@ DOCKERFILE="${TMPDIR}/Dockerfile"
 cp "${ROOT_DIR}/support/testing/config-rpm-test.yaml" "$CONFIG_FILE"
 
 if [ "$PKG_TYPE" = "rpm" ]; then
+    # The documented sequence, signatures checked; EL10 has the client library in AppStream.
+    CLIENT_LIBRARY_SETUP=""
+    if [ "$EL_VERSION" = 9 ]; then
+        CLIENT_LIBRARY_SETUP="RUN dnf install -y https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm && dnf module disable -y mysql"
+    fi
     cat > "$DOCKERFILE" << DOCKERFILE
 FROM ${BASE_IMAGE}
-RUN dnf install -y --nogpgcheck https://dev.mysql.com/get/mysql84-community-release-el${EL_VERSION}-1.noarch.rpm && \
-    (dnf module disable -y mysql 2>/dev/null || true) && \
-    dnf install -y --allowerasing --nogpgcheck procps-ng curl systemd && \
-    dnf clean all
+RUN dnf install -y --allowerasing procps-ng curl systemd
+${CLIENT_LIBRARY_SETUP}
 COPY dist/rpm/mygramdb-${VERSION}-1.el${EL_VERSION}.${ARCH}.rpm /tmp/mygramdb.rpm
-RUN dnf install -y --nogpgcheck /tmp/mygramdb.rpm && rm -f /tmp/mygramdb.rpm
+RUN dnf install -y /tmp/mygramdb.rpm && rm -f /tmp/mygramdb.rpm
 COPY config-test.yaml /etc/mygramdb/config.yaml
 DOCKERFILE
 else
@@ -224,8 +227,7 @@ else
 fi
 
 # Test: --version
-VERSION_OUTPUT=$(run_test "/usr/bin/mygramdb --version" 2>&1 || true)
-if echo "$VERSION_OUTPUT" | grep -qiE "mygramdb|v?[0-9]+\.[0-9]+"; then
+if VERSION_OUTPUT=$(run_test "/usr/bin/mygramdb --version") && [ "$VERSION_OUTPUT" = "MygramDB v${VERSION}" ]; then
     pass "--version: ${VERSION_OUTPUT}"
 else
     fail "--version returned unexpected output: ${VERSION_OUTPUT}"
@@ -256,10 +258,10 @@ else
 fi
 
 # Test: file layout
-if run_test "test -f /etc/mygramdb/config.yaml.example || test -f /etc/mygramdb/config.yaml" > /dev/null 2>&1; then
-    pass "Config file installed in /etc/mygramdb/"
+if run_test "test -f /etc/mygramdb/config.yaml.example" > /dev/null 2>&1; then
+    pass "Example config installed in /etc/mygramdb/"
 else
-    fail "Config file not found in /etc/mygramdb/"
+    fail "Example config not found in /etc/mygramdb/"
 fi
 
 if run_test "test -d /var/lib/mygramdb" > /dev/null 2>&1; then
@@ -308,7 +310,7 @@ if run_test "test -f /usr/lib/systemd/system/mygramdb.service || test -f /lib/sy
         else
             rpm -q --scripts mygramdb
         fi') && [ -n "$SCRIPTLETS" ]; then
-        if STATE_CHANGE=$(echo "$SCRIPTLETS" | grep -v '^[[:space:]]*#' | grep -E '_dh_action|start '); then
+        if STATE_CHANGE=$(echo "$SCRIPTLETS" | grep -v '^[[:space:]]*#' | grep -E '_dh_action|start |mark-restart'); then
             fail "Package scripts start or restart the service: $STATE_CHANGE"
         else
             pass "Package scripts do not start or restart the service"
@@ -377,11 +379,11 @@ else
         --mysql-native-password=ON \
         > /dev/null 2>&1
 
-    # Wait for MySQL to be ready
+    # Over TCP: the image's temporary init server answers on the socket only.
     echo "  Waiting for MySQL to be ready..."
     MYSQL_READY=false
     for i in $(seq 1 60); do
-        if docker exec "$MYSQL_CONTAINER" mysqladmin ping -h localhost -u root -proot_password 2>/dev/null | grep -q "alive"; then
+        if docker exec "$MYSQL_CONTAINER" mysqladmin ping -h 127.0.0.1 -u root -proot_password 2>/dev/null | grep -q "alive"; then
             MYSQL_READY=true
             break
         fi
