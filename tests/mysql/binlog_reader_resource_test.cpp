@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <string>
 #include <thread>
 
 #include "config/config.h"
@@ -60,9 +61,17 @@ class BinlogReaderResourceTest : public ::testing::Test {
 
     connection_ = std::make_unique<Connection>(conn_config);
 
-    // Setup table config
+    // Setup table config, with a table of the fixture's own
+    writer_ = std::make_unique<Connection>(conn_config);
+    auto writer_connect = writer_->Connect("reader-resource-writer");
+    ASSERT_TRUE(writer_connect) << "MySQL connection failed: " << writer_connect.error().message();
+    const auto suffix = std::to_string(std::chrono::steady_clock::now().time_since_epoch().count() & 0x7fffffff);
+    fixture_table_ = "mygram_it_reader_resource_" + suffix;
+    auto created = writer_->ExecuteUpdate("CREATE TABLE " + fixture_table_ +
+                                          " (id BIGINT NOT NULL PRIMARY KEY, content TEXT NOT NULL) ENGINE=InnoDB");
+    ASSERT_TRUE(created) << "The test table could not be created: " << created.error().message();
     table_config_.database = mysql_config_.database;
-    table_config_.name = "articles";
+    table_config_.name = fixture_table_;
     table_config_.primary_key = "id";
     table_config_.text_source.column = "content";
   }
@@ -73,10 +82,16 @@ class BinlogReaderResourceTest : public ::testing::Test {
       reader_->Stop();
       reader_.reset();
     }
+    if (writer_ && !fixture_table_.empty()) {
+      (void)writer_->ExecuteUpdate("DROP TABLE IF EXISTS " + fixture_table_);
+    }
+    writer_.reset();
     connection_.reset();
   }
 
   std::unique_ptr<Connection> connection_;
+  std::unique_ptr<Connection> writer_;
+  std::string fixture_table_;
   std::unique_ptr<index::Index> index_;
   std::unique_ptr<storage::DocumentStore> doc_store_;
   std::unique_ptr<server::ServerStats> stats_;
@@ -200,10 +215,9 @@ TEST_F(BinlogReaderResourceTest, DestructorCleanup) {
     BinlogReader reader(*connection_, *index_, *doc_store_, table_config_, mysql_config_, reader_config, stats_.get());
 
     auto start_result = reader.Start();
-    if (start_result) {
-      EXPECT_TRUE(reader.IsRunning());
-      std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    ASSERT_TRUE(start_result) << "Start failed: " << reader.GetLastError();
+    EXPECT_TRUE(reader.IsRunning());
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
 
     // Destructor should clean up properly
   }  // reader goes out of scope here
@@ -265,23 +279,22 @@ TEST_F(BinlogReaderResourceTest, GTIDPersistence) {
                                            reader_config, stats_.get());
 
   // Set initial GTID
-  std::string initial_gtid = "test-uuid:1-100";
+  auto executed_gtid = connection_->GetExecutedGTID();
+  ASSERT_TRUE(executed_gtid) << executed_gtid.error().message();
+  const std::string initial_gtid = *executed_gtid;
+  ASSERT_FALSE(initial_gtid.empty());
   reader_->SetCurrentGTID(initial_gtid);
 
   // Verify GTID was set
   std::string retrieved_gtid = reader_->GetCurrentGTID();
   EXPECT_EQ(retrieved_gtid, initial_gtid) << "GTID should be preserved";
 
-  // Start and stop (if possible)
+  // Nothing is written while the reader runs, so the position survives Start() and Stop() unchanged
   auto start_result = reader_->Start();
-  if (start_result) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    reader_->Stop();
-
-    // GTID should still be accessible after Stop
-    retrieved_gtid = reader_->GetCurrentGTID();
-    EXPECT_FALSE(retrieved_gtid.empty()) << "GTID should be preserved after Stop";
-  }
+  ASSERT_TRUE(start_result) << "Start failed: " << reader_->GetLastError();
+  std::this_thread::sleep_for(std::chrono::milliseconds(100));
+  reader_->Stop();
+  EXPECT_EQ(reader_->GetCurrentGTID(), initial_gtid) << "GTID should be preserved after Stop";
 }
 
 TEST_F(BinlogReaderResourceTest, SnapshotAndLiveBinlogPreserveFilterTextAndEmptyStateParity) {
