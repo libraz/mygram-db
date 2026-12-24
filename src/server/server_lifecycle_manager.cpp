@@ -11,6 +11,7 @@
 
 #include "cache/cache_manager.h"
 #include "config/runtime_variable_manager.h"
+#include "server/dump_path.h"
 #include "server/handlers/admin_handler.h"
 #include "server/handlers/cache_handler.h"
 #include "server/handlers/debug_handler.h"
@@ -125,7 +126,7 @@ mygram::utils::Expected<InitializedComponents, mygram::utils::Error> ServerLifec
   // Orphan cleanup belongs to server initialization, not periodic snapshot
   // retention, so it also runs when automatic snapshots are disabled or when
   // no full application config was supplied.
-  mygram::utils::SweepOrphanDumpTempFiles(dump_dir_,
+  mygram::utils::SweepOrphanDumpTempFiles(ResolveDumpDirectory(dump_dir_),
                                           std::chrono::duration_cast<std::chrono::seconds>(kOrphanDumpTempMaxAge));
 
   components.thread_pool = InitThreadPool();

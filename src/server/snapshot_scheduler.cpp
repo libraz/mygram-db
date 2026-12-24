@@ -14,8 +14,10 @@
 #include <iomanip>
 #include <optional>
 #include <sstream>
+#include <string>
 
 #include "mysql/binlog_reader_interface.h"
+#include "server/dump_path.h"
 #include "server/dump_shutdown.h"
 #include "server/log_field_names.h"
 #include "server/operation_coordinator.h"
@@ -262,23 +264,21 @@ bool SnapshotScheduler::TakeSnapshot() {
     std::ostringstream filename;
     filename << "auto_" << std::put_time(&tm_buf, "%Y%m%d_%H%M%S") << ".dmp";
 
-    std::filesystem::path dump_path = std::filesystem::path(dump_dir_) / filename.str();
+    // A directory that does not exist yet stays as configured; the writer creates it.
+    const std::string dump_path = (std::filesystem::path(ResolveDumpDirectory(dump_dir_)) / filename.str()).string();
 
     if (dump_progress_ != nullptr) {
       // A manual save publishes its outcome after giving up the slot; let it
       // finish so it cannot overwrite this snapshot's status.
       dump_progress_->JoinWorker();
-      dump_progress_->Reset(DumpStatus::SAVING, dump_path.string(), catalog_->GetTables().size());
+      dump_progress_->Reset(DumpStatus::SAVING, dump_path, catalog_->GetTables().size());
     }
 
-    mygram::utils::StructuredLog()
-        .Event("snapshot_taking")
-        .Field(log_fields::kFieldFilepath, dump_path.string())
-        .Info();
+    mygram::utils::StructuredLog().Event("snapshot_taking").Field(log_fields::kFieldFilepath, dump_path).Info();
 
     std::optional<std::string> failure;
     try {
-      failure = WriteSnapshot(dump_path.string());
+      failure = WriteSnapshot(dump_path);
     } catch (const std::exception& e) {
       mygram::utils::StructuredLog().Event("snapshot_save_exception").Field(log_fields::kFieldError, e.what()).Error();
       failure = "Scheduled snapshot exception: " + std::string(e.what());
@@ -299,12 +299,9 @@ bool SnapshotScheduler::TakeSnapshot() {
       return false;
     }
 
-    mygram::utils::StructuredLog()
-        .Event("snapshot_completed")
-        .Field(log_fields::kFieldFilepath, dump_path.string())
-        .Info();
+    mygram::utils::StructuredLog().Event("snapshot_completed").Field(log_fields::kFieldFilepath, dump_path).Info();
     if (dump_progress_ != nullptr) {
-      dump_progress_->Complete(dump_path.string(), free_slots);
+      dump_progress_->Complete(dump_path, free_slots);
     }
     if (stats_ != nullptr) {
       stats_->RecordDumpSuccess();

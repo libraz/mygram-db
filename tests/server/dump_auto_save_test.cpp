@@ -7,6 +7,7 @@
 #include <gtest/gtest.h>
 #include <spdlog/spdlog.h>
 #include <sys/socket.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 #include <atomic>
@@ -24,6 +25,7 @@
 #include "index/index.h"
 #include "server/tcp_server.h"
 #include "storage/document_store.h"
+#include "utils/atomic_file_writer.h"
 
 using namespace mygramdb::server;
 using namespace mygramdb;
@@ -285,6 +287,72 @@ TEST_F(DumpAutoSaveTest, ManualDumpsNotAffected) {
   // Should have at most 'retain' auto-saved files
   EXPECT_GE(auto_file_count, 1);
   EXPECT_LE(auto_file_count, config.dump.retain);
+}
+
+/**
+ * @brief An interrupted save's temp file is reclaimed at start, also below a symlinked dump directory
+ */
+TEST_F(DumpAutoSaveTest, StartReclaimsOrphanTempFilesThroughASymlinkedDumpDirectory) {
+  const pid_t dead_pid = fork();
+  ASSERT_GE(dead_pid, 0);
+  if (dead_pid == 0) {
+    _exit(0);
+  }
+  ASSERT_EQ(waitpid(dead_pid, nullptr, 0), dead_pid);
+
+  const auto real_dir = test_dir_ / "real";
+  const auto linked_dir = test_dir_ / "linked";
+  std::filesystem::create_directory(real_dir);
+  std::filesystem::create_directory_symlink(real_dir, linked_dir);
+
+  const std::string temp_name = "backup.dmp.tmp." + std::to_string(dead_pid) + ".1";
+  const auto temp_path = real_dir / temp_name;
+  const auto marker_path =
+      real_dir / (std::string(mygram::utils::kDumpTempOwnerMarkerPrefix) + std::to_string(dead_pid) + ".1");
+  std::ofstream(temp_path) << "interrupted";
+  std::ofstream(marker_path) << "MYGRAMDB_DUMP_TEMP_OWNER\n1\n"
+                             << dead_pid << "\n0\n0\n"
+                             << temp_name.size() << "\n"
+                             << temp_name;
+  std::filesystem::permissions(marker_path, std::filesystem::perms::owner_read | std::filesystem::perms::owner_write);
+  const auto old_time = std::filesystem::file_time_type::clock::now() - std::chrono::hours(2);
+  std::filesystem::last_write_time(temp_path, old_time);
+  std::filesystem::last_write_time(marker_path, old_time);
+
+  config::Config config;
+  config.dump.dir = linked_dir.string();
+  config.dump.interval_sec = 0;
+  ServerConfig server_config;
+  server_config.port = 0;
+  TcpServer server(server_config, table_contexts_, config.dump.dir, &config, nullptr);
+  ASSERT_TRUE(server.Start());
+  EXPECT_TRUE(server.Stop().has_value());
+
+  EXPECT_FALSE(std::filesystem::exists(temp_path));
+  EXPECT_FALSE(std::filesystem::exists(marker_path));
+}
+
+/**
+ * @brief Snapshots are written when dump.dir is a symlink, as DUMP SAVE does
+ */
+TEST_F(DumpAutoSaveTest, AutoSaveThroughASymlinkedDumpDirectory) {
+  const auto real_dir = test_dir_ / "real";
+  const auto linked_dir = test_dir_ / "linked";
+  std::filesystem::create_directory(real_dir);
+  std::filesystem::create_directory_symlink(real_dir, linked_dir);
+
+  config::Config config;
+  config.dump.dir = linked_dir.string();
+  config.dump.interval_sec = 1;
+  config.dump.retain = 3;
+  ServerConfig server_config;
+  server_config.port = 0;
+  TcpServer server(server_config, table_contexts_, config.dump.dir, &config, nullptr);
+  ASSERT_TRUE(server.Start());
+  std::this_thread::sleep_for(std::chrono::seconds(2));
+  EXPECT_TRUE(server.Stop().has_value());
+
+  EXPECT_FALSE(std::filesystem::is_empty(real_dir));
 }
 
 /**

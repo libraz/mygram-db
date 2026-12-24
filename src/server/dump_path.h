@@ -5,13 +5,26 @@
 
 #pragma once
 
+#include <filesystem>
 #include <string>
+#include <system_error>
 
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/safe_path.h"
 
 namespace mygramdb::server {
+
+/**
+ * @brief Resolve the configured dump directory, which may be a symlink
+ *
+ * @return Canonical path of @p dump_dir, or @p dump_dir unchanged when it does not exist
+ */
+inline std::string ResolveDumpDirectory(const std::string& dump_dir) {
+  std::error_code error;
+  const auto resolved = std::filesystem::canonical(dump_dir, error);
+  return error ? dump_dir : resolved.string();
+}
 
 /**
  * @brief Resolve a dump file path, explicit or the configured default
@@ -25,7 +38,7 @@ namespace mygramdb::server {
  */
 inline mygram::utils::Expected<std::string, mygram::utils::Error> ResolveDumpFilepath(const std::string& filepath,
                                                                                       const std::string& dump_dir) {
-  return mygram::utils::ResolveSafePath(filepath, dump_dir, /*allowed_extensions=*/{},
+  return mygram::utils::ResolveSafePath(filepath, ResolveDumpDirectory(dump_dir), /*allowed_extensions=*/{},
                                         /*base_dir_label=*/"dump directory");
 }
 
