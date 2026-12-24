@@ -17,6 +17,7 @@
 #include "query/synonym_dictionary.h"
 #include "server/log_field_names.h"
 #include "utils/log_manager.h"
+#include "utils/log_or_drop.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
 
@@ -234,7 +235,8 @@ mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::Reopen
         mygram::utils::ErrorCode::kIOError, "Log file reopen failed: " + reopened.error().message()));
   }
 
-  mygram::utils::StructuredLog().Event("log_file_reopened").Info();
+  // The new file is in use; an exception here would be reported as a failed reopen.
+  mygram::utils::LogOrDrop([]() { mygram::utils::StructuredLog().Event("log_file_reopened").Info(); });
 
   return {};
 }

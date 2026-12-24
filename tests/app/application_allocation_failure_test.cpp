@@ -171,11 +171,15 @@ class ApplicationAllocationFailureTest : public ::testing::Test {
 
   std::string LogPath() const { return (dir_ / "server.log").string(); }
 
-  std::string LogText() const {
+  std::string MovedPath() const { return LogPath() + ".moved"; }
+
+  static std::string TextOf(const std::string& path) {
     std::ostringstream text;
-    text << std::ifstream(LogPath()).rdbuf();
+    text << std::ifstream(path).rdbuf();
     return text.str();
   }
+
+  std::string LogText() const { return TextOf(LogPath()); }
 
   /// A configuration that needs no MySQL.
   std::string WriteConfig(uint16_t http_port, const char* level) const {
@@ -283,15 +287,22 @@ TEST_F(ApplicationAllocationFailureTest, AReopenWithoutMemoryLeavesTheServerRunn
     }
   };
   const int status = Serve([&]() {
+    const std::string failed = "log_file_reopen_failed";
+    bool reported = false;
     for (bool reached = true; reached; refused += reached ? 1 : 0) {
+      SCOPED_TRACE(refused);
+      std::filesystem::rename(LogPath(), MovedPath());
       Arm(refused, 1, false);
       reopen();
       reached = g_refusals == 0;
       Disarm();
+      reported = reported || TextOf(MovedPath()).find(failed) != std::string::npos;
+      EXPECT_EQ(LogText().find(failed), std::string::npos) << "a file in use was reported as not opened";
+      reopen();
     }
-    EXPECT_NE(LogText().find("log_file_reopen_failed"), std::string::npos);
+    EXPECT_TRUE(reported);
     // The next request, with memory, moves to the new file.
-    std::filesystem::rename(LogPath(), LogPath() + ".moved");
+    std::filesystem::rename(LogPath(), MovedPath());
     reopen();
     EXPECT_NE(LogText().find("log_file_reopened"), std::string::npos);
   });
