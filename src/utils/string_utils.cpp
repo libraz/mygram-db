@@ -522,33 +522,9 @@ std::vector<std::string> GenerateHybridNgrams(std::string_view text, int ascii_n
 
   ngrams.reserve(cp_count);  // Estimate
 
-  for (size_t i = 0; i < cp_count; ++i) {
-    uint32_t codepoint = cp_data[i];
-
-    // Determine n-gram size based on the starting character type
-    bool start_is_cjk = IsCJKIdeograph(codepoint);
-    int ngram_size = start_is_cjk ? kanji_ngram_size : ascii_ngram_size;
-
-    if (i + ngram_size > cp_count) {
-      continue;
-    }
-
-    if (!cross_boundary_ngrams) {
-      // Legacy behavior: reject N-grams that span CJK/non-CJK boundaries
-      bool boundary_crossed = false;
-      for (int j = 1; j < ngram_size; ++j) {
-        if (IsCJKIdeograph(cp_data[i + j]) != start_is_cjk) {
-          boundary_crossed = true;
-          break;
-        }
-      }
-      if (boundary_crossed) {
-        continue;
-      }
-    }
-
-    ngrams.push_back(CodepointsToUtf8(cp_data + i, cp_data + i + ngram_size));
-  }
+  ForEachHybridNgram(
+      cp_data, cp_count, 0, cp_count, ascii_ngram_size, kanji_ngram_size, cross_boundary_ngrams,
+      [&](size_t start, int size) { ngrams.push_back(CodepointsToUtf8(cp_data + start, cp_data + start + size)); });
 
   return ngrams;
 }

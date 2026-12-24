@@ -7,11 +7,14 @@
 
 #include <gtest/gtest.h>
 
+#include <algorithm>
 #include <cerrno>
 #include <clocale>
 #include <memory>
+#include <random>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #ifdef USE_ICU
 #include <unicode/locid.h>
@@ -598,6 +601,55 @@ TEST(StringUtilsTest, IsCJKIdeographExcludesExtensionEAndFAndKana) {
   // Hiragana/Katakana are excluded by design; they use ascii_ngram_size.
   EXPECT_FALSE(IsCJKIdeograph(0x3040));
   EXPECT_FALSE(IsCJKIdeograph(0x30FF));
+}
+
+/**
+ * @brief The n-grams are persisted, so their text and order are pinned against a direct statement of the rule
+ */
+TEST(StringUtilsTest, GenerateHybridNgramsMatchesTheRuleOnRandomTexts) {
+  const auto expected_ngrams = [](const std::string& text, int ascii_size, int kanji_size, bool cross_boundary) {
+    std::vector<std::string> expected;
+    const auto codepoints = Utf8ToCodepoints(text);
+    for (size_t i = 0; i < codepoints.size(); ++i) {
+      const bool is_cjk = IsCJKIdeograph(codepoints[i]);
+      const auto size = static_cast<size_t>(is_cjk ? kanji_size : ascii_size);
+      if (i + size > codepoints.size()) {
+        continue;
+      }
+      const std::vector<uint32_t> window(codepoints.begin() + static_cast<std::ptrdiff_t>(i),
+                                         codepoints.begin() + static_cast<std::ptrdiff_t>(i + size));
+      const bool uniform =
+          std::all_of(window.begin(), window.end(), [&](uint32_t c) { return IsCJKIdeograph(c) == is_cjk; });
+      if (cross_boundary || uniform) {
+        expected.push_back(CodepointsToUtf8(window));
+      }
+    }
+    return expected;
+  };
+  // ASCII, kana, kanji, a supplementary-plane kanji, an emoji, and an invalid byte.
+  const std::vector<std::string> characters = {"a",  "b",  "7",  " ",  "あ", "ア",  "ー",
+                                               "東", "京", "都", "𠮷", "😀", "\xFF"};
+  std::mt19937 random(20240607);
+  size_t compared = 0;
+  for (int round = 0; round < 400; ++round) {
+    // Every tenth text is longer than the stack buffer.
+    const size_t length = round % 10 == 0 ? 120 + random() % 20 : random() % 12;
+    std::string text;
+    for (size_t i = 0; i < length; ++i) {
+      text += characters[random() % characters.size()];
+    }
+    for (int ascii_size = 1; ascii_size <= 4; ++ascii_size) {
+      for (int kanji_size = 1; kanji_size <= 4; ++kanji_size) {
+        for (const bool cross_boundary : {true, false}) {
+          ASSERT_EQ(GenerateHybridNgrams(text, ascii_size, kanji_size, cross_boundary),
+                    expected_ngrams(text, ascii_size, kanji_size, cross_boundary))
+              << text << " " << ascii_size << " " << kanji_size << " " << cross_boundary;
+          ++compared;
+        }
+      }
+    }
+  }
+  EXPECT_EQ(compared, 12800U);
 }
 
 TEST(StringUtilsTest, GenerateHybridNgramsASCIIOnly) {

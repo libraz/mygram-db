@@ -146,6 +146,37 @@ std::vector<std::string> GenerateHybridNgrams(std::string_view text, int ascii_n
 bool IsCJKIdeograph(uint32_t codepoint);
 
 /**
+ * @brief Visit the hybrid n-gram windows that start in [begin, end)
+ *
+ * The window rule of GenerateHybridNgrams: the first codepoint picks the size,
+ * a window past the end of the text is skipped, and without
+ * cross_boundary_ngrams so is one that mixes CJK and other codepoints.
+ *
+ * @param codepoints Text of `count` codepoints
+ * @param ascii_ngram_size Positive size of a window that starts outside CJK
+ * @param kanji_ngram_size Positive size of a window that starts with CJK
+ * @param visit Called as visit(size_t start, int size), in text order
+ */
+template <typename Visit>
+void ForEachHybridNgram(const uint32_t* codepoints, size_t count, size_t begin, size_t end, int ascii_ngram_size,
+                        int kanji_ngram_size, bool cross_boundary_ngrams, Visit&& visit) {
+  for (size_t start = begin; start < end; ++start) {
+    const bool start_is_cjk = IsCJKIdeograph(codepoints[start]);
+    const int size = start_is_cjk ? kanji_ngram_size : ascii_ngram_size;
+    if (start + static_cast<size_t>(size) > count) {
+      continue;
+    }
+    bool crosses_boundary = false;
+    for (int i = 1; !cross_boundary_ngrams && !crosses_boundary && i < size; ++i) {
+      crosses_boundary = IsCJKIdeograph(codepoints[start + static_cast<size_t>(i)]) != start_is_cjk;
+    }
+    if (!crosses_boundary) {
+      visit(start, size);
+    }
+  }
+}
+
+/**
  * @brief Convert UTF-8 string to codepoint vector
  *
  * @param text UTF-8 encoded string
