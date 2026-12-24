@@ -1,13 +1,11 @@
 /**
- * @file snapshot_handler_test.cpp
+ * @file dump_handler_test.cpp
  * @brief Unit tests for DumpHandler (DUMP commands)
  */
 
 #include "server/handlers/dump_handler.h"
 
 #include <gtest/gtest.h>
-#include <spdlog/details/null_mutex.h>
-#include <spdlog/sinks/base_sink.h>
 #include <spdlog/spdlog.h>
 #include <unistd.h>
 
@@ -26,7 +24,9 @@
 
 #include "cache/cache_manager.h"
 #include "cache/cache_types.h"
+#include "dump_handler_test_fixture.h"
 #include "index/index.h"
+#include "mock_binlog_reader.h"
 #include "query/query_parser.h"
 #include "server/handlers/search_handler.h"
 #include "server/operation_coordinator.h"
@@ -42,100 +42,7 @@
 #include "support/handler_context.h"
 #include "support/log_capture.h"
 
-#ifdef USE_MYSQL
-#include "mysql/binlog_reader_interface.h"
-#endif
-
 namespace mygramdb::server {
-
-class DumpHandlerTest : public ::testing::Test {
- protected:
-  void SetUp() override {
-    spdlog::set_level(spdlog::level::debug);
-
-    // Create test table context
-    table_ctx_ = std::make_unique<TableContext>();
-    table_ctx_->name = "test_table";
-    table_ctx_->config.ngram_size = 2;
-    table_ctx_->index = std::make_unique<index::Index>(2);
-    table_ctx_->doc_store = std::make_unique<storage::DocumentStore>();
-
-    // Setup table contexts map
-    table_contexts_["test_table"] = table_ctx_.get();
-
-    // Create handler context
-    config_ = std::make_unique<config::Config>();
-    // Add table config to vector
-    config::TableConfig table_config;
-    table_config.name = "test_table";
-    table_config.ngram_size = 2;
-    config_->tables.push_back(table_config);
-
-    stats_ = std::make_unique<ServerStats>();
-
-    // Create test dump directory (avoid /tmp which is a symlink on macOS)
-    test_dump_dir_ = std::filesystem::temp_directory_path() / ("dump_handler_test_" + std::to_string(getpid()));
-    std::filesystem::create_directories(test_dump_dir_);
-
-    table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
-
-    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
-        *stats_, config_.get(), test_dump_dir_.string(), dump_load_in_progress_, dump_save_in_progress_,
-        optimization_in_progress_, replication_paused_for_dump_));
-    handler_ctx_->table_catalog = table_catalog_.get();
-    handler_ctx_->replication_pause_counter = &replication_pause_counter_;
-
-    // Create handler
-    handler_ = std::make_unique<DumpHandler>(*handler_ctx_);
-
-    // Setup test data
-    AddTestData();
-
-    // Create unique test file path for parallel test execution
-    // Use relative path (not absolute) since DumpHandler enforces dump_dir containment
-    std::stringstream ss;
-    ss << "test_snapshot_" << getpid() << "_" << std::hash<std::thread::id>{}(std::this_thread::get_id()) << "_"
-       << std::chrono::steady_clock::now().time_since_epoch().count() << ".dmp";
-    test_filepath_ = ss.str();
-  }
-
-  void TearDown() override {
-    // Clean up test dump directory (will remove test_filepath_ too since it's inside)
-    if (std::filesystem::exists(test_dump_dir_)) {
-      std::filesystem::remove_all(test_dump_dir_);
-    }
-  }
-
-  void AddTestData() {
-    // Add documents to index and doc_store
-    auto doc_id1 = table_ctx_->doc_store->AddDocument("1", {{"content", "hello world"}});
-    table_ctx_->index->AddDocument(static_cast<index::DocId>(*doc_id1), "hello world");
-
-    auto doc_id2 = table_ctx_->doc_store->AddDocument("2", {{"content", "test document"}});
-    table_ctx_->index->AddDocument(static_cast<index::DocId>(*doc_id2), "test document");
-
-    auto doc_id3 = table_ctx_->doc_store->AddDocument("3", {{"content", "another test"}});
-    table_ctx_->index->AddDocument(static_cast<index::DocId>(*doc_id3), "another test");
-  }
-
-  std::unique_ptr<TableContext> table_ctx_;
-  std::unordered_map<std::string, TableContext*> table_contexts_;
-  std::unique_ptr<TableCatalog> table_catalog_;
-  std::unique_ptr<config::Config> config_;
-  std::unique_ptr<ServerStats> stats_;
-  std::atomic<bool> dump_load_in_progress_{false};
-  std::atomic<bool> dump_save_in_progress_{false};
-  std::atomic<bool> optimization_in_progress_{false};
-  std::atomic<bool> replication_paused_for_dump_{false};
-  replication_pause::Counter replication_pause_counter_;
-#ifdef USE_MYSQL
-#endif
-  std::unique_ptr<HandlerContext> handler_ctx_;
-  std::unique_ptr<DumpHandler> handler_;
-  std::string test_filepath_;
-  std::filesystem::path test_dump_dir_;
-  ConnectionContext conn_ctx_;
-};
 
 // ============================================================================
 // DUMP_SAVE Tests
@@ -359,26 +266,6 @@ TEST_F(DumpHandlerTest, DumpLoadWaitsForExistingGenerationReadersBeforeReplacing
   EXPECT_EQ(table_ctx_->doc_store->Size(), 3U);
   EXPECT_FALSE(table_ctx_->doc_store->GetDocId("live").has_value());
 }
-
-/** Holds the first thread that logs a message containing the marker. */
-class BlockingLogSink : public spdlog::sinks::base_sink<spdlog::details::null_mutex> {
- public:
-  explicit BlockingLogSink(std::string marker) : marker_(std::move(marker)) {}
-  mygramdb::testing::DeterministicGate gate;
-
- protected:
-  void sink_it_(const spdlog::details::log_msg& msg) override {
-    const std::string_view text(msg.payload.data(), msg.payload.size());
-    if (text.find(marker_) != std::string_view::npos && !blocked_.exchange(true)) {
-      gate.ArriveAndWait();
-    }
-  }
-  void flush_() override {}
-
- private:
-  std::string marker_;
-  std::atomic<bool> blocked_{false};
-};
 
 /** A load stopped between a table's index and its documents. */
 class DumpLoadStoppedMidReadTest : public DumpHandlerTest {
@@ -1386,121 +1273,11 @@ TEST_F(DumpHandlerTest, DumpLoadClearsSearchCache) {
 // ============================================================================
 
 #ifdef USE_MYSQL
-/**
- * @brief Mock implementation of IBinlogReader for unit testing
- *
- * This mock enables testing of GTID-related functionality in DumpHandler
- * without requiring an actual MySQL connection.
- */
-class MockBinlogReader : public mysql::IBinlogReader {
- public:
-  MockBinlogReader() = default;
-
-  mygram::utils::Expected<void, mygram::utils::Error> Start() override {
-    start_called_ = true;
-    if (observed_flag_ != nullptr) {
-      flag_value_at_start_ = observed_flag_->load(std::memory_order_acquire);
-    }
-    if (on_start_) {
-      on_start_();
-    }
-    if (fail_start_) {
-      return mygram::utils::MakeUnexpected(
-          mygram::utils::MakeError(mygram::utils::ErrorCode::kMySQLConnectionFailed, "mock Start failure"));
-    }
-    running_ = true;
-    return {};
-  }
-
-  void Stop() override {
-    running_ = false;
-    stop_called_ = true;
-  }
-
-  bool IsRunning() const override {
-    if (is_running_response_index_ < is_running_responses_.size()) {
-      return is_running_responses_[is_running_response_index_++];
-    }
-    return running_;
-  }
-
-  std::string GetCurrentGTID() const override { return current_gtid_; }
-
-  void SetCurrentGTID(const std::string& gtid) override {
-    current_gtid_ = gtid;
-    set_gtid_called_ = true;
-    last_set_gtid_ = gtid;
-  }
-
-  std::string GetLastError() const override { return last_error_; }
-
-  uint64_t GetProcessedEvents() const override { return processed_events_; }
-
-  size_t GetQueueSize() const override { return queue_size_; }
-
-  std::string GetSourceServerUUID() const override {
-    if (throw_on_source_uuid_) {
-      throw std::runtime_error("mock source UUID failure");
-    }
-    return source_server_uuid_;
-  }
-
-  // Test helpers
-  void SetGtidForTest(const std::string& gtid) { current_gtid_ = gtid; }
-  void SetSourceServerUUIDForTest(std::string uuid) { source_server_uuid_ = std::move(uuid); }
-  void SetThrowOnSourceUUIDForTest(bool value) { throw_on_source_uuid_ = value; }
-  void SetRunningForTest(bool running) { running_ = running; }
-  void SetStartFailureForTest(bool fail) { fail_start_ = fail; }
-  void SetIsRunningResponsesForTest(std::vector<bool> responses) {
-    is_running_responses_ = std::move(responses);
-    is_running_response_index_ = 0;
-  }
-  bool WasStartCalled() const { return start_called_; }
-  bool WasStopCalled() const { return stop_called_; }
-  bool WasSetGtidCalled() const { return set_gtid_called_; }
-  std::string GetLastSetGtid() const { return last_set_gtid_; }
-  void ResetTestFlags() {
-    start_called_ = false;
-    stop_called_ = false;
-    set_gtid_called_ = false;
-    last_set_gtid_.clear();
-    flag_value_at_start_ = false;
-  }
-
-  /// Set an atomic flag to observe when Start() is called
-  void ObserveFlagOnStart(std::atomic<bool>* flag) { observed_flag_ = flag; }
-
-  /// Returns the value of the observed flag at the time Start() was called
-  bool GetFlagValueAtStart() const { return flag_value_at_start_; }
-
-  void SetOnStart(std::function<void()> on_start) { on_start_ = std::move(on_start); }
-
- private:
-  std::string current_gtid_;
-  std::string source_server_uuid_;
-  bool throw_on_source_uuid_ = false;
-  std::string last_error_;
-  bool running_ = false;
-  bool fail_start_ = false;
-  uint64_t processed_events_ = 0;
-  size_t queue_size_ = 0;
-
-  // Test tracking flags
-  bool start_called_ = false;
-  bool stop_called_ = false;
-  bool set_gtid_called_ = false;
-  std::string last_set_gtid_;
-  std::atomic<bool>* observed_flag_ = nullptr;
-  bool flag_value_at_start_ = false;
-  std::function<void()> on_start_;
-  mutable std::vector<bool> is_running_responses_;
-  mutable size_t is_running_response_index_ = 0;
-};
 
 /**
  * @brief Test fixture for GTID restoration tests using MockBinlogReader
  */
-class DumpHandlerGtidTest : public ::testing::Test {
+class DumpHandlerGtidTest : public DumpHandlerTest {
  protected:
   enum class EmptyGtidDumpFormat {
     kV1,
@@ -1508,53 +1285,16 @@ class DumpHandlerGtidTest : public ::testing::Test {
   };
 
   void SetUp() override {
-    spdlog::set_level(spdlog::level::debug);
-
-    // Create test table context
-    table_ctx_ = std::make_unique<TableContext>();
-    table_ctx_->name = "test_table";
-    table_ctx_->config.ngram_size = 2;
-    table_ctx_->index = std::make_unique<index::Index>(2);
-    table_ctx_->doc_store = std::make_unique<storage::DocumentStore>();
-
-    // Setup table contexts map
-    table_contexts_["test_table"] = table_ctx_.get();
-
-    // Create handler context with mock binlog reader
-    config_ = std::make_unique<config::Config>();
-    config::TableConfig table_config;
-    table_config.name = "test_table";
-    table_config.ngram_size = 2;
-    config_->tables.push_back(table_config);
-
-    stats_ = std::make_unique<ServerStats>();
-    mock_binlog_reader_ = std::make_unique<MockBinlogReader>();
-
-    // Create test dump directory
-    test_dump_dir_ = std::filesystem::temp_directory_path() / ("dump_gtid_test_" + std::to_string(getpid()));
-    std::filesystem::create_directories(test_dump_dir_);
-
-    table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
-
-    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
-        *stats_, config_.get(), test_dump_dir_.string(), dump_load_in_progress_, dump_save_in_progress_,
-        optimization_in_progress_, replication_paused_for_dump_));
-    handler_ctx_->table_catalog = table_catalog_.get();
-    handler_ctx_->replication_pause_counter = &replication_pause_counter_;
+    DumpHandlerTest::SetUp();
     handler_ctx_->binlog_reader = mock_binlog_reader_.get();
-
-    handler_ = std::make_unique<DumpHandler>(*handler_ctx_);
-
-    // Add test data
-    auto doc_id = table_ctx_->doc_store->AddDocument("pk1", {{"content", "test document one"}});
-    table_ctx_->index->AddDocument(static_cast<index::DocId>(*doc_id), "test document one");
-    table_ctx_->doc_store->SetNormalizedText(*doc_id, "test document one");
-
-    // Create test file path
     test_filepath_ = (test_dump_dir_ / ("gtid_test_" + std::to_string(getpid()) + ".dmp")).string();
   }
 
-  void TearDown() override { std::filesystem::remove_all(test_dump_dir_); }
+  void AddTestData() override {
+    auto doc_id = table_ctx_->doc_store->AddDocument("pk1", {{"content", "test document one"}});
+    table_ctx_->index->AddDocument(static_cast<index::DocId>(*doc_id), "test document one");
+    table_ctx_->doc_store->SetNormalizedText(*doc_id, "test document one");
+  }
 
   mygram::utils::Expected<void, mygram::utils::Error> WriteEmptyGtidDump(const std::string& filepath,
                                                                          EmptyGtidDumpFormat format) {
@@ -1662,23 +1402,7 @@ class DumpHandlerGtidTest : public ::testing::Test {
     EXPECT_TRUE(mock_binlog_reader_->IsRunning());
   }
 
-  std::unique_ptr<TableContext> table_ctx_;
-  std::unordered_map<std::string, TableContext*> table_contexts_;
-  std::unique_ptr<TableCatalog> table_catalog_;
-  std::unique_ptr<config::Config> config_;
-  std::unique_ptr<ServerStats> stats_;
-  std::unique_ptr<MockBinlogReader> mock_binlog_reader_;
-  std::unique_ptr<HandlerContext> handler_ctx_;
-  std::unique_ptr<DumpHandler> handler_;
-  std::filesystem::path test_dump_dir_;
-  std::string test_filepath_;
-  ConnectionContext conn_ctx_;
-
-  std::atomic<bool> dump_load_in_progress_{false};
-  std::atomic<bool> dump_save_in_progress_{false};
-  std::atomic<bool> optimization_in_progress_{false};
-  std::atomic<bool> replication_paused_for_dump_{false};
-  replication_pause::Counter replication_pause_counter_;
+  std::unique_ptr<MockBinlogReader> mock_binlog_reader_ = std::make_unique<MockBinlogReader>();
 };
 
 /**
@@ -1918,8 +1642,8 @@ TEST_F(DumpHandlerGtidTest, DumpLoadV2AllowsEmptyGtidWhenCurrentGtidIsEmpty) {
 TEST_F(DumpHandlerGtidTest, DumpSaveDoesNotRestartReplicationStoppedAfterPauseAcquire) {
   const std::string original_gtid = "uuid:77771";
   mock_binlog_reader_->SetGtidForTest(original_gtid);
-  mock_binlog_reader_->SetRunningForTest(false);
-  mock_binlog_reader_->SetIsRunningResponsesForTest({true, false});
+  mock_binlog_reader_->SetRunningForTest(true);
+  mock_binlog_reader_->StopAfterNextTrueIsRunningForTest();
 
   query::Query save_query;
   save_query.type = query::QueryType::DUMP_SAVE;
@@ -1946,9 +1670,9 @@ TEST_F(DumpHandlerGtidTest, DumpLoadDoesNotRestartReplicationStoppedAfterPauseAc
   ASSERT_TRUE(save_response.find("OK SAVED") == 0) << "Save failed: " << save_response;
 
   mock_binlog_reader_->SetGtidForTest("");
-  mock_binlog_reader_->SetRunningForTest(false);
+  mock_binlog_reader_->SetRunningForTest(true);
   mock_binlog_reader_->ResetTestFlags();
-  mock_binlog_reader_->SetIsRunningResponsesForTest({true, false});
+  mock_binlog_reader_->StopAfterNextTrueIsRunningForTest();
 
   query::Query load_query;
   load_query.type = query::QueryType::DUMP_LOAD;
@@ -2213,11 +1937,11 @@ TEST_F(DumpHandlerGtidTest, LoadingFlagActiveDuringReplicationRestart) {
   std::string save_response = handler_->Handle(save_query, conn_ctx_);
   ASSERT_TRUE(save_response.find("OK SAVED") == 0) << "Save failed: " << save_response;
 
-  // Configure mock to observe dump_load_in_progress when Start() is called
+  bool loading_at_start = false;
   mock_binlog_reader_->SetGtidForTest("");
   mock_binlog_reader_->SetRunningForTest(true);  // Replication was running
   mock_binlog_reader_->ResetTestFlags();
-  mock_binlog_reader_->ObserveFlagOnStart(&dump_load_in_progress_);
+  mock_binlog_reader_->SetOnStart([&] { loading_at_start = dump_load_in_progress_; });
 
   // Load the dump - loading flag should remain true during Start()
   query::Query load_query;
@@ -2232,10 +1956,9 @@ TEST_F(DumpHandlerGtidTest, LoadingFlagActiveDuringReplicationRestart) {
   // Verify dump_load_in_progress was still true when Start() was called.
   // The flag stays active through replication restart and BM25 rebuild,
   // and is only cleared after all post-load steps complete.
-  EXPECT_TRUE(mock_binlog_reader_->GetFlagValueAtStart())
-      << "dump_load_in_progress must be true during replication restart. "
-         "The flag should only be cleared after the entire load operation "
-         "(including post-load steps) completes successfully.";
+  EXPECT_TRUE(loading_at_start) << "dump_load_in_progress must be true during replication restart. "
+                                   "The flag should only be cleared after the entire load operation "
+                                   "(including post-load steps) completes successfully.";
 
   // Verify flag is false after successful completion
   EXPECT_FALSE(dump_load_in_progress_);
@@ -2533,84 +2256,19 @@ TEST(ReplicationPauseCounterTest, UnbalancedReleaseReturnsFalseAndKeepsCounterNo
  *
  * This fixture sets up DumpProgress to test the async behavior
  */
-class DumpHandlerAsyncTest : public ::testing::Test {
+class DumpHandlerAsyncTest : public DumpHandlerTest {
  protected:
   void SetUp() override {
-    spdlog::set_level(spdlog::level::debug);
-
-    // Create test table context
-    table_ctx_ = std::make_unique<TableContext>();
-    table_ctx_->name = "test_table";
-    table_ctx_->config.ngram_size = 2;
-    table_ctx_->index = std::make_unique<index::Index>(2);
-    table_ctx_->doc_store = std::make_unique<storage::DocumentStore>();
-
-    // Setup table contexts map
-    table_contexts_["test_table"] = table_ctx_.get();
-
-    // Create handler context
-    config_ = std::make_unique<config::Config>();
-    config::TableConfig table_config;
-    table_config.name = "test_table";
-    table_config.ngram_size = 2;
-    config_->tables.push_back(table_config);
-
-    stats_ = std::make_unique<ServerStats>();
-
-    // Create test dump directory
-    test_dump_dir_ = std::filesystem::temp_directory_path() / ("dump_async_test_" + std::to_string(getpid()));
-    std::filesystem::create_directories(test_dump_dir_);
-
-    // Create DumpProgress for async testing
-    dump_progress_ = std::make_unique<DumpProgress>();
-
-    table_catalog_ = std::make_unique<TableCatalog>(table_contexts_);
-
-    handler_ctx_ = std::make_unique<HandlerContext>(mygramdb::testing::MakeHandlerContext(
-        *stats_, config_.get(), test_dump_dir_.string(), dump_load_in_progress_, dump_save_in_progress_,
-        optimization_in_progress_, replication_paused_for_dump_));
-    handler_ctx_->table_catalog = table_catalog_.get();
-    handler_ctx_->replication_pause_counter = &replication_pause_counter_;
-    handler_ctx_->dump_progress = dump_progress_.get();  // Enable async behavior
-
-    handler_ = std::make_unique<DumpHandler>(*handler_ctx_);
-
-    // Setup test data
-    auto doc_id1 = table_ctx_->doc_store->AddDocument("1", {{"content", "hello world"}});
-    table_ctx_->index->AddDocument(static_cast<index::DocId>(*doc_id1), "hello world");
-    auto doc_id2 = table_ctx_->doc_store->AddDocument("2", {{"content", "test document"}});
-    table_ctx_->index->AddDocument(static_cast<index::DocId>(*doc_id2), "test document");
-
-    test_filepath_ = "async_test_" + std::to_string(getpid()) + ".dmp";
+    DumpHandlerTest::SetUp();
+    handler_ctx_->dump_progress = dump_progress_.get();
   }
 
   void TearDown() override {
-    // Join worker thread if running
-    if (dump_progress_) {
-      dump_progress_->JoinWorker();
-    }
-    // Clean up test dump directory
-    if (std::filesystem::exists(test_dump_dir_)) {
-      std::filesystem::remove_all(test_dump_dir_);
-    }
+    dump_progress_->JoinWorker();
+    DumpHandlerTest::TearDown();
   }
 
-  std::unique_ptr<TableContext> table_ctx_;
-  std::unordered_map<std::string, TableContext*> table_contexts_;
-  std::unique_ptr<TableCatalog> table_catalog_;
-  std::unique_ptr<config::Config> config_;
-  std::unique_ptr<ServerStats> stats_;
-  std::unique_ptr<DumpProgress> dump_progress_;
-  std::atomic<bool> dump_load_in_progress_{false};
-  std::atomic<bool> dump_save_in_progress_{false};
-  std::atomic<bool> optimization_in_progress_{false};
-  std::atomic<bool> replication_paused_for_dump_{false};
-  replication_pause::Counter replication_pause_counter_;
-  std::unique_ptr<HandlerContext> handler_ctx_;
-  std::unique_ptr<DumpHandler> handler_;
-  std::string test_filepath_;
-  std::filesystem::path test_dump_dir_;
-  ConnectionContext conn_ctx_;
+  std::unique_ptr<DumpProgress> dump_progress_ = std::make_unique<DumpProgress>();
 };
 
 TEST_F(DumpHandlerAsyncTest, AsyncDumpSaveReturnsStartedMessage) {
@@ -2724,42 +2382,8 @@ TEST_F(DumpHandlerAsyncTest, ConcurrentAsyncSaveBlocked) {
 // DUMP SAVE stops replication before capturing GTID
 // ===========================================================================
 
-/**
- * @brief Mock BinlogReader that tracks call order for DUMP SAVE verification
- */
-class MockBinlogReaderForDumpTest : public mysql::IBinlogReader {
- public:
-  mygram::utils::Expected<void, mygram::utils::Error> Start() override {
-    call_log_.push_back("Start");
-    running_ = true;
-    return {};
-  }
-  void Stop() override {
-    call_log_.push_back("Stop");
-    running_ = false;
-  }
-  bool IsRunning() const override { return running_; }
-  std::string GetCurrentGTID() const override {
-    call_log_.push_back("GetCurrentGTID");
-    return gtid_;
-  }
-  void SetCurrentGTID(const std::string& gtid) override { gtid_ = gtid; }
-  size_t GetQueueSize() const override { return 0; }
-  uint64_t GetProcessedEvents() const override { return 0; }
-  std::string GetLastError() const override { return {}; }
-
-  void SetRunningForTest(bool running) { running_ = running; }
-  void SetGtidForTest(const std::string& gtid) { gtid_ = gtid; }
-  const std::vector<std::string>& GetCallLog() const { return call_log_; }
-
- private:
-  bool running_ = false;
-  std::string gtid_ = "uuid:100";
-  mutable std::vector<std::string> call_log_;
-};
-
 TEST_F(DumpHandlerTest, DumpSaveRejectedByShutdownBeforeReadingReplicationState) {
-  MockBinlogReaderForDumpTest reader;
+  MockBinlogReader reader;
   OperationCoordinator coordinator;
   std::atomic<bool> shutdown_requested{false};
   coordinator.BlockNewOperationsForShutdown(&shutdown_requested);
@@ -2794,7 +2418,7 @@ TEST_F(DumpHandlerTest, DumpSaveStopsReplicationBeforeCapturingGtid) {
   table_ctx_->index->AddDocument(*doc_id_result, "test document");
 
   // Create and configure mock binlog reader
-  auto mock_reader = std::make_unique<MockBinlogReaderForDumpTest>();
+  auto mock_reader = std::make_unique<MockBinlogReader>();
   mock_reader->SetRunningForTest(true);
   mock_reader->SetGtidForTest("uuid:100");
 
@@ -3381,7 +3005,7 @@ TEST_F(DumpHandlerTest, ConcurrentDumpLoadRaceProducesExactlyOneAttempt) {
 TEST_F(DumpHandlerTest, DumpSaveSkipsBinlogStartWhenShutdownInProgress) {
   // Configure mock binlog reader to look "running" so the worker captures
   // replication_was_running=true.
-  auto mock_reader = std::make_unique<MockBinlogReaderForDumpTest>();
+  auto mock_reader = std::make_unique<MockBinlogReader>();
   mock_reader->SetRunningForTest(true);
   mock_reader->SetGtidForTest("uuid:200");
 
