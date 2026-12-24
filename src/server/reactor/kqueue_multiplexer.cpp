@@ -39,25 +39,17 @@ using mygram::utils::MakeUnexpected;
 /// `kMaxEventBufferSize` whenever a Poll fills the buffer completely.
 constexpr std::size_t kDefaultEventBufferSize = 64;
 
-/// Upper bound on the `kevent()` output buffer. 4096 keeps the scratch
-/// allocation bounded at ~128 KiB (`sizeof(struct kevent) * 4096`) while
-/// still covering the server's expected peak concurrency of ~2000
-/// connections with comfortable headroom. kqueue is level-triggered, so
-/// excess ready events beyond the cap are harmlessly re-reported on the
-/// next Poll.
+/// Upper bound on the `kevent()` output buffer (~128 KiB). Events beyond it
+/// are re-reported by the next Poll, because the filters are level-triggered.
 constexpr std::size_t kMaxEventBufferSize = 4096;
 
-/// Number of milliseconds in a second (kept as a named constant to keep the
-/// timespec conversion below readable under clang-tidy's magic-number rule).
 constexpr long kNanosPerMilli = 1'000'000L;
 constexpr int64_t kMillisPerSecond = mygram::constants::kMillisecondsPerSecond;
 
 }  // namespace
 
 KqueueMultiplexer::KqueueMultiplexer(DeleteFilterFn delete_filter) : delete_filter_(std::move(delete_filter)) {
-  // Size the output buffer once up front so the steady-state Poll() path does
-  // not allocate. We use resize() (not reserve()) because kevent() writes into
-  // [data(), data() + size()); the actual returned count is what we iterate.
+  // resize, not reserve: kevent() writes into [data(), data() + size()).
   events_.resize(kDefaultEventBufferSize);
 }
 
@@ -81,9 +73,8 @@ Expected<void, Error> KqueueMultiplexer::Open() {
     return MakeUnexpected(MakeError(ErrorCode::kNetworkReactorInitFailed, FormatErrno("kqueue", en)));
   }
 
-  // Darwin / BSD `kqueue()` does not atomically set FD_CLOEXEC the way Linux's
-  // `epoll_create1(EPOLL_CLOEXEC)` does. Apply it now so that any fork/exec
-  // performed by the host process does not leak the poller fd to children.
+  // kqueue() cannot set close-on-exec itself, so a child of the host process
+  // would otherwise inherit the poller fd.
   if (::fcntl(kq, F_SETFD, FD_CLOEXEC) < 0) {
     const int en = errno;
     ::close(kq);
@@ -91,14 +82,8 @@ Expected<void, Error> KqueueMultiplexer::Open() {
         MakeError(ErrorCode::kNetworkReactorInitFailed, FormatErrno("fcntl(F_SETFD, FD_CLOEXEC)", en)));
   }
 
-  // Register the self-wake user filter. EVFILT_USER is a kqueue-specific
-  // filter that lets userspace trigger a wakeup with NOTE_TRIGGER. We add it
-  // disabled-but-armed (EV_ADD without EV_ENABLE was historically required;
-  // current macOS / *BSD documentation says EV_ADD alone arms it). The
-  // filter's ident is `kWakeIdent`, a constant chosen to be far above any
-  // realistic fd value so it cannot collide with a registered socket.
-  // Wake() then issues an EV_ENABLE | NOTE_TRIGGER kevent to fire it; Poll()
-  // drops the resulting ReadyEvent from its output so callers never see it.
+  // Self-wake filter for Wake(). EV_ADD arms it and EV_CLEAR re-arms it after
+  // each delivery.
   struct kevent wake_kev {};
   EV_SET(&wake_kev, kWakeIdent, EVFILT_USER, EV_ADD | EV_CLEAR, 0, 0, nullptr);
   if (::kevent(kq, &wake_kev, 1, nullptr, 0, nullptr) < 0) {
@@ -117,10 +102,6 @@ Expected<void, Error> KqueueMultiplexer::Wake() {
     // Multiplexer torn down; nothing to wake.
     return {};
   }
-  // Trigger the user filter registered in Open(). NOTE_TRIGGER is what fires
-  // the filter; the matching event will be delivered to the next Poll() and
-  // dropped there. EV_CLEAR (set in Open) makes the filter re-arm itself
-  // automatically, so subsequent Wake() calls keep working.
   struct kevent kev {};
   EV_SET(&kev, kWakeIdent, EVFILT_USER, 0, NOTE_TRIGGER, 0, nullptr);
   if (::kevent(kqueue_fd_, &kev, 1, nullptr, 0, nullptr) < 0) {
@@ -134,30 +115,9 @@ Expected<void, Error> KqueueMultiplexer::ApplyInterest(int fd, uint8_t new_inter
                                                        uint8_t old_interest, bool is_add,
                                                        RegistrationToken registration_token) {
   static_assert(sizeof(uintptr_t) >= sizeof(RegistrationToken), "kqueue udata must hold a complete registration token");
-  // kqueue has no single-call "set the interest set of this fd to X" primitive
-  // the way `epoll_ctl(MOD)` does, so we diff the new interest against the
-  // previously-armed interest and emit at most two change records: one per
-  // filter (EVFILT_READ, EVFILT_WRITE).
-  //
-  // kevent(2) does not report partial application of
-  // the change list. If the syscall is invoked with two change records and
-  // the first succeeds while the second fails, the kernel returns -1 with
-  // `errno` set from the failing entry but the first entry remains armed in
-  // the kernel. Batching both filters into a single kevent() call therefore
-  // risks the in-process `interest_` map drifting out of sync with the
-  // kernel's filter set on partial failures.
-  //
-  // We could detect this by passing the change list as `eventlist` with
-  // `EV_RECEIPT` and parsing per-entry `EV_ERROR` results, but that adds
-  // non-trivial complexity for a path that is not on the steady-state hot
-  // loop. Instead we serialise the changes: one kevent() call per change
-  // record. After each successful entry we update `*applied_interest`
-  // immediately so that on a mid-list failure the caller's record of which
-  // filters are armed in the kernel matches reality. The performance impact
-  // is bounded at most at two syscalls per Add/Modify, and Add/Modify is
-  // already off the per-Poll hot path. In practice both filters changing
-  // simultaneously is uncommon (Modify() typically toggles only kWritable
-  // for the ArmWrite/DisarmWrite pattern).
+  // One kevent() call per filter, because kevent(2) does not say which entries
+  // of a change list it applied before one failed. `*applied_interest` follows
+  // each success, so a failure leaves the caller with what the kernel holds.
   struct Change {
     int16_t filter;
     uint16_t flags;
@@ -188,18 +148,12 @@ Expected<void, Error> KqueueMultiplexer::ApplyInterest(int fd, uint8_t new_inter
     ++nchanges;
   }
 
-  // Initialise the running record of "what's currently armed in the kernel".
-  // For a fresh Add() we know the kernel knows nothing about this fd yet, so
-  // we start from zero. For Modify() we start from the caller-supplied prior
-  // interest, then patch each entry as its kevent() syscall succeeds.
   if (applied_interest != nullptr) {
     *applied_interest = is_add ? 0U : old_interest;
   }
 
-  // Nothing to flush is not an error: e.g. Modify() with the same interest
-  // set, or Add() with `kNone`. Note the deliberate absence of `EV_CLEAR` on
-  // every EV_SET below: kqueue defaults to level-triggered, which matches the
-  // EventMultiplexer contract and the reactor's expectations.
+  // Same interest, or Add() with kNone. No EV_SET below passes EV_CLEAR: the
+  // EventMultiplexer contract is level-triggered.
   if (nchanges == 0) {
     return {};
   }
@@ -218,9 +172,6 @@ Expected<void, Error> KqueueMultiplexer::ApplyInterest(int fd, uint8_t new_inter
       return MakeUnexpected(MakeError(code, FormatErrno(label, en), "fd=" + std::to_string(fd)));
     }
     if (applied_interest != nullptr) {
-      // Patch the running record to reflect that this filter is now in the
-      // requested state in the kernel. On a subsequent iteration's failure,
-      // the caller can use this value to keep `interest_` in lockstep.
       if (changes[i].flags == EV_ADD) {
         *applied_interest = static_cast<uint8_t>(*applied_interest | changes[i].bit);
       } else {
@@ -238,12 +189,7 @@ Expected<void, Error> KqueueMultiplexer::Add(int fd, uint8_t interest, Registrat
                                     "KqueueMultiplexer::Add called before Open", "fd=" + std::to_string(fd)));
   }
 
-  // Hold interest_mutex_ across both the kevent() syscall and the map update
-  // so the in-memory `interest_` view never diverges from the kernel's filter
-  // set. ApplyInterest() does not take any other mutex (verified), so there
-  // is no lock-order cycle. The syscall is short and only happens on
-  // connection register / arm-write / disarm-write paths, which are well
-  // outside the steady-state hot loop.
+  // Held across the syscall so `interest_` matches the kernel filter set.
   std::lock_guard<std::mutex> lock(interest_mutex_);
   if (registration_token == kInvalidRegistrationToken) {
     registration_token = static_cast<RegistrationToken>(static_cast<uint32_t>(fd)) + 1;
@@ -251,10 +197,7 @@ Expected<void, Error> KqueueMultiplexer::Add(int fd, uint8_t interest, Registrat
   uint8_t applied = 0U;
   auto result = ApplyInterest(fd, interest, &applied, /*old_interest=*/0U, /*is_add=*/true, registration_token);
   if (!result.has_value()) {
-    // A partial Add can leave one filter armed in the kernel while the
-    // other failed. Record exactly what the kernel knows about so a follow-up
-    // Remove() can clean it up. If nothing was applied we omit the entry
-    // entirely so Remove() remains a no-op.
+    // Record a filter a partial Add left armed, so Remove() can clear it.
     if (applied != 0U) {
       Registration registration{};
       registration.interest = applied;
@@ -276,10 +219,8 @@ Expected<void, Error> KqueueMultiplexer::Modify(int fd, uint8_t interest, Regist
                                     "KqueueMultiplexer::Modify called before Open", "fd=" + std::to_string(fd)));
   }
 
-  // Hold interest_mutex_ across the read of the previous interest, the
-  // kevent() diff syscall, and the in-memory write, so concurrent Modify(fd, ...)
-  // callers cannot diff from the same `old_interest` snapshot and leave
-  // `interest_` and the kernel filter set divergent (residual EVFILT_WRITE).
+  // Held from reading the old interest to storing the new one: two callers
+  // diffing the same snapshot would leave a filter armed in the kernel.
   std::lock_guard<std::mutex> lock(interest_mutex_);
   const auto it = interest_.find(fd);
   if (it == interest_.end()) {
@@ -293,18 +234,13 @@ Expected<void, Error> KqueueMultiplexer::Modify(int fd, uint8_t interest, Regist
   }
   const uint8_t old_interest = it->second.interest;
   if (old_interest == interest) {
-    // Fast path: caller asked for the already-installed interest set, no
-    // syscall needed and no map update needed.
     return {};
   }
 
   uint8_t applied = old_interest;
   auto result = ApplyInterest(fd, interest, &applied, old_interest, /*is_add=*/false, it->second.token);
   if (!result.has_value()) {
-    // Serialised kevent() calls mean we know exactly which filters were
-    // updated before the failure. Persist that partial state so `interest_`
-    // matches the kernel; otherwise a follow-up Remove() would emit the wrong
-    // EV_DELETE set and leak a filter (or invent a phantom one).
+    // Keep what was applied before the failure, so Remove() clears exactly that.
     it->second.interest = applied;
     return result;
   }
@@ -313,9 +249,7 @@ Expected<void, Error> KqueueMultiplexer::Modify(int fd, uint8_t interest, Regist
 }
 
 Expected<void, Error> KqueueMultiplexer::Remove(int fd) {
-  // Hold the lock across the kevent() teardown so that nothing else can
-  // modify or re-register the fd while its filters are being cleared. This
-  // matches the locking discipline in Add/Modify.
+  // Held across the syscalls so the fd cannot be re-registered mid-teardown.
   std::lock_guard<std::mutex> lock(interest_mutex_);
   const auto it = interest_.find(fd);
   if (it == interest_.end()) {
@@ -330,10 +264,7 @@ Expected<void, Error> KqueueMultiplexer::Remove(int fd) {
     return {};
   }
 
-  // Emit each EV_DELETE in its own kevent() call so a mid-list failure
-  // cannot leave one filter still armed in the kernel while we believe the fd
-  // is fully removed. The number of syscalls here is bounded at two and only
-  // happens on connection teardown — well off the hot path.
+  // One kevent() call per filter, as in ApplyInterest().
   struct DeleteRec {
     int16_t filter;
     bool present;
@@ -361,9 +292,7 @@ Expected<void, Error> KqueueMultiplexer::Remove(int fd) {
                                                   ~((d.filter == EVFILT_READ) ? event::kReadable : event::kWritable));
         continue;
       }
-      // Preserve the filters that have not been proven removed so a later
-      // Remove() can retry them. Erasing the map before the syscalls loses
-      // this only record and leaves a permanently armed stale filter.
+      // Keep the filters not proven removed so a later Remove() can retry.
       it->second.interest = remaining_interest;
       const char* label =
           (d.filter == EVFILT_READ) ? "kevent(EV_DELETE,EVFILT_READ)" : "kevent(EV_DELETE,EVFILT_WRITE)";
@@ -416,9 +345,7 @@ Expected<void, Error> KqueueMultiplexer::Poll(int timeout_ms, std::vector<ReadyE
   for (int i = 0; i < n; ++i) {
     const struct kevent& kev = events_[static_cast<std::size_t>(i)];
 
-    // Drop the self-wake user filter event so callers never observe it as a
-    // bogus ready fd. EV_CLEAR on the EVFILT_USER registration auto-re-arms
-    // the filter for the next Wake() call.
+    // The self-wake event is not a ready fd.
     if (kev.filter == EVFILT_USER && kev.ident == kWakeIdent) {
       continue;
     }
@@ -446,19 +373,12 @@ Expected<void, Error> KqueueMultiplexer::Poll(int timeout_ms, std::vector<ReadyE
       ready.events |= event::kHangup;
     }
 
-    // Multiple kevents for the same fd (e.g. readable and writable delivered
-    // in the same Poll) are intentionally emitted as separate ReadyEvent
-    // entries. IoReactor dispatches them in order and re-checks connection
-    // liveness for each event, so coalescing here would add per-poll
-    // bookkeeping for no correctness gain.
+    // Readable and writable for one fd stay separate entries; IoReactor
+    // re-checks the connection before each.
     out.push_back(ready);
   }
 
-  // Dynamic grow: if this Poll() filled the scratch buffer, chances are we
-  // are running behind and the next tick will need more slots. Double the
-  // capacity up to `kMaxEventBufferSize` so high-concurrency bursts are not
-  // fragmented across multiple Poll() rounds. Growth is one-shot and
-  // monotonic; the buffer never shrinks back down.
+  // A full buffer means more events may be waiting; grow for the next Poll.
   if (static_cast<std::size_t>(n) == events_.size() && events_.size() < kMaxEventBufferSize) {
     const std::size_t new_size = std::min(events_.size() * 2, kMaxEventBufferSize);
     events_.resize(new_size);
