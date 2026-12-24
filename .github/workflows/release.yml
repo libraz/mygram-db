@@ -296,7 +296,8 @@ jobs:
           cat SHA256SUMS
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3
+        # Held: newer v3 releases refuse a rerun over existing DEB assets, whose "~" GitHub stores as ".".
+        uses: softprops/action-gh-release@v3.0.5
         with:
           name: Release ${{ steps.version.outputs.version }}
           draft: false
