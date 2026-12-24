@@ -16,12 +16,11 @@ CacheManager::CacheManager(const config::CacheConfig& cache_config, NgramConfigM
                            InvalidationQueue::WorkerThreadFactory worker_thread_factory)
     : enabled_(false),
       max_memory_bytes_(cache_config.max_memory_bytes),
-      ttl_seconds_(cache_config.ttl_seconds),
       table_invalidation_strategy_(cache_config.invalidation_strategy == "table") {
   // Create the cache internals even when runtime enforcement starts disabled.
   // That lets SET cache.enabled=true enable caching without a server restart.
   query_cache_ = std::make_unique<QueryCache>(cache_config.max_memory_bytes, cache_config.min_query_cost_ms,
-                                              ttl_seconds_, cache_config.compression_enabled,
+                                              cache_config.ttl_seconds, cache_config.compression_enabled,
                                               static_cast<size_t>(cache_config.eviction_batch_size), false);
 
   // Create invalidation manager
@@ -560,8 +559,6 @@ void CacheManager::SetMinQueryCost(double min_query_cost_ms) {
 }
 
 void CacheManager::SetTtl(int ttl_seconds) {
-  ttl_seconds_ = ttl_seconds;
-  // Apply TTL to query cache if it exists
   if (query_cache_) {
     query_cache_->SetTtl(ttl_seconds);
   }

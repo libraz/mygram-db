@@ -251,7 +251,6 @@ class CacheManager {
 
   std::atomic<bool> enabled_;
   size_t max_memory_bytes_;
-  std::atomic<int> ttl_seconds_;  // TTL configuration in seconds (0 = no expiration)
   std::atomic<uint64_t> next_entry_generation_{0};
   bool table_invalidation_strategy_ = false;
 
