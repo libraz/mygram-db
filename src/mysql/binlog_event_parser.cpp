@@ -35,8 +35,6 @@ namespace mygramdb::mysql {
 
 namespace {
 
-/// Byte offset of status_vars_len in the QUERY_EVENT post-header, and the post-header size.
-
 /// COMMIT [WORK] [AND [NO] CHAIN] [[NO] RELEASE] as the event's first statement
 bool IsCommitStatement(const std::vector<DdlStatement>& statements) {
   return !statements.empty() && statements.front().transaction == TransactionControl::kEnd &&
