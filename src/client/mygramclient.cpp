@@ -98,13 +98,12 @@ std::vector<FilterCondition> ToEqualityFilters(const std::vector<std::pair<std::
 
 }  // namespace
 
-// Impl never leaves this file, so its member may be of a hidden type.
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wattributes"
 /**
  * @brief PIMPL implementation class
+ *
+ * Hidden like its member: nothing outside this file can name it.
  */
-class MygramClient::Impl {
+class __attribute__((visibility("hidden"))) MygramClient::Impl {
  public:
   explicit Impl(ClientConfig config) : connection_(std::move(config)) {}
 
@@ -898,7 +897,6 @@ class MygramClient::Impl {
  private:
   ClientConnection connection_;
 };
-#pragma GCC diagnostic pop
 
 // MygramClient public interface implementation
 
