@@ -186,6 +186,16 @@ int Application::Run() {
   // Log startup message after applying the configured logger.
   mygram::utils::StructuredLog().Event("application_starting").Field("version", Version::FullString()).Info();
 
+#ifdef USE_MYSQL
+  // The client library reports an unreadable TLS file like an unreachable server, which startup retries.
+  if (RequiresMysqlConnectionForStartup(config_manager_->GetConfig())) {
+    if (auto tls_files = config_manager_->ValidateTlsFiles(); !tls_files) {
+      LogApplicationError("tls_file_check_failed", "startup", tls_files.error());
+      return kExitConfig;
+    }
+  }
+#endif
+
   // Daemonize if requested (must be done before opening files/sockets)
   auto daemon_result = DaemonizeIfRequested();
   if (!daemon_result) {

@@ -19,6 +19,9 @@
 #include "app/application.h"
 #include "app/application_lifecycle.h"
 #include "app/surface_descriptor.h"
+#ifdef USE_MYSQL
+#include "mysql/fake_mysql_server.h"
+#endif
 #include "support/log_capture.h"
 #include "support/root_skip.h"
 #include "utils/fd_guard.h"
@@ -223,6 +226,36 @@ TEST_F(ProcessExitStatus, TcpPortInUseExitsOne) {
   EXPECT_NE(result.log.find("Failed to bind"), std::string::npos) << result.log;
   EXPECT_EQ(result.log.find("server_listening"), std::string::npos) << result.log;
 }
+
+#ifdef USE_MYSQL
+TEST_F(ProcessExitStatus, AMissingTlsFileIsRefusedBeforeConnecting) {
+  MYGRAMDB_SKIP_AS_ROOT();
+  mysql::testing::FakeMysqlServer source({{}});
+  const auto write = [&](const char* replication, const std::string& dump_dir) {
+    return Write("tls.yaml", "mysql:\n  host: 127.0.0.1\n  port: " + std::to_string(source.port()) +
+                                 "\n  user: test\n  database: test\n  ssl_enable: true\n  ssl_ca: \"" +
+                                 Path("missing.pem") +
+                                 "\"\ntables:\n  - name: posts\n    text_source:\n      column: body\n"
+                                 "replication:\n  server_id: 7\n  auto_initial_snapshot: false\n  enable: " +
+                                 replication + "\ndump:\n  dir: \"" + dump_dir + "\"\n");
+  };
+  const std::string named = "mysql.ssl_ca does not reference a readable regular file: " + Path("missing.pem");
+
+  const std::string config = write("true", Path("dumps"));
+  const auto tested = RunProcess({"-t", "-c", config});
+  EXPECT_EQ(tested.status, 78);
+  EXPECT_NE(tested.err.find(named), std::string::npos) << tested.err;
+  const auto started = RunProcess({"-c", config});
+  EXPECT_EQ(started.status, 78);
+  EXPECT_NE(started.log.find(named), std::string::npos) << started.log;
+  EXPECT_EQ(source.accepted(), 0U);
+
+  // Without a connection to MySQL the file is not needed: this start gets as far as its dump directory.
+  const auto unconnected = RunProcess({"-c", write("false", Path("file") + "/below")});
+  EXPECT_EQ(unconnected.status, 1);
+  EXPECT_NE(unconnected.log.find("dump_directory_verification_failed"), std::string::npos) << unconnected.log;
+}
+#endif
 
 TEST_F(ProcessExitStatus, FailedServerStartExitsWithTheStatusOfItsStage) {
   MYGRAMDB_SKIP_AS_ROOT();

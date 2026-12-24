@@ -67,6 +67,12 @@ class ConfigurationManager {
   const config::Config& GetConfig() const { return config_; }
 
   /**
+   * @brief Check that the TLS files named by the configuration can be read.
+   * @return Success, also when mysql.ssl_enable is off, or an error naming the key and the path
+   */
+  Expected<void, mygram::utils::Error> ValidateTlsFiles() const;
+
+  /**
    * @brief Test mode: validate referenced files and print configuration details
    * @return Success, or the error after its message is printed to stderr
    *

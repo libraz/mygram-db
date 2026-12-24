@@ -53,22 +53,7 @@ mygram::utils::Expected<void, mygram::utils::Error> ValidateReadableFile(const s
   return {};
 }
 
-mygram::utils::Expected<void, mygram::utils::Error> ValidateConfigTestReferences(const config::Config& config) {
-  if (config.mysql.ssl_enable) {
-    const std::pair<const std::string&, const char*> tls_files[] = {
-        {config.mysql.ssl_ca, "mysql.ssl_ca"},
-        {config.mysql.ssl_cert, "mysql.ssl_cert"},
-        {config.mysql.ssl_key, "mysql.ssl_key"},
-    };
-    for (const auto& [path, setting_name] : tls_files) {
-      if (!path.empty()) {
-        if (auto result = ValidateReadableFile(path, setting_name); !result) {
-          return result;
-        }
-      }
-    }
-  }
-
+mygram::utils::Expected<void, mygram::utils::Error> ValidateSynonymFiles(const config::Config& config) {
   for (const auto& table : config.tables) {
     if (!table.synonyms.enable) {
       continue;
@@ -114,8 +99,31 @@ mygram::utils::Expected<std::unique_ptr<ConfigurationManager>, mygram::utils::Er
 
 ConfigurationManager::ConfigurationManager(config::Config initial_config) : config_(std::move(initial_config)) {}
 
+mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::ValidateTlsFiles() const {
+  if (!config_.mysql.ssl_enable) {
+    return {};
+  }
+  const std::pair<const std::string&, const char*> tls_files[] = {
+      {config_.mysql.ssl_ca, "mysql.ssl_ca"},
+      {config_.mysql.ssl_cert, "mysql.ssl_cert"},
+      {config_.mysql.ssl_key, "mysql.ssl_key"},
+  };
+  for (const auto& [path, setting_name] : tls_files) {
+    if (!path.empty()) {
+      if (auto result = ValidateReadableFile(path, setting_name); !result) {
+        return result;
+      }
+    }
+  }
+  return {};
+}
+
 mygram::utils::Expected<void, mygram::utils::Error> ConfigurationManager::PrintConfigTest() const {
-  if (auto result = ValidateConfigTestReferences(config_); !result) {
+  auto result = ValidateTlsFiles();
+  if (result) {
+    result = ValidateSynonymFiles(config_);
+  }
+  if (!result) {
     std::cerr << "Configuration reference validation failed: " << result.error().message() << "\n";
     return mygram::utils::MakeUnexpected(result.error());
   }

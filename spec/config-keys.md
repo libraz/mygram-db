@@ -428,7 +428,7 @@ The server binary uses the stage that failed to determine its exit status, inclu
 | Status | Condition |
 |---|---|
 | 0 | Normal exit, graceful startup cancellation, or successful check, including a skipped source check after successful config validation. |
-| 78 (`EX_CONFIG`) | Argument, configuration file, configuration validation, or table initialization failure. Also an invalid TLS or synonym file reference found by `-t`, refusal to run as root, source authentication failure (2003), or a diagnosed source requirement failure such as missing grants, an unsupported source setting, or an incompatible table. |
+| 78 (`EX_CONFIG`) | Argument, configuration file, configuration validation, or table initialization failure. Also an invalid TLS file reference found by `-t` or by a start that connects to MySQL, an invalid synonym file reference, refusal to run as root, source authentication failure (2003), or a diagnosed source requirement failure such as missing grants, an unsupported source setting, or an incompatible table. |
 | 1 | Other failures, including unreachable source, a source check that returns 2000, 2001, 2002 or 2004, log or dump-directory setup failure, daemon path resolution or daemonization failure, reader initialization or start failure that prevents serving, or listener bind failure. |
 
 With `-d`, the launcher exits 0 when it hands off to the daemon. A subsequent daemon error does not change that status. The shipped systemd units restart failures after 5 seconds and suppress restarts for status 78. After fixing the cause of a 78 exit, start the service again. The Docker entrypoint passes through the config-test status (`support/docker/entrypoint.sh`). The container health check probes liveness when HTTP is enabled. A container can be healthy while its tables are still loading.
@@ -576,9 +576,9 @@ The types that pass are the ones both paths render identically: the integer widt
 - Log file or log directory that cannot be created — `src/app/configuration_manager.cpp`
 - Running as root — `src/app/application.cpp`
 
-**Referenced files (`--config-test` only)**
+**Referenced files**
 
-`--config-test` additionally opens files the configuration points at and fails if they are missing, irregular, or empty (`src/app/configuration_manager.cpp`): `mysql.ssl_ca`, `mysql.ssl_cert`, `mysql.ssl_key` when `mysql.ssl_enable` is true, and every enabled `tables[].synonyms.file`. A normal startup performs the equivalent synonym check while building table contexts and fails there instead (`src/app/server_orchestrator.cpp`).
+`--config-test` additionally opens files the configuration points at and fails if they are missing, irregular, or empty (`src/app/configuration_manager.cpp`): `mysql.ssl_ca`, `mysql.ssl_cert`, `mysql.ssl_key` when `mysql.ssl_enable` is true, and every enabled `tables[].synonyms.file`. A normal startup performs the equivalent synonym check while building table contexts and fails there instead (`src/app/server_orchestrator.cpp`). A normal startup that connects to MySQL performs the same TLS file check before the first connection attempt and exits 78 (`src/app/application.cpp`).
 
 ### Warning and continue
 
