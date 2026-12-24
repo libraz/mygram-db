@@ -70,6 +70,37 @@ bool MentionsAuth(std::string_view request) {
   return false;
 }
 
+void LogRequest(const std::string& request, const mygram::utils::Expected<query::Query, mygram::utils::Error>& query) {
+  // Logged after parsing so the redaction decision is the parser's own verdict
+  // rather than a second reading of the bytes. A separate scanner would have to
+  // reproduce the grammar's quoting and Unicode whitespace rules exactly, and
+  // every spelling where the two disagreed would write a token to the log.
+  // Requests the parser rejected are still logged — a malformed request is the
+  // diagnostically interesting one — but are redacted whole when they mention
+  // AUTH, because a rejected request has no token boundaries to trust.
+  //
+  // Untrusted client input may contain log-injection sequences. Truncation also
+  // bounds log volume on long requests. The full byte length is preserved in a
+  // separate numeric field so log consumers can detect truncation and never
+  // assume the logged string is complete.
+  std::string logged_request;
+  if (query && query->type == query::QueryType::AUTH) {
+    logged_request = "AUTH <redacted>";
+  } else if (!query && MentionsAuth(request)) {
+    logged_request = "<redacted>";
+  } else {
+    logged_request = mygram::utils::StructuredLog::TruncateUtf8Prefix(request, mygram::utils::kMaxQueryLogLength);
+    if (request.size() > mygram::utils::kMaxQueryLogLength) {
+      logged_request += "...";
+    }
+  }
+  mygram::utils::StructuredLog()
+      .Event("request_dispatching")
+      .Field("request", logged_request)
+      .Field("request_full_length", static_cast<int64_t>(request.size()))
+      .Debug();
+}
+
 }  // namespace
 
 RequestDispatcher::RequestDispatcher(HandlerContext& ctx, const ServerConfig& config)
@@ -114,34 +145,10 @@ std::string RequestDispatcher::Dispatch(const std::string& request, ConnectionCo
 
   auto query = parser.Parse(request);
 
-  // Logged after parsing so the redaction decision is the parser's own verdict
-  // rather than a second reading of the bytes. A separate scanner would have to
-  // reproduce the grammar's quoting and Unicode whitespace rules exactly, and
-  // every spelling where the two disagreed would write a token to the log.
-  // Requests the parser rejected are still logged — a malformed request is the
-  // diagnostically interesting one — but are redacted whole when they mention
-  // AUTH, because a rejected request has no token boundaries to trust.
-  //
-  // Untrusted client input may contain log-injection sequences. Truncation also
-  // bounds log volume on long requests. The full byte length is preserved in a
-  // separate numeric field so log consumers can detect truncation and never
-  // assume the logged string is complete.
-  std::string logged_request;
-  if (query && query->type == query::QueryType::AUTH) {
-    logged_request = "AUTH <redacted>";
-  } else if (!query && MentionsAuth(request)) {
-    logged_request = "<redacted>";
-  } else {
-    logged_request = mygram::utils::StructuredLog::TruncateUtf8Prefix(request, mygram::utils::kMaxQueryLogLength);
-    if (request.size() > mygram::utils::kMaxQueryLogLength) {
-      logged_request += "...";
-    }
+  // The text is costly to build and is needed at debug level only.
+  if (mygram::utils::IsDebugLogEnabled()) {
+    LogRequest(request, query);
   }
-  mygram::utils::StructuredLog()
-      .Event("request_dispatching")
-      .Field("request", logged_request)
-      .Field("request_full_length", static_cast<int64_t>(request.size()))
-      .Debug();
 
   if (!query) {
     return ResponseFormatter::FormatError(query.error());
