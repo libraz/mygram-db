@@ -337,6 +337,55 @@ TEST(ConnectionValidatorServerTest, ReportsTheOutcomeAndTheServerIdentity) {
   }
 }
 
+TEST(ConnectionValidatorServerTest, ASourceWithoutAUsableBinaryLogIsRefused) {
+  using Row = std::vector<std::optional<std::string>>;
+  using Variables = std::vector<std::pair<std::string, std::string>>;
+  using Answers = std::vector<testing::FakeMysqlServer::Answer>;
+  const struct {
+    const char* description;
+    Answers answers;
+    Variables variables;
+    const char* message;
+  } cases[] = {{"log_bin off", {}, {{"log_bin", "OFF"}, {"gtid_mode", "ON"}}, "log_bin=OFF is not supported"},
+               {"MariaDB engine-integrated binary log",
+                {{"gtid_binlog_pos", {Row{"0-1-5"}}},
+                 {"@@GLOBAL.server_id", {Row{"1"}}},
+                 {"INFORMATION_SCHEMA.TABLES", {Row{"1"}}}},
+                {{"log_bin", "ON"},
+                 {"log_bin_compress", "OFF"},
+                 {"binlog_row_image", "FULL"},
+                 {"binlog_format", "ROW"},
+                 {"binlog_checksum", "CRC32"},
+                 {"binlog_row_metadata", "FULL"},
+                 {"binlog_storage_engine", "innodb"}},
+                "binlog_storage_engine=innodb is not supported"}};
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.description);
+    testing::FakeMysqlServer::Session session;
+    session.answers = test_case.answers;
+    for (const auto& [name, value] : test_case.variables) {
+      session.answers.push_back({mygramdb::utils::EncodeMySQLStringLiteral(name), {Row{name, value}}});
+    }
+    testing::FakeMysqlServer server({session});
+    Connection::Config config;
+    config.host = "127.0.0.1";
+    config.port = server.port();
+    config.user = "test";
+    config.database = "app";
+    config.connect_timeout = 5;
+    config.read_timeout = 5;
+    config.write_timeout = 5;
+    Connection connection(config);
+    ASSERT_TRUE(connection.Connect());
+
+    const std::vector<std::string> tables = {"articles"};
+    const auto result = ConnectionValidator::ValidateServer(connection, tables, std::nullopt);
+    EXPECT_FALSE(result.valid);
+    EXPECT_EQ(result.error_code, mygram::utils::ErrorCode::kMySQLBinlogError) << result.error_message;
+    EXPECT_THAT(result.error_message, ::testing::HasSubstr(test_case.message));
+  }
+}
+
 TEST(ConnectionValidatorServerTest, TableNamesReachTheServerAsEncodedLiterals) {
   using mygram::utils::ErrorCode;
   using Row = std::vector<std::optional<std::string>>;

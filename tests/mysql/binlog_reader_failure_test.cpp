@@ -103,6 +103,9 @@ TEST_F(BinlogReaderFixture, RowsReplacingDdlStopsWithTheUndecodableCode) {
       "ALTER TABLE articles DROP PARTITION p0",
       "ALTER TABLE articles TRUNCATE PARTITION p0",
       "ALTER TABLE staging EXCHANGE PARTITION p0 WITH TABLE articles",
+      "ALTER TABLE articles DISCARD TABLESPACE",
+      "ALTER TABLE articles IMPORT TABLESPACE",
+      "ALTER IGNORE TABLE articles ADD UNIQUE (code)",
       "CREATE OR REPLACE TABLE articles (id BIGINT PRIMARY KEY)",
   };
   for (const auto& query : queries) {
@@ -161,18 +164,31 @@ TEST_F(BinlogReaderFixture, AlterOnAConfiguredTableIsComparedAgainstTheStartupBa
   EXPECT_FALSE(reader_->HasSchemaIncompatibleError());
 }
 
-TEST_F(BinlogReaderFixture, DroppedDatabaseStopsLikeADroppedTable) {
-  reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
+TEST_F(BinlogReaderFixture, ADropStopsReplicationAndKeepsTheIndexedRows) {
+  ASSERT_TRUE(ReaderAccess::ProcessQueuedEvent(*reader_, MakeEvent(BinlogEventType::INSERT, "50", 1)));
+  ASSERT_EQ(index_.SearchAnd({"he"}).size(), 1U);
   config::TableConfig in_app = table_config_;
   in_app.database = "app";
-  BinlogEvent ddl_event = BinlogEvent::CreateDDL(in_app, "DROP SCHEMA IF EXISTS app");
-  ASSERT_EQ(ddl_event.ddl_type, DDLType::kDropDatabase);
-  ddl_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
+  const struct {
+    const char* query;
+    DDLType type;
+    const char* reason;
+  } cases[] = {{"DROP TABLE app.articles", DDLType::kDrop, "configured table was dropped"},
+               {"DROP SCHEMA IF EXISTS app", DDLType::kDropDatabase, "database was dropped"}};
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.query);
+    reader_->SetCurrentGTID("ffffffff-0000-0000-0000-000000000001:1-50");
+    BinlogEvent ddl_event = BinlogEvent::CreateDDL(in_app, test_case.query);
+    ASSERT_EQ(ddl_event.ddl_type, test_case.type);
+    ddl_event.gtid = "ffffffff-0000-0000-0000-000000000001:51";
 
-  EXPECT_FALSE(ReaderAccess::ProcessQueuedEvent(*reader_, ddl_event));
-  EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50");
-  EXPECT_TRUE(reader_->HasSchemaIncompatibleError());
-  EXPECT_NE(reader_->GetLastError().find("database was dropped"), std::string::npos) << reader_->GetLastError();
+    EXPECT_FALSE(ReaderAccess::ProcessQueuedEvent(*reader_, ddl_event));
+    EXPECT_EQ(reader_->GetCurrentGTID(), "ffffffff-0000-0000-0000-000000000001:1-50");
+    EXPECT_TRUE(reader_->HasSchemaIncompatibleError());
+    EXPECT_NE(reader_->GetLastError().find(test_case.reason), std::string::npos) << reader_->GetLastError();
+    EXPECT_EQ(doc_store_.Size(), 1U);
+    EXPECT_EQ(index_.SearchAnd({"he"}).size(), 1U);
+  }
 }
 
 /**
