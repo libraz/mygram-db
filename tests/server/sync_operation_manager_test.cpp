@@ -574,6 +574,18 @@ TEST_F(SyncScriptedSourceTest, StopReleasesTheLongOperationSlotWhileTheSourceIsS
       << manager_->GetSyncStatus();
 }
 
+TEST_F(SyncScriptedSourceTest, FailureCountsTheRowsOfAnIncompleteBatch) {
+  constexpr uint16_t kLockDeadlock = 1213;
+  auto session = TwoRowTable();
+  session.match = "COMMIT";
+  session.error_code = kLockDeadlock;
+  Start(std::move(session));
+
+  ASSERT_TRUE(coordinator_.WaitForIdle(std::chrono::seconds(20)));
+  EXPECT_NE(manager_->GetSyncStatus().find("table=users status=FAILED rows=2 "), std::string::npos)
+      << manager_->GetSyncStatus();
+}
+
 }  // namespace
 }  // namespace mygramdb::server
 

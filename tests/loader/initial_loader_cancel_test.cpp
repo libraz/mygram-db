@@ -1,6 +1,6 @@
 /**
  * @file initial_loader_cancel_test.cpp
- * @brief Cancelling a load ends a wait for a source that does not answer
+ * @brief Cancellation and progress of a load from a scripted source
  */
 
 #include <gtest/gtest.h>
@@ -89,6 +89,24 @@ TEST(InitialLoaderCancelTest, TheScriptedTableLoadsWhenEveryStatementIsAnswered)
   ASSERT_TRUE(loaded) << loaded.error().to_string();
   EXPECT_EQ(store.Size(), 2U);
   EXPECT_TRUE(connection.IsConnected());
+}
+
+TEST(InitialLoaderProgressTest, EveryLoadedRowIsReported) {
+  for (const int batch_size : {1, 2, 1000}) {
+    SCOPED_TRACE(batch_size);
+    FakeMysqlServer server({LoadableTable()});
+    mysql::Connection connection(ConfigFor(server));
+    ASSERT_TRUE(connection.Connect());
+    index::Index index(1);
+    storage::DocumentStore store;
+    config::BuildConfig build;
+    build.batch_size = batch_size;
+    InitialLoader loader(connection, index, store, Articles(), {}, build);
+
+    std::vector<uint64_t> reported;
+    ASSERT_TRUE(loader.Load([&](const LoadProgress& progress) { reported.push_back(progress.processed_rows); }));
+    EXPECT_EQ(reported, batch_size == 1 ? (std::vector<uint64_t>{1, 2}) : (std::vector<uint64_t>{2}));
+  }
 }
 
 TEST(InitialLoaderCancelTest, CancelEndsAWaitForASilentSource) {

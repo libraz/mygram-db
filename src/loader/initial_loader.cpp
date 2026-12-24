@@ -284,6 +284,20 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
   doc_batch.reserve(batch_size);
   index_batch.reserve(batch_size);
 
+  // Called after every flush, the last one included.
+  const auto report_progress = [&]() {
+    if (!progress_callback) {
+      return;
+    }
+    const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start_time).count();
+    LoadProgress progress;
+    progress.total_rows = total_rows;
+    progress.processed_rows = processed_rows_.load(std::memory_order_relaxed);
+    progress.elapsed_seconds = elapsed;
+    progress.rows_per_second = elapsed > 0 ? static_cast<double>(progress.processed_rows) / elapsed : 0.0;
+    progress_callback(progress);
+  };
+
   bool stream_exhausted = false;
   while (!cancelled_.load(std::memory_order_relaxed)) {
     row = mysql_fetch_row(result_exp->get());
@@ -374,21 +388,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
         abort_stream();
         return MakeUnexpected(flush_result.error());
       }
-
-      // Progress callback
-      if (progress_callback) {
-        auto now = std::chrono::steady_clock::now();
-        double elapsed = std::chrono::duration<double>(now - start_time).count();
-
-        LoadProgress progress;
-        progress.total_rows = total_rows;
-        progress.processed_rows = processed_rows_.load(std::memory_order_relaxed);
-        progress.elapsed_seconds = elapsed;
-        progress.rows_per_second =
-            elapsed > 0 ? static_cast<double>(processed_rows_.load(std::memory_order_relaxed)) / elapsed : 0.0;
-
-        progress_callback(progress);
-      }
+      report_progress();
     }
   }
 
@@ -413,6 +413,7 @@ mygram::utils::Expected<void, mygram::utils::Error> InitialLoader::LoadSnapshot(
       rollback();
       return MakeUnexpected(flush_result.error());
     }
+    report_progress();
   }
 
   // Release the stream before COMMIT/ROLLBACK; at EOF the connection remains reusable.
