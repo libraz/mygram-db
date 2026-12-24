@@ -21,6 +21,7 @@
 #include "cache/cache_key.h"
 #include "cache/invalidation_manager.h"
 #include "cache/query_cache.h"
+#include "support/cache_registration.h"
 
 namespace mygramdb::cache {
 namespace {
@@ -62,7 +63,8 @@ void RegisterEntries(InvalidationManager& manager, size_t total, size_t sensitiv
       }
       metadata.invalidate_on_any_text_change = text_sensitive;
     }
-    manager.RegisterCacheEntry(CacheKeyGenerator::Generate("query" + std::to_string(i)), metadata);
+    mygramdb::testing::RegisterResidentEntry(manager, CacheKeyGenerator::Generate("query" + std::to_string(i)),
+                                             metadata);
   }
 }
 

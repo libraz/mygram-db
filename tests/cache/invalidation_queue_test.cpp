@@ -17,6 +17,7 @@
 #include "cache/cache_types.h"
 #include "cache/invalidation_manager.h"
 #include "cache/query_cache.h"
+#include "support/cache_registration.h"
 
 namespace mygramdb::cache {
 
@@ -52,7 +53,7 @@ TEST(InvalidationQueueTest, BasicEnqueueProcess) {
 
   std::vector<DocId> result = {1, 2, 3};
   cache.Insert(key, result, meta, 15.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   // Start worker
   ASSERT_TRUE(queue.Start());
@@ -92,7 +93,7 @@ TEST(InvalidationQueueTest, BatchSizeThreshold) {
 
     std::vector<DocId> result = {static_cast<DocId>(i)};
     cache.Insert(key, result, meta, 15.0);
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   }
 
   ASSERT_TRUE(queue.Start());
@@ -135,7 +136,7 @@ TEST(InvalidationQueueTest, MaxDelayThreshold) {
 
   std::vector<DocId> result = {1, 2, 3};
   cache.Insert(key, result, meta, 15.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   ASSERT_TRUE(queue.Start());
 
@@ -168,7 +169,7 @@ TEST(InvalidationQueueTest, Deduplication) {
 
   std::vector<DocId> result = {1, 2, 3};
   cache.Insert(key, result, meta, 15.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   queue.SetBatchSize(100);  // Large batch, won't trigger by size
   queue.SetMaxDelay(100);   // Will trigger by delay
@@ -204,7 +205,7 @@ TEST(InvalidationQueueTest, UpdateInvalidation) {
   meta1.table = "posts";
   meta1.ngrams = {"rus", "ust"};
   cache.Insert(key1, {1, 2}, meta1, 15.0);
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "golang"
   auto key2 = CacheKeyGenerator::Generate("query2");
@@ -212,7 +213,7 @@ TEST(InvalidationQueueTest, UpdateInvalidation) {
   meta2.table = "posts";
   meta2.ngrams = {"gol", "ola", "lan", "ang"};
   cache.Insert(key2, {3, 4}, meta2, 15.0);
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   ASSERT_TRUE(queue.Start());
 
@@ -244,7 +245,7 @@ TEST(InvalidationQueueTest, TableIsolation) {
   meta1.table = "posts";
   meta1.ngrams = {"gol", "ola", "lan", "ang"};
   cache.Insert(key1, {1, 2}, meta1, 15.0);
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "comments" table with same ngrams
   auto key2 = CacheKeyGenerator::Generate("query2");
@@ -252,7 +253,7 @@ TEST(InvalidationQueueTest, TableIsolation) {
   meta2.table = "comments";
   meta2.ngrams = {"gol", "ola", "lan", "ang"};
   cache.Insert(key2, {3, 4}, meta2, 15.0);
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   ASSERT_TRUE(queue.Start());
 
@@ -322,7 +323,7 @@ TEST(InvalidationQueueTest, EnqueueWhileStopped) {
   meta.table = "posts";
   meta.ngrams = {"gol", "ola", "lan", "ang"};
   cache.Insert(key, {1, 2, 3}, meta, 15.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   // Enqueue while stopped (should buffer)
   queue.Enqueue("posts", "", "golang");
@@ -350,7 +351,7 @@ TEST(InvalidationQueueTest, EnqueueAfterStopDoesNotInvalidateOrErase) {
   meta.table = "posts";
   meta.ngrams = {"gol", "ola", "lan", "ang"};
   cache.Insert(key, {1, 2, 3}, meta, 15.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   ASSERT_TRUE(queue.Start());
   queue.Stop();
@@ -378,7 +379,7 @@ TEST(InvalidationQueueTest, HighFrequencyEnqueuing) {
     meta.table = "posts";
     meta.ngrams = {"tes", "est"};
     cache.Insert(key, {static_cast<DocId>(i)}, meta, 15.0);
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   }
 
   ASSERT_TRUE(queue.Start());
@@ -425,7 +426,7 @@ TEST(InvalidationQueueTest, BatchStatisticsCount) {
 
     std::vector<DocId> result = {static_cast<DocId>(i)};
     cache.Insert(key, result, meta, 10.0);
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   }
 
   // Get initial statistics
@@ -474,7 +475,7 @@ TEST(InvalidationQueueTest, SingleBatchCount) {
 
   std::vector<DocId> result = {1, 2, 3};
   cache.Insert(key, result, meta, 10.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   // Get initial batch count
   auto initial_stats = cache.GetStatistics();
@@ -525,7 +526,7 @@ TEST(InvalidationQueueTest, SynchronousInvalidationCleansUpMetadata) {
 
     std::vector<DocId> result = {static_cast<DocId>(i)};
     ASSERT_TRUE(cache.Insert(key, result, meta, 10.0));
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   }
 
   // Verify entries are tracked
@@ -573,7 +574,7 @@ TEST(InvalidationQueueTest, MetadataCleanupExceptionSafe) {
 
   std::vector<DocId> result = {1, 2, 3};
   ASSERT_TRUE(cache.Insert(key, result, meta, 10.0));
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   EXPECT_EQ(1, mgr.GetTrackedEntryCount());
 
@@ -742,8 +743,8 @@ TEST(InvalidationQueueTest, ResourceCleanupOrder) {
   cache.Insert(key2, result, meta, 15.0);
 
   // Register with invalidation manager
-  mgr.RegisterCacheEntry(key1, meta);
-  mgr.RegisterCacheEntry(key2, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta);
 
   ASSERT_TRUE(queue.Start());
 
@@ -951,7 +952,7 @@ TEST(InvalidationQueueTest, TOCTOURaceConditionFix) {
   meta.ngrams = {"tes", "est"};
 
   cache.Insert(key, result, meta, 10.0);
-  invalidation_mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(invalidation_mgr, key, meta);
 
   // Start and immediately stop to create race condition window
   ASSERT_TRUE(queue.Start());
@@ -1014,8 +1015,8 @@ TEST(InvalidationQueueTest, EnqueueWhenNotRunning) {
   cache.Insert(key1, result, meta, 10.0);
   cache.Insert(key2, result, unrelated_meta, 10.0);
 
-  invalidation_mgr.RegisterCacheEntry(key1, meta);
-  invalidation_mgr.RegisterCacheEntry(key2, unrelated_meta);
+  mygramdb::testing::RegisterResidentEntry(invalidation_mgr, key1, meta);
+  mygramdb::testing::RegisterResidentEntry(invalidation_mgr, key2, unrelated_meta);
   EXPECT_EQ(invalidation_mgr.GetTrackedEntryCount(), 2u);
 
   // Worker is NOT started - Enqueue should process immediately
@@ -1052,7 +1053,7 @@ TEST(InvalidationQueueTest, ConcurrentEnqueueStop) {
     meta.ngrams = {"que", "uer", "ery"};
 
     cache.Insert(key, result, meta, 10.0);
-    invalidation_mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(invalidation_mgr, key, meta);
   }
 
   ASSERT_TRUE(queue.Start());
@@ -1116,7 +1117,7 @@ TEST(InvalidationQueueTest, TableNameWithColonInvalidatesCorrectly) {
 
   std::vector<DocId> result = {1, 2, 3};
   cache.Insert(key, result, meta, 15.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   // Start worker
   ASSERT_TRUE(queue.Start());
@@ -1158,7 +1159,7 @@ TEST(InvalidationQueueTest, ReEnqueuePreservesOriginalTimestamp) {
 
   std::vector<DocId> result = {1, 2, 3};
   cache.Insert(key, result, meta, 15.0);
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   ASSERT_TRUE(queue.Start());
 
@@ -1215,7 +1216,7 @@ TEST(InvalidationQueueTest, EnqueueWithLargeBatchAvoidsStringAllocation) {
     }
     meta.ngrams = {"n" + suffix.substr(suffix.size() - 2)};
     cache.Insert(key, {static_cast<DocId>(i)}, meta, 10.0);
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
     keys.push_back(key);
   }
 
@@ -1275,7 +1276,7 @@ TEST(InvalidationQueueTest, EnqueueRoundtripPreservesIdentity) {
     meta.table = table;
     meta.ngrams = {"abc", "bcd"};
     cache.Insert(key, {static_cast<DocId>(i)}, meta, 10.0);
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
     known_keys.push_back(key);
   }
 
@@ -1340,7 +1341,7 @@ TEST(InvalidationQueueTest, ProcessBatchWithEvictionCallbackNoDoubleUnregister) 
     }
     meta.ngrams = {"n" + suffix.substr(suffix.size() - 2)};
     ASSERT_TRUE(cache.Insert(key, {static_cast<DocId>(i)}, meta, 10.0));
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
     keys.push_back(key);
   }
 
@@ -1415,7 +1416,7 @@ TEST(InvalidationQueueTest, ProcessBatchConcurrentWithReRegisterTrackedCountCons
       meta.table = "posts";
       meta.ngrams = {"hot"};
       cache.Insert(key, {static_cast<DocId>(slot)}, meta, 10.0);
-      mgr.RegisterCacheEntry(key, meta);
+      mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
       queue.Enqueue("posts", "", "hot");
       ++counter;
       std::this_thread::sleep_for(std::chrono::microseconds(50));
@@ -1465,7 +1466,7 @@ TEST(InvalidationQueueTest, StartAfterStopReenablesEnqueue) {
   meta.table = "posts";
   meta.ngrams = {"foo", "bar"};
   ASSERT_TRUE(cache.Insert(key, {1, 2, 3}, meta, 10.0));
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   ASSERT_TRUE(cache.Lookup(key).has_value());
 
   // Restart the queue (mimics CacheManager::Enable).
@@ -1503,7 +1504,7 @@ TEST(InvalidationQueueTest, MultipleStopStartCyclesEachReenableEnqueue) {
     meta.table = "posts";
     meta.ngrams = {"baz"};
     ASSERT_TRUE(cache.Insert(key, {static_cast<DocId>(cycle)}, meta, 10.0));
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
     ASSERT_TRUE(queue.Start());
     ASSERT_TRUE(queue.IsRunning());
@@ -1531,7 +1532,7 @@ TEST(InvalidationQueueTest, DeferredOldGenerationDoesNotEraseReinsertedEntry) {
   first.ngrams = {"gol"};
   first.entry_generation = 31;
   ASSERT_TRUE(cache.Insert(key, {1}, first, 1.0));
-  mgr.RegisterCacheEntry(key, first);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, first);
 
   ASSERT_TRUE(queue.Start().has_value());
   queue.Enqueue("posts", "", "gol");
@@ -1544,7 +1545,7 @@ TEST(InvalidationQueueTest, DeferredOldGenerationDoesNotEraseReinsertedEntry) {
   CacheMetadata second = first;
   second.entry_generation = 32;
   ASSERT_TRUE(cache.Insert(key, {2}, second, 1.0));
-  mgr.RegisterCacheEntry(key, second);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, second);
 
   queue.Stop();
 
@@ -1570,7 +1571,7 @@ TEST(InvalidationQueueTest, ConfiguredMaximumCapsSingleLargeEnqueueAndAccountsMe
     metadata.ngrams = {"go"};
     metadata.entry_generation = generation;
     ASSERT_TRUE(cache.Insert(key, {static_cast<DocId>(generation)}, metadata, 1.0));
-    mgr.RegisterCacheEntry(key, metadata);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, metadata);
     keys.push_back(key);
   }
 

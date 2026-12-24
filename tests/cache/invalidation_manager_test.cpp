@@ -17,6 +17,7 @@
 #include "cache/cache_key.h"
 #include "cache/query_cache.h"
 #include "query/query_parser.h"
+#include "support/cache_registration.h"
 
 namespace mygramdb::cache {
 namespace {
@@ -48,12 +49,12 @@ TEST(InvalidationManagerTest, BasicRegistration) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"hel", "ell", "llo"};  // "hello"
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"wor", "orl", "rld"};  // "world"
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Invalidate entries containing "hel"
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "help", 3, 2);
@@ -75,12 +76,12 @@ TEST(InvalidationManagerTest, EmptyTableSkipsInvalidationAndLaterRegistrationIsO
   CacheMetadata posts_metadata;
   posts_metadata.table = "posts";
   posts_metadata.ngrams = {"hel", "ell", "llo"};
-  mgr.RegisterCacheEntry(posts_key, posts_metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, posts_key, posts_metadata);
 
   const auto comments_key = CacheKeyGenerator::Generate("comments-hello");
   CacheMetadata comments_metadata = posts_metadata;
   comments_metadata.table = "comments";
-  mgr.RegisterCacheEntry(comments_key, comments_metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, comments_key, comments_metadata);
 
   const auto affected = InvalidatedKeys(mgr, "posts", "", "hello", 3, 2);
   ASSERT_EQ(affected.size(), 1U);
@@ -99,12 +100,12 @@ TEST(InvalidationManagerTest, MemoryEstimateUpdatesIncrementally) {
   metadata.kanji_ngram_size = 1;
 
   EXPECT_EQ(mgr.MemoryUsage(), 0U);
-  mgr.RegisterCacheEntry(key, metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, metadata);
   const size_t estimate = mgr.MemoryUsage();
   EXPECT_GT(estimate, 0U);
   EXPECT_GT(mgr.DiagnosticMemoryUsage(), 0U);
 
-  mgr.UnregisterCacheEntry(key);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, 0});
   EXPECT_EQ(mgr.MemoryUsage(), 0U);
 }
 
@@ -131,22 +132,23 @@ TEST(InvalidationManagerTest, RegistrationExceptionRollsBackPartialReverseIndexe
   EXPECT_EQ(mgr.GetTrackedNgramCount("posts"), 0U);
   EXPECT_EQ(mgr.MemoryUsage(), 0U);
 
-  // Fail after every resident index, including the compatibility key map and
-  // n-gram-settings count, has been mutated. Rollback must remove them all.
+  // Fail after every index, including the n-gram-settings count, has been
+  // mutated. Rollback must remove them all.
   registration_steps = 0;
   mgr.SetAfterRegistrationStepHookForTest([&] {
-    if (++registration_steps == 7) {
+    if (++registration_steps == 6) {
       throw std::bad_alloc();
     }
   });
-  EXPECT_THROW(mgr.RegisterCacheEntry(key, metadata), std::bad_alloc);
+  EXPECT_THROW(mgr.RegisterPendingCacheEntry(identity, metadata), std::bad_alloc);
+  EXPECT_EQ(registration_steps, 6U);
   EXPECT_EQ(mgr.GetTrackedEntryCount(), 0U);
   EXPECT_EQ(mgr.GetTrackedPendingEntryCount(), 0U);
   EXPECT_EQ(mgr.GetTrackedNgramCount("posts"), 0U);
   EXPECT_EQ(mgr.MemoryUsage(), 0U);
 
   mgr.SetAfterRegistrationStepHookForTest({});
-  mgr.RegisterCacheEntry(key, metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, metadata);
   EXPECT_EQ(mgr.GetTrackedEntryCount(), 1U);
   EXPECT_EQ(mgr.GetTrackedNgramCount("posts"), 2U);
   EXPECT_GT(mgr.MemoryUsage(), 0U);
@@ -163,7 +165,7 @@ TEST(InvalidationManagerTest, FailedPendingRegistrationPreservesExistingSettings
   resident_metadata.ngram_size = 2;
   resident_metadata.kanji_ngram_size = 1;
   resident_metadata.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(resident_key, resident_metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, resident_key, resident_metadata);
   const size_t resident_memory = mgr.MemoryUsage();
 
   const auto failed_identity = CacheEntryIdentity{CacheKeyGenerator::Generate("settings-pending"), 29};
@@ -235,21 +237,21 @@ TEST(InvalidationManagerTest, PreciseInvalidation) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"gol", "ola", "lan", "ang", "pro", "rog", "ogr", "gra", "ram", "amm", "mmi", "min", "ing"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query 2: "python tutorial"
   auto key2 = CacheKeyGenerator::Generate("query2");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"pyt", "yth", "tho", "hon", "tut", "uto", "tor", "ori", "ria", "ial"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Query 3: "golang tutorial"
   auto key3 = CacheKeyGenerator::Generate("query3");
   CacheMetadata meta3;
   meta3.table = "posts";
   meta3.ngrams = {"gol", "ola", "lan", "ang", "tut", "uto", "tor", "ori", "ria", "ial"};
-  mgr.RegisterCacheEntry(key3, meta3);
+  mygramdb::testing::RegisterResidentEntry(mgr, key3, meta3);
 
   // INSERT new document with "golang tips"
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "golang tips", 3, 2);
@@ -272,12 +274,12 @@ TEST(InvalidationManagerTest, TextSensitiveEntryInvalidatesWhenNgramSetIsUnchang
   sensitive.ngrams = {"ab", "ba"};
   sensitive.ngram_size = 2;
   sensitive.invalidate_on_any_text_change = true;
-  mgr.RegisterCacheEntry(sensitive_key, sensitive);
+  mygramdb::testing::RegisterResidentEntry(mgr, sensitive_key, sensitive);
 
   auto ngram_only_key = CacheKeyGenerator::Generate("ngram-only");
   CacheMetadata ngram_only = sensitive;
   ngram_only.invalidate_on_any_text_change = false;
-  mgr.RegisterCacheEntry(ngram_only_key, ngram_only);
+  mygramdb::testing::RegisterResidentEntry(mgr, ngram_only_key, ngram_only);
 
   auto invalidated = InvalidatedKeys(mgr, "posts", "aba", "ababa", 2, 0, false);
 
@@ -297,14 +299,14 @@ TEST(InvalidationManagerTest, UpdateInvalidation) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"rus", "ust"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "golang"
   auto key2 = CacheKeyGenerator::Generate("query2");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"gol", "ola", "lan", "ang"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // UPDATE: change "rust programming" to "golang programming"
   // This affects both queries: key1 (old text) and key2 (new text)
@@ -328,14 +330,14 @@ TEST(InvalidationManagerTest, DeleteInvalidation) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"doc", "ock", "cke", "ker"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "kubernetes"
   auto key2 = CacheKeyGenerator::Generate("query2");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"kub", "ube", "ber", "ern", "rne", "net", "ete", "tes"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // DELETE document with "docker tutorial"
   auto invalidated = InvalidatedKeys(mgr, "posts", "docker tutorial", "", 3, 2);
@@ -358,14 +360,14 @@ TEST(InvalidationManagerTest, TableIsolation) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"gol", "ola", "lan", "ang"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "comments" table with same ngrams
   auto key2 = CacheKeyGenerator::Generate("query2");
   CacheMetadata meta2;
   meta2.table = "comments";
   meta2.ngrams = {"gol", "ola", "lan", "ang"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // INSERT into "posts" table
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "golang", 3, 2);
@@ -388,14 +390,14 @@ TEST(InvalidationManagerTest, NoFalsePositives) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"jav", "ava", "vas", "asc", "scr", "cri", "rip", "ipt"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "typescript"
   auto key2 = CacheKeyGenerator::Generate("query2");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"typ", "ype", "pes", "esc", "scr", "cri", "rip", "ipt"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // INSERT "golang" - completely different ngrams
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "golang tutorial", 3, 2);
@@ -416,14 +418,14 @@ TEST(InvalidationManagerTest, PartialOverlap) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"tes", "est"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "testing"
   auto key2 = CacheKeyGenerator::Generate("query2");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"tes", "est", "sti", "tin", "ing"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // INSERT "tes" - only 1 ngram overlap with "test", 1 ngram overlap with "testing"
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "tes", 3, 2);
@@ -445,10 +447,10 @@ TEST(InvalidationManagerTest, Unregister) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"gol", "ola", "lan", "ang"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Unregister the entry
-  mgr.UnregisterCacheEntry(key1);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key1, 0});
 
   // Now invalidation should not affect the unregistered entry
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "golang", 3, 2);
@@ -469,7 +471,7 @@ TEST(InvalidationManagerTest, KanjiNgrams) {
   meta1.table = "posts";
   // Simulating "日本語" with 2-grams: "日本", "本語"
   meta1.ngrams = {"日本", "本語"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query with different Japanese text
   auto key2 = CacheKeyGenerator::Generate("query2");
@@ -477,7 +479,7 @@ TEST(InvalidationManagerTest, KanjiNgrams) {
   meta2.table = "posts";
   // "中国語" with 2-grams: "中国", "国語"
   meta2.ngrams = {"中国", "国語"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // INSERT "本語勉強" (contains "本語")
   // Using kanji_ngram_size=2 for CJK characters
@@ -504,8 +506,8 @@ TEST(InvalidationManagerTest, MultipleQueriesSameNgrams) {
   meta.table = "posts";
   meta.ngrams = {"gol", "ola", "lan", "ang"};
 
-  mgr.RegisterCacheEntry(key1, meta);
-  mgr.RegisterCacheEntry(key2, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta);
 
   // INSERT new golang post
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "golang tips", 3, 2);
@@ -538,7 +540,7 @@ TEST(InvalidationManagerTest, ClearTableNoDeadlock) {
     meta.table = "posts";
     meta.ngrams = {"ngram" + std::to_string(i)};
 
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   }
 
   // Verify entries are registered
@@ -570,7 +572,7 @@ TEST(InvalidationManagerTest, ConcurrentClearTableNoDeadlock) {
       CacheMetadata meta;
       meta.table = table;
       meta.ngrams = {"ng" + std::to_string(i)};
-      mgr.RegisterCacheEntry(key, meta);
+      mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
     }
   }
 
@@ -621,7 +623,7 @@ TEST(InvalidationManagerTest, Bug17_ReRegisterCacheEntryCleansUpStaleNgrams) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"aaa", "bbb"};
-  mgr.RegisterCacheEntry(key, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta1);
 
   EXPECT_EQ(1, mgr.GetTrackedEntryCount());
   EXPECT_EQ(2, mgr.GetTrackedNgramCount("posts"));  // aaa, bbb
@@ -631,7 +633,8 @@ TEST(InvalidationManagerTest, Bug17_ReRegisterCacheEntryCleansUpStaleNgrams) {
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"bbb", "ccc"};
-  mgr.RegisterCacheEntry(key, meta2);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, 0});
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta2);
 
   // Entry count should still be 1
   EXPECT_EQ(1, mgr.GetTrackedEntryCount());
@@ -656,12 +659,13 @@ TEST(InvalidationManagerTest, StaleGenerationUnregisterPreservesReregisteredMeta
   first.table = "posts";
   first.ngrams = {"old"};
   first.entry_generation = 21;
-  mgr.RegisterCacheEntry(key, first);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, first);
 
   CacheMetadata second = first;
   second.ngrams = {"new"};
   second.entry_generation = 22;
-  mgr.RegisterCacheEntry(key, second);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, first.entry_generation});
+  mygramdb::testing::RegisterResidentEntry(mgr, key, second);
 
   mgr.UnregisterCacheEntry(CacheEntryIdentity{key, first.entry_generation});
   EXPECT_EQ(mgr.GetTrackedEntryCount(), 1U);
@@ -679,7 +683,7 @@ TEST(InvalidationManagerTest, PendingGenerationCoexistsWithResidentAndIsInvalida
   resident.ngrams = {"gol"};
   resident.ngram_size = 3;
   resident.entry_generation = 41;
-  mgr.RegisterCacheEntry(key, resident);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, resident);
 
   CacheMetadata pending = resident;
   pending.entry_generation = 42;
@@ -697,10 +701,9 @@ TEST(InvalidationManagerTest, PendingGenerationCoexistsWithResidentAndIsInvalida
   EXPECT_EQ(mgr.PromotePendingCacheEntry(pending_identity, "canonical query"),
             InvalidationManager::PendingRegistrationStatus::kInvalidated);
 
-  // A stale identity or key-only cleanup of the old resident cannot remove the
-  // distinct in-flight registration for the same logical key.
+  // Cleanup of the old resident cannot remove the distinct in-flight
+  // registration for the same logical key.
   mgr.UnregisterCacheEntry(CacheEntryIdentity{key, resident.entry_generation});
-  mgr.UnregisterCacheEntry(key);
   EXPECT_EQ(mgr.GetTrackedEntryCount(), 0U);
   EXPECT_EQ(mgr.GetTrackedPendingEntryCount(), 1U);
 
@@ -723,7 +726,7 @@ TEST(InvalidationManagerTest, Bug17_ReRegisterCompletelyDifferentNgrams) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"xxx", "yyy", "zzz"};
-  mgr.RegisterCacheEntry(key, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta1);
 
   EXPECT_EQ(3, mgr.GetTrackedNgramCount("posts"));
 
@@ -731,7 +734,8 @@ TEST(InvalidationManagerTest, Bug17_ReRegisterCompletelyDifferentNgrams) {
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"aaa", "bbb"};
-  mgr.RegisterCacheEntry(key, meta2);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, 0});
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta2);
 
   // Only the two new ngrams remain
   EXPECT_EQ(2, mgr.GetTrackedNgramCount("posts")) << "All old ngrams should be cleaned up";
@@ -754,7 +758,7 @@ TEST(InvalidationManagerTest, Bug17_ReRegisterDifferentTable) {
   CacheMetadata meta1;
   meta1.table = "table1";
   meta1.ngrams = {"aaa", "bbb"};
-  mgr.RegisterCacheEntry(key, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta1);
 
   EXPECT_EQ(2, mgr.GetTrackedNgramCount("table1"));
   EXPECT_EQ(0, mgr.GetTrackedNgramCount("table2"));
@@ -763,7 +767,8 @@ TEST(InvalidationManagerTest, Bug17_ReRegisterDifferentTable) {
   CacheMetadata meta2;
   meta2.table = "table2";
   meta2.ngrams = {"ccc", "ddd"};
-  mgr.RegisterCacheEntry(key, meta2);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, 0});
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta2);
 
   // table1 should be empty, table2 should have the new ngrams
   EXPECT_EQ(0, mgr.GetTrackedNgramCount("table1")) << "Old table's ngrams should be cleaned up";
@@ -795,21 +800,21 @@ TEST(InvalidationManagerTest, Bug18_PartialUpdateUnchangedNgramsNotInvalidated) 
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"hel", "ell", "llo"};  // ngrams for "hello"
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "world" (only in old text)
   auto key2 = CacheKeyGenerator::Generate("query_world");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"wor", "orl", "rld"};  // ngrams for "world"
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Query for "earth" (only in new text)
   auto key3 = CacheKeyGenerator::Generate("query_earth");
   CacheMetadata meta3;
   meta3.table = "posts";
   meta3.ngrams = {"ear", "art", "rth"};  // ngrams for "earth"
-  mgr.RegisterCacheEntry(key3, meta3);
+  mygramdb::testing::RegisterResidentEntry(mgr, key3, meta3);
 
   // UPDATE: "hello world" -> "hello earth"
   // "hello" ngrams unchanged, "world" removed, "earth" added
@@ -841,7 +846,7 @@ TEST(InvalidationManagerTest, Bug18_IdenticalTextNoInvalidation) {
   CacheMetadata meta;
   meta.table = "posts";
   meta.ngrams = {"hel", "ell", "llo"};
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   // UPDATE with identical text (no actual change)
   auto invalidated = InvalidatedKeys(mgr, "posts", "hello", "hello", 3, 2);
@@ -862,14 +867,14 @@ TEST(InvalidationManagerTest, Bug18_CompleteTextReplacementInvalidatesAll) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"rus", "ust"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Query for "golang"
   auto key2 = CacheKeyGenerator::Generate("query_golang");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"gol", "ola", "lan", "ang"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Complete replacement: "rust" -> "golang" (no overlap)
   auto invalidated = InvalidatedKeys(mgr, "posts", "rust", "golang", 3, 2);
@@ -898,7 +903,7 @@ TEST(InvalidationManagerTest, MetadataStorageMinimal) {
   meta.ngrams = {"hel", "ell", "llo"};
   meta.filters = {{"col", query::FilterOp::EQ, "val"}};
   meta.access_count = 42;  // Should NOT be stored in InvalidationManager
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   EXPECT_EQ(1, mgr.GetTrackedEntryCount());
   EXPECT_EQ(3, mgr.GetTrackedNgramCount("posts"));
@@ -921,12 +926,12 @@ TEST(InvalidationManagerTest, RegisterUnregisterMemoryConsistency) {
   CacheMetadata meta;
   meta.table = "posts";
   meta.ngrams = {"aaa", "bbb", "ccc"};
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   size_t after_register = mgr.MemoryUsage();
   EXPECT_GT(after_register, base_mem);
 
-  mgr.UnregisterCacheEntry(key);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, 0});
 
   size_t after_unregister = mgr.MemoryUsage();
   // Memory may not return exactly to base due to bucket retention,
@@ -953,7 +958,7 @@ TEST(InvalidationManagerTest, MemoryUsageGrowsWithEntries) {
     CacheMetadata meta;
     meta.table = "t";
     meta.ngrams = {"ng" + std::to_string(i)};
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   }
 
   size_t mem10 = mgr.MemoryUsage();
@@ -974,14 +979,14 @@ TEST(InvalidationManagerTest, MemoryUsageDecreasesOnUnregister) {
     CacheMetadata meta;
     meta.table = "t";
     meta.ngrams = {"ng" + std::to_string(i), "xg" + std::to_string(i)};
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
   }
 
   size_t mem_full = mgr.MemoryUsage();
 
   // Remove half
   for (int i = 0; i < 10; ++i) {
-    mgr.UnregisterCacheEntry(keys[static_cast<size_t>(i)]);
+    mgr.UnregisterCacheEntry(CacheEntryIdentity{keys[static_cast<size_t>(i)], 0});
   }
 
   size_t mem_half = mgr.MemoryUsage();
@@ -1001,7 +1006,7 @@ TEST(InvalidationManagerTest, MemoryUsageReflectsNgramCount) {
   CacheMetadata meta1;
   meta1.table = "t";
   meta1.ngrams = {"a", "b"};
-  mgr1.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr1, key1, meta1);
 
   // mgr2: many ngrams
   auto key2 = CacheKeyGenerator::Generate("q2");
@@ -1010,7 +1015,7 @@ TEST(InvalidationManagerTest, MemoryUsageReflectsNgramCount) {
   for (int i = 0; i < 50; ++i) {
     meta2.ngrams.push_back("ngram_" + std::to_string(i));
   }
-  mgr2.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr2, key2, meta2);
 
   EXPECT_GT(mgr2.MemoryUsage(), mgr1.MemoryUsage());
 }
@@ -1037,7 +1042,7 @@ TEST(InvalidationManagerTest, HiraganaTextInvalidation) {
   // Hiragana bigrams: "あい", "いう", "うえ", "えお"
   meta1.ngrams = {"あい", "いう", "うえ", "えお"};
   std::sort(meta1.ngrams.begin(), meta1.ngrams.end());
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Invalidate with hiragana text - ExtractNgrams should generate same bigrams
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "あいうえお", 2, 1);
@@ -1060,7 +1065,7 @@ TEST(InvalidationManagerTest, KatakanaTextInvalidation) {
   // Katakana bigrams: "アイ", "イウ", "ウエ", "エオ"
   meta1.ngrams = {"アイ", "イウ", "ウエ", "エオ"};
   std::sort(meta1.ngrams.begin(), meta1.ngrams.end());
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "アイウエオ", 2, 1);
 
@@ -1086,7 +1091,7 @@ TEST(InvalidationManagerTest, MixedCJKHiraganaInvalidation) {
   // Register with unigrams for kanji characters
   meta1.ngrams = {"東", "京", "空"};
   std::sort(meta1.ngrams.begin(), meta1.ngrams.end());
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Invalidate with the mixed text
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "東京の空", 2, 1);
@@ -1117,7 +1122,7 @@ TEST(InvalidationManagerTest, NgramSettingsStoredInMetadata) {
   meta.ngram_size = 2;
   meta.kanji_ngram_size = 1;
   meta.cross_boundary_ngrams = false;
-  mgr.RegisterCacheEntry(key, meta);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
 
   EXPECT_EQ(1, mgr.GetTrackedEntryCount());
   EXPECT_EQ(4, mgr.GetTrackedNgramCount("posts"));
@@ -1144,7 +1149,7 @@ TEST(InvalidationManagerTest, C2_ConfigChangeInvalidatesOldEntries) {
   meta1.ngram_size = 2;
   meta1.kanji_ngram_size = 1;
   meta1.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Now config changes to ngram_size=3. Invalidation is called with new settings.
   // INSERT "hello world" - trigrams would be: "hel", "ell", "llo", "wor", "orl", "rld"
@@ -1177,7 +1182,7 @@ TEST(InvalidationManagerTest, C2_MultipleHistoricalSettings) {
   meta1.ngram_size = 2;
   meta1.kanji_ngram_size = 1;
   meta1.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Entry 2: created with ngram_size=3 (maybe after a first config change)
   auto key2 = CacheKeyGenerator::Generate("query_trigram");
@@ -1187,7 +1192,7 @@ TEST(InvalidationManagerTest, C2_MultipleHistoricalSettings) {
   meta2.ngram_size = 3;
   meta2.kanji_ngram_size = 1;
   meta2.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Now config changes to ngram_size=4. Invalidation with new settings.
   // 4-grams for "hello": "hell", "ello"
@@ -1218,7 +1223,7 @@ TEST(InvalidationManagerTest, C2_CurrentSettingsNoRegression) {
   meta1.ngram_size = 3;
   meta1.kanji_ngram_size = 2;
   meta1.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Invalidation with same settings
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "golang tips", 3, 2, true);
@@ -1243,7 +1248,7 @@ TEST(InvalidationManagerTest, C2_LegacyZeroNgramSizeHandled) {
   meta1.table = "posts";
   meta1.ngrams = {"hel", "ell", "llo"};
   // ngram_size defaults to 0 (legacy behavior)
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Invalidation with current settings should work via direct ngram match
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "hello", 3, 2, true);
@@ -1272,7 +1277,7 @@ TEST(InvalidationManagerTest, FilterChangeInvalidatesFilteredEntries) {
   meta1.table = "posts";
   meta1.ngrams = {"hel", "ell", "llo"};
   meta1.filters = {{"status", query::FilterOp::EQ, "1"}};  // Has filters
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Entry without filters
   auto key2 = CacheKeyGenerator::Generate("query_no_filter");
@@ -1280,7 +1285,7 @@ TEST(InvalidationManagerTest, FilterChangeInvalidatesFilteredEntries) {
   meta2.table = "posts";
   meta2.ngrams = {"hel", "ell", "llo"};
   // No filters
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Filter-only change: same text, filter_columns_changed=true
   auto invalidated = InvalidatedKeys(mgr, "posts", "hello", "hello", 3, 2, true, true);
@@ -1305,13 +1310,13 @@ TEST(InvalidationManagerTest, FilterChangeDoesNotInvalidateUnfilteredEntries) {
   CacheMetadata meta1;
   meta1.table = "posts";
   meta1.ngrams = {"hel", "ell", "llo"};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   auto key2 = CacheKeyGenerator::Generate("query2");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"wor", "orl", "rld"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Filter-only change with identical text
   auto invalidated = InvalidatedKeys(mgr, "posts", "hello", "hello", 3, 2, true, true);
@@ -1337,14 +1342,14 @@ TEST(InvalidationManagerTest, TextChangeWithFilterChangeUsesNormalInvalidation) 
   meta1.table = "posts";
   meta1.ngrams = {"hel", "ell", "llo"};
   meta1.filters = {{"status", query::FilterOp::EQ, "1"}};
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Entry for "world" without filters
   auto key2 = CacheKeyGenerator::Generate("query_world");
   CacheMetadata meta2;
   meta2.table = "posts";
   meta2.ngrams = {"wor", "orl", "rld"};
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Text changes from "hello" to "world" AND filters changed
   auto invalidated = InvalidatedKeys(mgr, "posts", "hello", "world", 3, 2, true, true);
@@ -1377,7 +1382,7 @@ TEST(InvalidationManagerTest, P1_2_HistoricalSettingsAfterUnregister) {
   meta1.ngram_size = 2;
   meta1.kanji_ngram_size = 1;
   meta1.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   auto key2 = CacheKeyGenerator::Generate("q_bigram2");
   CacheMetadata meta2;
@@ -1386,10 +1391,10 @@ TEST(InvalidationManagerTest, P1_2_HistoricalSettingsAfterUnregister) {
   meta2.ngram_size = 2;
   meta2.kanji_ngram_size = 1;
   meta2.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Unregister one entry - should decrement refcount but keep settings tracked
-  mgr.UnregisterCacheEntry(key1);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key1, 0});
 
   // Invalidation with new config (ngram_size=3) should still find key2
   // because historical settings (ngram_size=2) are still tracked
@@ -1414,7 +1419,7 @@ TEST(InvalidationManagerTest, P1_2_HistoricalSettingsFullyRemoved) {
   meta1.ngram_size = 2;
   meta1.kanji_ngram_size = 1;
   meta1.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   // Register one entry with current ngram_size=3
   auto key2 = CacheKeyGenerator::Generate("q_trigram");
@@ -1424,10 +1429,10 @@ TEST(InvalidationManagerTest, P1_2_HistoricalSettingsFullyRemoved) {
   meta2.ngram_size = 3;
   meta2.kanji_ngram_size = 1;
   meta2.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Unregister the bigram entry
-  mgr.UnregisterCacheEntry(key1);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key1, 0});
 
   // Now only trigram entries exist. Invalidation with ngram_size=3 should
   // NOT generate historical bigrams (no entries with old settings remain).
@@ -1458,7 +1463,7 @@ TEST(InvalidationManagerTest, P1_2_ReRegisterWithDifferentSettings) {
   meta1.ngram_size = 2;
   meta1.kanji_ngram_size = 1;
   meta1.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta1);
 
   // Re-register same key with ngram_size=3
   CacheMetadata meta2;
@@ -1467,7 +1472,8 @@ TEST(InvalidationManagerTest, P1_2_ReRegisterWithDifferentSettings) {
   meta2.ngram_size = 3;
   meta2.kanji_ngram_size = 1;
   meta2.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key, meta2);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, 0});
+  mygramdb::testing::RegisterResidentEntry(mgr, key, meta2);
 
   // Invalidation with ngram_size=4 should NOT look up historical ngram_size=2
   // (it was replaced by ngram_size=3). Only ngram_size=3 should be historical.
@@ -1492,7 +1498,7 @@ TEST(InvalidationManagerTest, P1_2_ClearTableCleansSettings) {
   meta1.ngrams = {"he", "el"};
   meta1.ngram_size = 2;
   meta1.kanji_ngram_size = 1;
-  mgr.RegisterCacheEntry(key1, meta1);
+  mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
   auto key2 = CacheKeyGenerator::Generate("q2");
   CacheMetadata meta2;
@@ -1500,7 +1506,7 @@ TEST(InvalidationManagerTest, P1_2_ClearTableCleansSettings) {
   meta2.ngrams = {"hel", "ell"};
   meta2.ngram_size = 3;
   meta2.kanji_ngram_size = 1;
-  mgr.RegisterCacheEntry(key2, meta2);
+  mygramdb::testing::RegisterResidentEntry(mgr, key2, meta2);
 
   // Register entry for different table
   auto key3 = CacheKeyGenerator::Generate("q3");
@@ -1509,7 +1515,7 @@ TEST(InvalidationManagerTest, P1_2_ClearTableCleansSettings) {
   meta3.ngrams = {"abc"};
   meta3.ngram_size = 2;
   meta3.kanji_ngram_size = 1;
-  mgr.RegisterCacheEntry(key3, meta3);
+  mygramdb::testing::RegisterResidentEntry(mgr, key3, meta3);
 
   // Clear only "posts" table
   mgr.ClearTable("posts");
@@ -1545,7 +1551,7 @@ TEST(InvalidationManagerTest, C8_FilterInvalidationNotBypassedWhenTextAlsoChange
   meta_filter.table = "posts";
   meta_filter.ngrams = {"zzz", "yyy"};  // No overlap with "hello" or "world"
   meta_filter.filters = {{"status", query::FilterOp::EQ, "active"}};
-  mgr.RegisterCacheEntry(key_filter, meta_filter);
+  mygramdb::testing::RegisterResidentEntry(mgr, key_filter, meta_filter);
 
   // Entry without filters
   auto key_no_filter = CacheKeyGenerator::Generate("query_no_filter");
@@ -1553,7 +1559,7 @@ TEST(InvalidationManagerTest, C8_FilterInvalidationNotBypassedWhenTextAlsoChange
   meta_no_filter.table = "posts";
   meta_no_filter.ngrams = {"zzz", "yyy"};
   // No filters
-  mgr.RegisterCacheEntry(key_no_filter, meta_no_filter);
+  mygramdb::testing::RegisterResidentEntry(mgr, key_no_filter, meta_no_filter);
 
   // Both text AND filter columns changed: "hello" -> "world" with filter_columns_changed=true
   // changed_ngrams is NOT empty (text changed)
@@ -1597,7 +1603,7 @@ TEST(InvalidationManagerTest, ClearTableScalesWithTableSizeNotTotalSize) {
       CacheMetadata meta;
       meta.table = table;
       meta.ngrams = {"ng" + std::to_string(i)};
-      mgr.RegisterCacheEntry(key, meta);
+      mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
     }
   }
 
@@ -1636,13 +1642,13 @@ TEST(InvalidationManagerTest, ClearTableUpdatesReverseIndex) {
     CacheMetadata meta_t1;
     meta_t1.table = "t1";
     meta_t1.ngrams = {"hel", "ell", "llo"};  // overlap with "hello"
-    mgr.RegisterCacheEntry(key_t1, meta_t1);
+    mygramdb::testing::RegisterResidentEntry(mgr, key_t1, meta_t1);
 
     auto key_t2 = CacheKeyGenerator::Generate("t2_q" + std::to_string(i));
     CacheMetadata meta_t2;
     meta_t2.table = "t2";
     meta_t2.ngrams = {"hel", "ell", "llo"};
-    mgr.RegisterCacheEntry(key_t2, meta_t2);
+    mygramdb::testing::RegisterResidentEntry(mgr, key_t2, meta_t2);
   }
 
   // Sanity: invalidating t1 with "hello" hits all 50 entries.
@@ -1678,7 +1684,7 @@ TEST(InvalidationManagerTest, UnregisterCacheEntryIdentitiesRemovesBatch) {
     meta.table = "batch_test";
     meta.ngrams = {"abc", "bcd"};
     auto key = CacheKeyGenerator::Generate("batch_q" + std::to_string(i));
-    mgr.RegisterCacheEntry(key, meta);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta);
     keys.push_back(key);
   }
   ASSERT_EQ(mgr.GetTrackedEntryCount(), 20U);
@@ -1740,21 +1746,21 @@ TEST(InvalidationManagerTest, FilterColumnsChangedRestrictedToTargetTable) {
   std::vector<CacheKey> t1_filter_keys;
   for (int i = 0; i < 10; ++i) {
     auto key = CacheKeyGenerator::Generate("t1_f_" + std::to_string(i));
-    mgr.RegisterCacheEntry(key, meta_t1_filter);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta_t1_filter);
     t1_filter_keys.push_back(key);
   }
 
   std::vector<CacheKey> t1_nofilter_keys;
   for (int i = 0; i < 10; ++i) {
     auto key = CacheKeyGenerator::Generate("t1_nf_" + std::to_string(i));
-    mgr.RegisterCacheEntry(key, meta_t1_nofilter);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta_t1_nofilter);
     t1_nofilter_keys.push_back(key);
   }
 
   std::vector<CacheKey> t2_filter_keys;
   for (int i = 0; i < 10; ++i) {
     auto key = CacheKeyGenerator::Generate("t2_f_" + std::to_string(i));
-    mgr.RegisterCacheEntry(key, meta_t2_filter);
+    mygramdb::testing::RegisterResidentEntry(mgr, key, meta_t2_filter);
     t2_filter_keys.push_back(key);
   }
 
@@ -1796,15 +1802,15 @@ struct SweepFixture {
     fixture.filtered_key = CacheKeyGenerator::Generate(prefix + "-filtered");
     CacheMetadata filtered = base;
     filtered.filters = {{"status", query::FilterOp::EQ, "1"}};
-    mgr.RegisterCacheEntry(fixture.filtered_key, filtered);
+    mygramdb::testing::RegisterResidentEntry(mgr, fixture.filtered_key, filtered);
 
     fixture.text_sensitive_key = CacheKeyGenerator::Generate(prefix + "-text-sensitive");
     CacheMetadata text_sensitive = base;
     text_sensitive.invalidate_on_any_text_change = true;
-    mgr.RegisterCacheEntry(fixture.text_sensitive_key, text_sensitive);
+    mygramdb::testing::RegisterResidentEntry(mgr, fixture.text_sensitive_key, text_sensitive);
 
     fixture.plain_key = CacheKeyGenerator::Generate(prefix + "-plain");
-    mgr.RegisterCacheEntry(fixture.plain_key, base);
+    mygramdb::testing::RegisterResidentEntry(mgr, fixture.plain_key, base);
 
     return fixture;
   }
@@ -1837,8 +1843,8 @@ TEST(InvalidationManagerTest, UnregisterRemovesEntryFromNonNgramSweepIndexes) {
   EXPECT_FALSE(before.find(fixture.plain_key) != before.end())
       << "an entry with neither filters nor text sensitivity must not be swept";
 
-  mgr.UnregisterCacheEntry(fixture.filtered_key);
-  mgr.UnregisterCacheEntry(fixture.text_sensitive_key);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{fixture.filtered_key, 0});
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{fixture.text_sensitive_key, 0});
 
   auto after = SweepFilterAndTextChange(mgr, "posts");
   EXPECT_TRUE(after.empty()) << "unregistered keys must not be reported by either sweep";
@@ -1918,7 +1924,7 @@ TEST(InvalidationManagerTest, ReRegisterWithClearedFlagsLeavesNonNgramSweepIndex
   sensitive.kanji_ngram_size = 2;
   sensitive.filters = {{"status", query::FilterOp::EQ, "1"}};
   sensitive.invalidate_on_any_text_change = true;
-  mgr.RegisterCacheEntry(key, sensitive);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, sensitive);
 
   auto before = SweepFilterAndTextChange(mgr, "posts");
   ASSERT_TRUE(before.find(key) != before.end());
@@ -1926,7 +1932,8 @@ TEST(InvalidationManagerTest, ReRegisterWithClearedFlagsLeavesNonNgramSweepIndex
   CacheMetadata plain = sensitive;
   plain.filters.clear();
   plain.invalidate_on_any_text_change = false;
-  mgr.RegisterCacheEntry(key, plain);
+  mgr.UnregisterCacheEntry(CacheEntryIdentity{key, 0});
+  mygramdb::testing::RegisterResidentEntry(mgr, key, plain);
 
   auto after = SweepFilterAndTextChange(mgr, "posts");
   EXPECT_TRUE(after.empty()) << "re-registration must drop stale sweep-index memberships";
@@ -1945,7 +1952,7 @@ TEST(InvalidationManagerTest, PrecomputedChangedNgramsAreUsedWithoutReextraction
   metadata.ngram_size = 3;
   metadata.kanji_ngram_size = 2;
   metadata.cross_boundary_ngrams = true;
-  mgr.RegisterCacheEntry(key, metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, metadata);
 
   // Identical texts change no n-gram, so only the supplied set can match.
   const ChangedNgrams precomputed{{NgramSetting{3, 2, true}, {"zzz"}}};
@@ -1966,7 +1973,7 @@ TEST(InvalidationManagerTest, SettingMissingFromPrecomputedNgramsIsExtracted) {
   metadata.ngram_size = 2;
   metadata.kanji_ngram_size = 1;
   metadata.cross_boundary_ngrams = false;
-  mgr.RegisterCacheEntry(key, metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, key, metadata);
 
   const ChangedNgrams precomputed{{NgramSetting{3, 2, true}, {}}};
   const auto invalidated = InvalidatedKeys(mgr, "posts", "", "ab", 3, 2, true, false, &precomputed);
@@ -1984,7 +1991,7 @@ TEST(InvalidationManagerTest, PrecomputeCoversCurrentAndRegisteredSettings) {
   metadata.ngram_size = 2;
   metadata.kanji_ngram_size = 1;
   metadata.cross_boundary_ngrams = false;
-  mgr.RegisterCacheEntry(CacheKeyGenerator::Generate("registered"), metadata);
+  mygramdb::testing::RegisterResidentEntry(mgr, CacheKeyGenerator::Generate("registered"), metadata);
 
   const auto changed = mgr.PrecomputeChangedNgrams("posts", "", "abc", 3, 2, true);
   ASSERT_EQ(changed.size(), 2U);
