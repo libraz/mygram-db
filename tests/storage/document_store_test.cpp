@@ -2203,6 +2203,26 @@ TEST(DocumentStoreTest, VisitNormalizedTextChunksHandlesSparseIdsAtExhaustedHigh
   EXPECT_EQ(visited, (std::vector<DocId>{*first, 3, UINT32_MAX}));
 }
 
+#ifndef NDEBUG
+TEST(DocumentStoreDeathTest, VisitNormalizedTextChunksVisitorMustNotWriteToItsStore) {
+  DocumentStore store;
+  DocumentStore other;
+  const auto doc_id = store.AddDocument("1", {}, "one");
+  ASSERT_TRUE(doc_id.has_value());
+  const auto visit = [&](DocumentStore& written) {
+    store.VisitNormalizedTextChunks(1, [&](const std::vector<DocumentStore::NormalizedTextView>& /*chunk*/) {
+      written.SetNormalizedText(*doc_id, "changed");
+      return true;
+    });
+  };
+  EXPECT_DEATH(visit(store), "text_visit_store_");
+  visit(other);
+  EXPECT_EQ(other.GetNormalizedText(*doc_id), std::optional<std::string>("changed"));
+  store.SetNormalizedText(*doc_id, "after the walk");
+  EXPECT_EQ(store.GetNormalizedText(*doc_id), std::optional<std::string>("after the walk"));
+}
+#endif
+
 /// A writer queued during one chunk gets the store before a later chunk, and the walk then
 /// neither returns the document it removed nor the one it added.
 TEST(DocumentStoreTest, VisitNormalizedTextChunksSkipsDeletedAndLaterAddedIds) {

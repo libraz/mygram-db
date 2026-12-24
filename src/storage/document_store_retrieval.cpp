@@ -6,12 +6,33 @@
 #include <spdlog/spdlog.h>
 
 #include <algorithm>
+#include <cassert>
+#include <mutex>
 
 #include "storage/document_store.h"
 #include "storage/filter_index.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::storage {
+
+namespace {
+
+/// Points @p slot at a store while its text visitor runs.
+class VisitScope {
+ public:
+  VisitScope(const DocumentStore*& slot, const DocumentStore* store) : slot_(slot), previous_(slot) { slot_ = store; }
+  ~VisitScope() { slot_ = previous_; }
+  VisitScope(const VisitScope&) = delete;
+  VisitScope& operator=(const VisitScope&) = delete;
+  VisitScope(VisitScope&&) = delete;
+  VisitScope& operator=(VisitScope&&) = delete;
+
+ private:
+  const DocumentStore*& slot_;
+  const DocumentStore* previous_;
+};
+
+}  // namespace
 
 std::optional<Document> DocumentStore::GetDocument(DocId doc_id) const {
   std::shared_lock lock(mutex_);
@@ -342,6 +363,13 @@ void DocumentStore::VisitNormalizedTextsFor(const std::vector<DocId>& doc_ids, s
   }
 }
 
+thread_local const DocumentStore* DocumentStore::text_visit_store_ = nullptr;
+
+std::unique_lock<std::shared_mutex> DocumentStore::LockForWrite() {
+  assert(text_visit_store_ != this);
+  return std::unique_lock<std::shared_mutex>(mutex_);
+}
+
 void DocumentStore::VisitNormalizedTextChunks(size_t max_doc_ids_per_chunk,
                                               const NormalizedTextChunkVisitor& visitor) const {
   if (max_doc_ids_per_chunk == 0 || !visitor) {
@@ -379,7 +407,11 @@ void DocumentStore::VisitNormalizedTextChunks(size_t max_doc_ids_per_chunk,
         chunk.push_back({it->first, it->second});
       }
     }
-    return chunk.empty() || visitor(chunk);
+    if (chunk.empty()) {
+      return true;
+    }
+    const VisitScope scope(text_visit_store_, this);
+    return visitor(chunk);
   };
 
   if (dense_range) {

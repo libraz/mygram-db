@@ -662,7 +662,7 @@ Expected<void, Error> DocumentStore::DeserializeDocuments(std::istream& in, std:
   // keeping those operations staged makes a failed load atomic as well.
   DocumentStore loaded_store;
   {
-    std::unique_lock lock(loaded_store.mutex_);
+    const auto lock = loaded_store.LockForWrite();
     loaded_store.doc_id_to_pk_ = std::move(new_doc_id_to_pk);
     loaded_store.pk_to_doc_id_ = std::move(new_pk_to_doc_id);
 

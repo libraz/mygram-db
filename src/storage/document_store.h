@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <shared_mutex>
 #include <string>
@@ -467,7 +468,8 @@ class DocumentStore {
    * @brief Visit stored normalized texts in place, in bounded DocID chunks
    *
    * The visitor runs under the store's shared lock, which is released between
-   * chunks: it must not call back into the store and must not block.
+   * chunks: it must not call back into the store and must not block. A chunk is
+   * bounded by document count, not bytes, so long texts lengthen each lock hold.
    *
    * The DocID high-water mark is captured when iteration starts. Texts removed
    * before their chunk is read are skipped. Returning false stops iteration.
@@ -657,6 +659,12 @@ class DocumentStore {
 
   // Mutex for thread-safe access (shared for reads, exclusive for writes)
   mutable std::shared_mutex mutex_;
+
+  // The store whose VisitNormalizedTextChunks visitor runs on this thread; such a visitor must not write to it.
+  static thread_local const DocumentStore* text_visit_store_;
+
+  /// Take mutex_ exclusively to change this store.
+  [[nodiscard]] std::unique_lock<std::shared_mutex> LockForWrite();
 
   /// Serialize all documents to an output stream (called by SaveToFile and SaveToStream)
   /// @return Error when a field exceeds a bound DeserializeDocuments enforces (nothing written), or on stream error

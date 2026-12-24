@@ -55,7 +55,7 @@ struct DumpLoadAccess {
     target_locks.reserve(replacements.size() * 2);
     for (const auto& replacement : replacements) {
       target_locks.emplace_back(replacement.target_index->postings_mutex_);
-      target_locks.emplace_back(replacement.target_doc_store->mutex_);
+      target_locks.push_back(replacement.target_doc_store->LockForWrite());
     }
 
     for (const auto& replacement : replacements) {

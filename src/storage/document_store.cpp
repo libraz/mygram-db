@@ -169,7 +169,7 @@ DocumentStore::~DocumentStore() = default;
 
 Expected<DocId, Error> DocumentStore::AddDocument(std::string_view primary_key, const FilterMap& filters,
                                                   std::string_view normalized_text, std::string_view original_text) {
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
 
   // Check if primary key already exists (heterogeneous lookup via TransparentStringHash)
   auto iterator = pk_to_doc_id_.find(primary_key);
@@ -217,7 +217,7 @@ Expected<std::vector<DocId>, Error> DocumentStore::AddDocumentBatch(const std::v
   }
 
   // Single lock for entire batch
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
 
   // Validate every distinct new key before changing the store or the caller's
   // duplicate set. Payloads for keys already present (or repeated later in
@@ -395,7 +395,7 @@ Expected<bool, Error> DocumentStore::UpdateDocument(DocId doc_id, const FilterMa
 Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const FilterMap& filters, bool replace_texts,
                                                         std::string_view normalized_text,
                                                         std::string_view original_text) {
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
 
   // Check if document exists
   auto iterator = doc_id_to_pk_.find(doc_id);
@@ -490,7 +490,7 @@ Expected<bool, Error> DocumentStore::UpdateDocumentImpl(DocId doc_id, const Filt
 }
 
 bool DocumentStore::RemoveDocument(DocId doc_id) {
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
 
   // Check if document exists
   auto pk_it = doc_id_to_pk_.find(doc_id);
@@ -552,7 +552,7 @@ Expected<void, Error> DocumentStore::SetNormalizedTextChecked(DocId doc_id, std:
     return MakeUnexpected(std::move(valid).error());
   }
   std::string owned_text(text);
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
   if (owned_text.empty()) {
     doc_texts_.erase(doc_id);
   } else {
@@ -573,7 +573,7 @@ Expected<void, Error> DocumentStore::SetOriginalTextChecked(DocId doc_id, std::s
     return MakeUnexpected(std::move(valid).error());
   }
   std::string owned_text(text);
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
   if (owned_text.empty()) {
     original_texts_.erase(doc_id);
   } else {
@@ -583,7 +583,7 @@ Expected<void, Error> DocumentStore::SetOriginalTextChecked(DocId doc_id, std::s
 }
 
 void DocumentStore::Clear() {
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
 
   // Swap with empty maps to release memory (clear() doesn't shrink capacity)
   decltype(doc_id_to_pk_)().swap(doc_id_to_pk_);
@@ -610,6 +610,7 @@ void DocumentStore::ReplaceWithLoaded(DocumentStore& loaded) {
     return;
   }
 
+  assert(text_visit_store_ != this && text_visit_store_ != &loaded);
   std::unique_lock<std::shared_mutex> target_lock(mutex_, std::defer_lock);
   std::unique_lock<std::shared_mutex> loaded_lock(loaded.mutex_, std::defer_lock);
   std::lock(target_lock, loaded_lock);
@@ -696,7 +697,7 @@ Expected<void, Error> DocumentStore::RecomputeListingSetsLocked() {
 }
 
 void DocumentStore::Compact() {
-  std::unique_lock lock(mutex_);
+  const auto lock = LockForWrite();
 
   // For absl::flat_hash_map, rehash() does not shrink capacity.
   // Use copy-and-swap to force reallocation at the current size.
