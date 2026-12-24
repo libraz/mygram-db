@@ -1,8 +1,8 @@
 # Local secrets. The builder stage runs COPY . ., so anything left here reaches
 # a build layer even though the runtime stage copies only the install tree.
-.env
-.env.*
-!.env.example
+**/.env
+**/.env.*
+!**/.env.example
 
 # Build artifacts. The glob covers the out-of-tree directories (build-linux,
 # build-asan, ...) that would otherwise be sent as build context.
@@ -13,8 +13,10 @@ build-*/
 *.so
 *.dylib
 
-# Local working notes
+# Local working notes and tool settings
 backup/
+.backup/
+.claude/
 
 # Git
 .git/
