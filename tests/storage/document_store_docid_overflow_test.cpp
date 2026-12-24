@@ -13,6 +13,7 @@
 
 #include "document_store_test_access.h"
 #include "storage/document_store.h"
+#include "support/log_capture.h"
 
 using namespace mygramdb::storage;
 using mygram::utils::ErrorCode;
@@ -171,6 +172,22 @@ TEST_F(DocumentStoreDocIdOverflowTest, ExhaustedCounterRoundTripsWithMaximumDocI
   const auto next = restored.AddDocument("after_max_doc_id");
   ASSERT_FALSE(next.has_value());
   EXPECT_EQ(next.error().code(), ErrorCode::kStorageDocIdExhausted);
+}
+
+TEST_F(DocumentStoreDocIdOverflowTest, SavingAnExhaustedStoreSucceedsAndWarns) {
+  store_.SetNextDocIdForTest(std::numeric_limits<DocId>::max());
+  std::stringstream before;
+  {
+    mygramdb::testing::LogCapture log(spdlog::level::warn);
+    ASSERT_TRUE(store_.SaveToStream(before));
+    EXPECT_EQ(log.Text().find("document_ids_exhausted"), std::string::npos) << log.Text();
+  }
+
+  ASSERT_TRUE(store_.AddDocument("last"));
+  std::stringstream after;
+  mygramdb::testing::LogCapture log(spdlog::level::warn);
+  ASSERT_TRUE(store_.SaveToStream(after));
+  EXPECT_NE(log.Text().find("document_ids_exhausted"), std::string::npos) << log.Text();
 }
 
 TEST_F(DocumentStoreDocIdOverflowTest, ExhaustionPersistsAfterHighestIdAndAllDocumentsAreRemoved) {

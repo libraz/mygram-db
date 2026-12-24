@@ -140,6 +140,14 @@ Expected<void, Error> DocumentStore::SerializeDocuments(std::ostream& out, const
   if (auto valid = ValidateSerializableLocked(replication_gtid); !valid) {
     return valid;
   }
+  if (next_doc_id_ == 0) {
+    mygram::utils::StructuredLog()
+        .Event("document_ids_exhausted")
+        .Field("operation", "save")
+        .Field("documents", static_cast<uint64_t>(doc_id_to_pk_.size()))
+        .Field("hint", "no document can be added to this table, nor after loading this dump; SYNC assigns new IDs")
+        .Warn();
+  }
 
   // Write magic number
   out.write("MGDS", 4);
