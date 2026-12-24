@@ -499,6 +499,9 @@ class HttpServer {
    */
   void RecordAclDenial(const std::string& client_ip);
 
+  /** Count one connection refused at `api.http.max_connections` and log it at a bounded rate. */
+  void RecordConnectionLimitDenial(size_t active_connections, size_t max_connections);
+
   /** True when `api.admin_token` is set and therefore has to be presented. */
   bool AdminTokenConfigured() const;
 

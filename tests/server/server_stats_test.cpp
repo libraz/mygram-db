@@ -75,6 +75,8 @@ TEST_F(ServerStatsTest, DeniedRequestStatisticsTrackEveryReasonAndSurface) {
   stats_->IncrementRequestsDeniedAclTcp();
   stats_->IncrementRequestsDeniedAclHttp();
   stats_->IncrementRequestsDeniedConnectionLimitTcp();
+  stats_->IncrementRequestsDeniedConnectionLimitHttp();
+  stats_->IncrementRequestsDeniedConnectionLimitHttp();
   stats_->IncrementRequestsDeniedPoolFullTcp();
 
   EXPECT_EQ(stats_->GetRequestsDeniedRateLimitTcp(), 1);
@@ -82,10 +84,13 @@ TEST_F(ServerStatsTest, DeniedRequestStatisticsTrackEveryReasonAndSurface) {
   EXPECT_EQ(stats_->GetRequestsDeniedAclTcp(), 1);
   EXPECT_EQ(stats_->GetRequestsDeniedAclHttp(), 1);
   EXPECT_EQ(stats_->GetRequestsDeniedConnectionLimitTcp(), 1);
+  EXPECT_EQ(stats_->GetRequestsDeniedConnectionLimitHttp(), 2);
+  EXPECT_EQ(stats_->GetStatistics().requests_denied_connection_limit_http, 2);
   EXPECT_EQ(stats_->GetRequestsDeniedPoolFullTcp(), 1);
 
   stats_->Reset();
   EXPECT_EQ(stats_->GetRequestsDeniedRateLimitTcp(), 0);
+  EXPECT_EQ(stats_->GetRequestsDeniedConnectionLimitHttp(), 0);
   EXPECT_EQ(stats_->GetRequestsDeniedPoolFullTcp(), 0);
 }
 

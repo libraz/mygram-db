@@ -85,6 +85,7 @@ struct Statistics {
   uint64_t requests_denied_acl_tcp = 0;
   uint64_t requests_denied_acl_http = 0;
   uint64_t requests_denied_connection_limit_tcp = 0;
+  uint64_t requests_denied_connection_limit_http = 0;
   uint64_t requests_denied_pool_full_tcp = 0;
 };
 
@@ -270,6 +271,9 @@ class ServerStats {
   void IncrementRequestsDeniedConnectionLimitTcp() {
     requests_denied_connection_limit_tcp_.fetch_add(1, std::memory_order_relaxed);
   }
+  void IncrementRequestsDeniedConnectionLimitHttp() {
+    requests_denied_connection_limit_http_.fetch_add(1, std::memory_order_relaxed);
+  }
   void IncrementRequestsDeniedPoolFullTcp() { requests_denied_pool_full_tcp_.fetch_add(1, std::memory_order_relaxed); }
   uint64_t GetRequestsDeniedRateLimitTcp() const {
     return requests_denied_rate_limit_tcp_.load(std::memory_order_relaxed);
@@ -281,6 +285,9 @@ class ServerStats {
   uint64_t GetRequestsDeniedAclHttp() const { return requests_denied_acl_http_.load(std::memory_order_relaxed); }
   uint64_t GetRequestsDeniedConnectionLimitTcp() const {
     return requests_denied_connection_limit_tcp_.load(std::memory_order_relaxed);
+  }
+  uint64_t GetRequestsDeniedConnectionLimitHttp() const {
+    return requests_denied_connection_limit_http_.load(std::memory_order_relaxed);
   }
   uint64_t GetRequestsDeniedPoolFullTcp() const {
     return requests_denied_pool_full_tcp_.load(std::memory_order_relaxed);
@@ -349,6 +356,7 @@ class ServerStats {
   std::atomic<uint64_t> requests_denied_acl_tcp_{0};
   std::atomic<uint64_t> requests_denied_acl_http_{0};
   std::atomic<uint64_t> requests_denied_connection_limit_tcp_{0};
+  std::atomic<uint64_t> requests_denied_connection_limit_http_{0};
   std::atomic<uint64_t> requests_denied_pool_full_tcp_{0};
 };
 

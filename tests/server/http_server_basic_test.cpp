@@ -277,7 +277,7 @@ TEST_F(HttpServerTest, StartPreparesDescriptorsForItsConnectionLimit) {
 #endif
 }
 
-TEST_F(HttpServerTest, ConnectionLimitRefusalLogIsBounded) {
+TEST_F(HttpServerTest, ConnectionLimitRefusalsAreAllCountedAndTheirLogIsBounded) {
   HttpServerConfig http_config;
   http_config.bind = "127.0.0.1";
   http_config.port = port_;
@@ -315,6 +315,15 @@ TEST_F(HttpServerTest, ConnectionLimitRefusalLogIsBounded) {
     ::close(refused);
   }
   ::close(held);
+  while (server.GetActiveConnectionCount() != 0 && std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(1));
+  }
+  const auto metrics = httplib::Client("127.0.0.1", port_).Get("/metrics");
+  ASSERT_TRUE(metrics);
+  EXPECT_NE(metrics->body.find("mygramdb_requests_denied_total{reason=\"connection_limit\",surface=\"http\"} " +
+                               std::to_string(kRefused) + "\n"),
+            std::string::npos)
+      << "every refusal must be counted, including those whose log line was suppressed";
   server.Stop();
 
   const std::string text = capture.Text();

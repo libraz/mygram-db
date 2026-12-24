@@ -175,6 +175,7 @@ Statistics ServerStats::GetStatistics() const {
   stats.requests_denied_acl_tcp = requests_denied_acl_tcp_.load();
   stats.requests_denied_acl_http = requests_denied_acl_http_.load();
   stats.requests_denied_connection_limit_tcp = requests_denied_connection_limit_tcp_.load();
+  stats.requests_denied_connection_limit_http = requests_denied_connection_limit_http_.load();
   stats.requests_denied_pool_full_tcp = requests_denied_pool_full_tcp_.load();
 
   return stats;
@@ -289,6 +290,7 @@ void ServerStats::Reset() {
   requests_denied_acl_tcp_.store(0);
   requests_denied_acl_http_.store(0);
   requests_denied_connection_limit_tcp_.store(0);
+  requests_denied_connection_limit_http_.store(0);
   requests_denied_pool_full_tcp_.store(0);
 
   // Note: start_time_ is NOT reset

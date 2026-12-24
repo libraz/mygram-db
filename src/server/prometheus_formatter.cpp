@@ -269,6 +269,8 @@ std::string ResponseFormatter::FormatPrometheusMetrics(const AggregatedMetrics& 
   oss << "mygramdb_requests_denied_total{reason=\"acl\",surface=\"http\"} " << stats.GetRequestsDeniedAclHttp() << "\n";
   oss << "mygramdb_requests_denied_total{reason=\"connection_limit\",surface=\"tcp\"} "
       << stats.GetRequestsDeniedConnectionLimitTcp() << "\n";
+  oss << "mygramdb_requests_denied_total{reason=\"connection_limit\",surface=\"http\"} "
+      << stats.GetRequestsDeniedConnectionLimitHttp() << "\n";
   oss << "mygramdb_requests_denied_total{reason=\"pool_full\",surface=\"tcp\"} " << stats.GetRequestsDeniedPoolFullTcp()
       << "\n";
   oss << "\n";

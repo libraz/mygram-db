@@ -1086,6 +1086,7 @@
 < mygramdb_requests_denied_total{reason="acl",surface="tcp"} <INT>
 < mygramdb_requests_denied_total{reason="acl",surface="http"} <INT>
 < mygramdb_requests_denied_total{reason="connection_limit",surface="tcp"} <INT>
+< mygramdb_requests_denied_total{reason="connection_limit",surface="http"} <INT>
 < mygramdb_requests_denied_total{reason="pool_full",surface="tcp"} <INT>
 <
 < # HELP mygramdb_thread_pool_queue_depth Current queued request-drain tasks
