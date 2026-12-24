@@ -229,19 +229,6 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadYamlConfig(const std::
   }
 }
 
-}  // namespace
-
-mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigJson(const std::string& path,
-                                                                     const std::string& schema_path) {
-  auto custom_schema = ReadCustomSchema(schema_path);
-  if (!custom_schema) {
-    return mygram::utils::MakeUnexpected(custom_schema.error());
-  }
-  return LoadJsonConfig(path, *custom_schema, false);
-}
-
-namespace {
-
 mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigImpl(const std::string& path,
                                                                      const std::string& custom_schema,
                                                                      bool validation_only) {

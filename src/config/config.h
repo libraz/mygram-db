@@ -607,16 +607,6 @@ mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigForValidationWit
     const std::string& path, const std::string& custom_schema);
 
 /**
- * @brief Load configuration from JSON file
- *
- * @param path Path to JSON configuration file
- * @param schema_path Optional path to JSON Schema file for validation
- * @return Expected<Config, Error> with configuration or error
- */
-mygram::utils::Expected<Config, mygram::utils::Error> LoadConfigJson(const std::string& path,
-                                                                     const std::string& schema_path = "");
-
-/**
  * @brief Validate JSON configuration against schema
  *
  * @param config_json_str JSON configuration string

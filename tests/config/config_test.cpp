@@ -730,25 +730,6 @@ TEST(ConfigTest, JSONConfigWithUnknownKeys) {
 }
 
 /**
- * @brief Test LoadConfigJson function
- */
-TEST(ConfigTest, LoadConfigJsonFunction) {
-  json config_json = {{"mysql", {{"user", "json_func_user"}, {"password", "pass"}, {"database", "db"}}},
-                      {"tables", {{{"name", "test"}, {"text_source", {{"column", "content"}}}}}},
-                      {"replication", {{"server_id", 300}}}};
-
-  std::ofstream f("func_test.json");
-  f << config_json.dump(2);
-  f.close();
-
-  auto config_result = LoadConfigJson("func_test.json");
-  ASSERT_TRUE(config_result) << "Failed to load config: " << config_result.error().to_string();
-  Config config = *config_result;
-  EXPECT_EQ(config.mysql.user, "json_func_user");
-  EXPECT_EQ(config.replication.server_id, 300U);
-}
-
-/**
  * @brief Test cache memory exceeding 50% of physical memory
  */
 TEST(ConfigTest, CacheMemoryExceedsPhysicalMemoryLimit) {
