@@ -14,9 +14,13 @@ SCRIPTS = Path(__file__).resolve().parents[3] / "support/docker"
 @pytest.fixture
 def container(tmp_path: Path) -> dict[str, str]:
     """Environment with a stand-in server and a CLI that records its arguments."""
-    server = tmp_path / "server"
+    server = tmp_path / "bin/mygramdb"
+    server.parent.mkdir()
     server.write_text(
-        '#!/bin/sh\n[ "$1" = "-t" ] || exit 0\nprintf "%s\\n" "$CONFIG_TEST_OUTPUT"\n'
+        "#!/bin/sh\n"
+        f'case " $* " in *" -t "*) ;; *) echo "$*" > {tmp_path}/started; '
+        f"cat > {tmp_path}/stdin; exit 0 ;; esac\n"
+        'cat > /dev/null\nprintf "%s\\n" "$CONFIG_TEST_OUTPUT"\nexit "${CONFIG_TEST_STATUS:-0}"\n'
     )
     cli = tmp_path / "cli"
     cli.write_text(f'#!/bin/sh\necho "$*" > {tmp_path}/probe\nexit "${{CLI_STATUS:-0}}"\n')
@@ -24,7 +28,7 @@ def container(tmp_path: Path) -> dict[str, str]:
         script.chmod(0o755)
     (tmp_path / "config.yaml").write_text("# operator-owned\n")
     return {
-        "PATH": os.environ["PATH"],
+        "PATH": f"{server.parent}:{os.environ['PATH']}",
         "MYGRAMDB_BINARY": str(server),
         "MYGRAM_CLI": str(cli),
         "MYGRAMDB_ENDPOINT_FILE": str(tmp_path / "endpoint"),
@@ -33,15 +37,19 @@ def container(tmp_path: Path) -> dict[str, str]:
     }
 
 
-def run(script: str, env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["sh", str(SCRIPTS / script), *args],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=20,
-        check=False,
-    )
+def run(
+    script: str, env: dict[str, str], *args: str, stdin: Path = Path(os.devnull)
+) -> subprocess.CompletedProcess[str]:
+    with stdin.open() as source:
+        return subprocess.run(
+            ["sh", str(SCRIPTS / script), *args],
+            env=env,
+            stdin=source,
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
 
 
 @pytest.mark.parametrize(
@@ -49,7 +57,7 @@ def run(script: str, env: dict[str, str], *args: str) -> subprocess.CompletedPro
     [
         ("  API TCP: 127.0.0.1:11016", "-h 127.0.0.1 -p 11016 INFO"),
         ("  API TCP: 0.0.0.0:12000", "-h 127.0.0.1 -p 12000 INFO"),
-        ("  API TCP: :::12000", "-h ::1 -p 12000 INFO"),
+        ("  API TCP: :::12000", "-h 127.0.0.1 -p 12000 INFO"),
         ("  API TCP: 172.20.0.5:11016", "-h 172.20.0.5 -p 11016 INFO"),
         ("  API Unix socket: /run/my gram.sock", "-s /run/my gram.sock INFO"),
     ],
@@ -63,6 +71,59 @@ def test_probes_the_configured_endpoint(
 
     assert run("healthcheck.sh", container).returncode == 0
     assert (tmp_path / "probe").read_text().strip() == probe
+
+
+@pytest.mark.parametrize(
+    ("line", "probe"),
+    [
+        ("  API TCP: 0.0.0.0:12000", "-h 127.0.0.1 -p 12000 INFO"),
+        ("  API TCP: :::12000", "-h 127.0.0.1 -p 12000 INFO"),
+        ("  API TCP: 172.20.0.5:11016", "-h 172.20.0.5 -p 11016 INFO"),
+        ("  API Unix socket: /run/my gram.sock", "-s /run/my gram.sock INFO"),
+    ],
+)
+def test_probes_the_configured_endpoint_when_generation_is_skipped(
+    container: dict[str, str], tmp_path: Path, line: str, probe: str
+) -> None:
+    container |= {"SKIP_CONFIG_GEN": "true", "CONFIG_TEST_OUTPUT": line}
+    started = run("entrypoint.sh", container, "mygramdb", "-c", "mounted.yaml")
+    assert (started.returncode, started.stdout, started.stderr) == (0, "", "")
+    assert (tmp_path / "started").read_text() == "-c mounted.yaml\n"
+
+    assert run("healthcheck.sh", container).returncode == 0
+    assert (tmp_path / "probe").read_text().strip() == probe
+
+
+def test_a_refused_configuration_still_starts_when_generation_is_skipped(
+    container: dict[str, str], tmp_path: Path
+) -> None:
+    container |= {"SKIP_CONFIG_GEN": "true", "CONFIG_TEST_STATUS": "78"}
+    (tmp_path / "endpoint").write_text("unix /run/earlier.sock\n")
+    assert run("entrypoint.sh", container, "mygramdb", "-c", "mounted.yaml").returncode == 0
+    assert (tmp_path / "started").read_text() == "-c mounted.yaml\n"
+
+    assert run("healthcheck.sh", container).returncode == 0
+    assert (tmp_path / "probe").read_text().strip() == "-h 127.0.0.1 -p 11016 INFO"
+
+
+def test_the_server_receives_stdin_when_generation_is_skipped(
+    container: dict[str, str], tmp_path: Path
+) -> None:
+    container["SKIP_CONFIG_GEN"] = "true"
+    config = tmp_path / "config.yaml"
+    result = run("entrypoint.sh", container, "mygramdb", "-c", "/dev/stdin", stdin=config)
+    assert result.returncode == 0
+    assert (tmp_path / "stdin").read_text() == config.read_text()
+
+
+def test_another_command_runs_unchanged_when_generation_is_skipped(
+    container: dict[str, str], tmp_path: Path
+) -> None:
+    container["SKIP_CONFIG_GEN"] = "true"
+    command = f"echo wrapped >> {tmp_path}/started; exit 7"
+    assert run("entrypoint.sh", container, "sh", "-c", command).returncode == 7
+    assert (tmp_path / "started").read_text() == "wrapped\n"
+    assert not (tmp_path / "endpoint").exists()
 
 
 def test_probes_the_default_endpoint_without_a_record(

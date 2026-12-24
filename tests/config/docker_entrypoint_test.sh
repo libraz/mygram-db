@@ -238,3 +238,83 @@ socket_config=$test_dir/socket.yaml
 awk '{ print } /^api:$/ { print "  unix_socket:\n    path: \"/run/mygramdb.sock\"" }' \
   "$generated_config" > "$socket_config"
 expect_record "$socket_config" "unix /run/mygramdb.sock"
+
+# With SKIP_CONFIG_GEN=true the given command runs as it is, and the endpoint is
+# still recorded when that command is the server.
+skip_bin=$test_dir/skip_bin
+started=$test_dir/skip_started
+mkdir -p "$skip_bin"
+cat > "$skip_bin/mygramdb" <<'EOF'
+#!/bin/sh
+for last; do :; done
+[ "$last" != "-t" ] || exec "$REAL_BINARY" "$@"
+echo "$*" > "$STARTED_FILE"
+[ ! -p "$2" ] || cat "$2" > "$STARTED_FILE.config"
+exit 7
+EOF
+chmod +x "$skip_bin/mygramdb"
+
+# run_skipped <command...>, in a container that holds the record of an earlier start
+run_skipped() {
+  echo "unix /run/earlier.sock" > "$endpoint"
+  : > "$started"
+  skip_status=0
+  REAL_BINARY=$mygramdb_binary STARTED_FILE=$started PATH="$skip_bin:$PATH" SKIP_CONFIG_GEN=true \
+    sh "$entrypoint" "$@" > "$healthcheck_log" 2>&1 || skip_status=$?
+}
+
+# expect_skip_record <record> <mygramdb arguments...>
+expect_skip_record() {
+  want=$1
+  shift
+  run_skipped mygramdb "$@"
+  if [ "$skip_status" -ne 7 ] || [ "$(cat "$started")" != "$*" ] || [ -s "$healthcheck_log" ]; then
+    echo "SKIP_CONFIG_GEN must run 'mygramdb $*' unchanged; see $healthcheck_log" >&2
+    exit 1
+  fi
+  if [ "$(cat "$endpoint")" != "$want" ]; then
+    echo "SKIP_CONFIG_GEN did not record '$want' for 'mygramdb $*'" >&2
+    exit 1
+  fi
+}
+
+address_config=$test_dir/address.yaml
+awk '/^  tcp:$/ { tcp = 1 } tcp && /^    bind:/ { print "    bind: \"172.20.0.5\""; tcp = 0; next } { print }' \
+  "$generated_config" > "$address_config"
+spaced_config="$test_dir/with space.yaml"
+cp "$tcp_config" "$spaced_config"
+wildcard_config=$test_dir/wildcard.yaml
+sed -e 's/172\.20\.0\.5/::/' -e 's/^    port: 11016$/    port: 12017/' "$address_config" > "$wildcard_config"
+refused_config=$test_dir/refused.yaml
+echo "unknown_section: {}" > "$refused_config"
+
+expect_skip_record "tcp 127.0.0.1 12016" -c "$tcp_config"
+expect_skip_record "tcp 127.0.0.1 12016" "$spaced_config"
+expect_skip_record "unix /run/mygramdb.sock" -c "$socket_config"
+expect_skip_record "tcp 172.20.0.5 11016" -c "$address_config"
+expect_skip_record "tcp 127.0.0.1 12017" -c "$wildcard_config"
+expect_skip_record "tcp 127.0.0.1 11016" -c "$refused_config"
+
+# The configuration can be read from the pipe once. A second reader gets an empty
+# one instead of blocking.
+piped_config=$test_dir/piped
+[ -p "$piped_config" ] || mkfifo "$piped_config"
+{
+  cat "$tcp_config" > "$piped_config"
+  while sleep 1; do : > "$piped_config"; done
+} > /dev/null 2>&1 &
+pipe_writer=$!
+# Opening the pipe releases a writer that never got a reader.
+trap 'kill "$pipe_writer"; : <> "$piped_config"' EXIT
+expect_skip_record "tcp 127.0.0.1 11016" -c "$piped_config"
+if ! cmp -s "$tcp_config" "$started.config"; then
+  echo "SKIP_CONFIG_GEN must leave a configuration in a named pipe to the server" >&2
+  exit 1
+fi
+
+run_skipped sh -c "echo wrapped >> '$started'; exit 7"
+if [ "$skip_status" -ne 7 ] || [ "$(cat "$started")" != "wrapped" ] ||
+  [ "$(cat "$endpoint")" != "unix /run/earlier.sock" ]; then
+  echo "SKIP_CONFIG_GEN must run another command unchanged and record nothing" >&2
+  exit 1
+fi

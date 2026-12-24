@@ -57,9 +57,8 @@ write_endpoint() {
         sub(/^ *API TCP: /, "") {
             port = $0; sub(/.*:/, "", port)
             host = substr($0, 1, length($0) - length(port) - 1)
-            # A wildcard bind is reached over loopback.
-            if (host == "0.0.0.0") host = "127.0.0.1"
-            if (host == "::") host = "::1"
+            # A wildcard bind is reached over IPv4 loopback; a :: listener is dual-stack.
+            if (host == "0.0.0.0" || host == "::") host = "127.0.0.1"
             print "tcp " host " " port; exit
         }')
     # An unknown endpoint is recorded too, so that the probe reports it.
@@ -70,6 +69,17 @@ write_endpoint() {
 
 # If SKIP_CONFIG_GEN is set, just execute the command directly
 if [ "${SKIP_CONFIG_GEN}" = "true" ]; then
+    case "$1" in
+        mygramdb|/usr/local/bin/mygramdb)
+            # A test would empty a named pipe before the server reads it.
+            config_testable=true
+            for arg; do [ ! -p "$arg" ] || config_testable=false; done
+            # Without a passed test the default endpoint is recorded: the server may still run.
+            config_test_output=$("$config_testable" && "$@" -t </dev/null 2>/dev/null) ||
+                config_test_output="API TCP: 127.0.0.1:11016"
+            write_endpoint "$config_test_output"
+            ;;
+    esac
     exec "$@"
 fi
 

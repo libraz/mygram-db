@@ -48,7 +48,7 @@ See `.env.example` for these variables. Under the shipped compose file the liste
 
 Two more variables steer the entrypoint itself:
 - `CONFIG_FILE` - Path of the configuration file (default `/etc/mygramdb/config.yaml`)
-- `SKIP_CONFIG_GEN` - `true` runs the given command directly, without generating or checking a configuration
+- `SKIP_CONFIG_GEN` - `true` runs the given command directly, without generating a configuration or refusing an invalid one. When the command is `mygramdb`, its configuration is read once beforehand to tell the health check where the server listens; after any other command, when that reading fails, or when the file is a named pipe, the check asks `127.0.0.1:11016`
 
 ### mysql/init/
 

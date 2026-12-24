@@ -4,8 +4,9 @@
 # entrypoint.sh writes the endpoint file, one line in one of two forms:
 #   tcp <host> <port>
 #   unix <path>
-# Without the file (SKIP_CONFIG_GEN=true) the default endpoint is probed. A
-# file in any other form is an error, never a reason to probe the default.
+# Without the file (SKIP_CONFIG_GEN=true with a command other than mygramdb) the
+# default endpoint is probed. A file in any other form is an error, never a
+# reason to probe the default.
 set -eu
 
 MYGRAM_CLI=${MYGRAM_CLI:-/usr/local/bin/mygram-cli}

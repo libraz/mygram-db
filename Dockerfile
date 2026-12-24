@@ -95,8 +95,8 @@ EXPOSE 11016 8080
 
 # Asks the server for INFO on the endpoint it was configured with. The CIDR
 # allow list applies to this probe too: NETWORK_ALLOW_CIDRS must contain its
-# source address (127.0.0.1/32, or ::1/128 for an IPv6 bind; the bound address
-# itself for a bind to one interface) or the container is reported unhealthy.
+# source address (127.0.0.1/32, also for a wildcard bind; the bound address
+# itself for a bind to one address) or the container is reported unhealthy.
 HEALTHCHECK --interval=30s --timeout=3s --start-period=30s --retries=3 \
     CMD ["/usr/local/bin/healthcheck.sh"]
 
