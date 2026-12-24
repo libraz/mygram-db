@@ -157,8 +157,6 @@ if(USE_MYSQL AND MYSQL_FOUND)
       BinlogReaderFixture.PopBlocksUntilEventArrives
       BinlogReaderFixture.PopReturnsFalseWhenStopping
       BinlogReaderFixture.ShutdownUnblocksQueueOperations
-      BinlogReaderFixture.ProcessingFailureRequestsReconnectAndDropsQueuedEvents
-      BinlogReaderFixture.MidTransactionFailureDoesNotAdvanceGtidToFailedTransaction
   )
 
   # Binlog reader tests of the TABLE_MAP events it records or refuses
@@ -195,6 +193,27 @@ if(USE_MYSQL AND MYSQL_FOUND)
     DISCOVERY_TIMEOUT 30
     PROPERTIES RESOURCE_LOCK mysql_connection
       LABELS CONCURRENCY
+  )
+
+  # Binlog reader tests of the failures and the DDL that stop or repeat the stream
+  add_executable(binlog_reader_failure_test
+    binlog_reader_failure_test.cpp
+  )
+
+  target_link_libraries(binlog_reader_failure_test
+    mygramdb_server
+    GTest::gtest_main
+    GTest::gmock
+  )
+
+  mygramdb_add_split_gtests(binlog_reader_failure_test
+    SOURCE binlog_reader_failure_test.cpp
+    RESOURCE_LOCK mysql_connection
+    SLOW_TIMEOUT 30
+    ALL_CONCURRENCY
+    SLOW_TESTS
+      BinlogReaderFixture.ProcessingFailureRequestsReconnectAndDropsQueuedEvents
+      BinlogReaderFixture.MidTransactionFailureDoesNotAdvanceGtidToFailedTransaction
   )
 
   add_executable(binlog_reader_events_test
