@@ -1,14 +1,20 @@
 /**
  * @file query_parser_test.cpp
- * @brief Unit tests for query parser
+ * @brief Tests of the command words, the search text, AND and NOT, and their limits
  */
 
 #include "query/query_parser.h"
 
 #include <gtest/gtest.h>
 
+#include <chrono>
+#include <cstdint>
+#include <optional>
 #include <string>
 #include <vector>
+
+#include "config/config.h"
+#include "query_parser_test_helpers.h"
 
 using namespace mygramdb::query;
 using namespace mygram::utils;
@@ -3304,25 +3310,6 @@ TEST(QueryParserNullFilterTest, OperatorNamesAndValueRequirement) {
 // =============================================================================
 // SEARCH and COUNT without search text
 // =============================================================================
-
-namespace {
-
-Query ParseOk(const std::string& line) {
-  QueryParser parser;
-  auto query = parser.Parse(line);
-  EXPECT_TRUE(query.has_value()) << line << ": " << (query ? std::string{} : query.error().message());
-  return query ? *query : Query{};
-}
-
-void ExpectParseError(const std::string& line, ErrorCode code, const std::string& message) {
-  QueryParser parser;
-  auto query = parser.Parse(line);
-  ASSERT_FALSE(query.has_value()) << line;
-  EXPECT_EQ(query.error().code(), code) << line;
-  EXPECT_EQ(query.error().message(), message) << line;
-}
-
-}  // namespace
 
 TEST(QueryParserTextlessTest, TableAloneSelectsEveryRow) {
   for (const std::string command : {"SEARCH", "COUNT"}) {
