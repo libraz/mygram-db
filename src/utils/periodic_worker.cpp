@@ -8,9 +8,20 @@
 #include <exception>
 #include <utility>
 
+#include "utils/log_or_drop.h"
 #include "utils/structured_log.h"
 
 namespace mygramdb::utils {
+
+namespace {
+
+/// Logs a failed run of the task; out of memory is a likely cause.
+void LogTaskFailure(const std::string& name, const char* what) noexcept {
+  LogOrDrop(
+      [&]() { StructuredLog().Event("periodic_worker_task_failed").Field("name", name).Field("error", what).Warn(); });
+}
+
+}  // namespace
 
 PeriodicWorker::PeriodicWorker(std::string name) : name_(std::move(name)) {}
 
@@ -102,7 +113,9 @@ void PeriodicWorker::Stop() noexcept {
   // the worker thread has joined and no other thread reads task_.
   task_ = {};
 
-  StructuredLog().Event("periodic_worker_stopped").Field("name", name_).Debug();
+  if (IsDebugLogEnabled()) {
+    LogOrDrop([this]() { StructuredLog().Event("periodic_worker_stopped").Field("name", name_).Debug(); });
+  }
 }
 
 void PeriodicWorker::Loop() {
@@ -141,9 +154,9 @@ void PeriodicWorker::Loop() {
       // worker thread's stack unwind. Swallow + log so periodic work is
       // resilient to transient task failures (e.g. I/O errors during a
       // sweep). Operators can correlate via the named event.
-      StructuredLog().Event("periodic_worker_task_failed").Field("name", name_).Field("error", ex.what()).Warn();
+      LogTaskFailure(name_, ex.what());
     } catch (...) {
-      StructuredLog().Event("periodic_worker_task_failed").Field("name", name_).Field("error", "unknown").Warn();
+      LogTaskFailure(name_, "unknown");
     }
     lock.lock();
   }

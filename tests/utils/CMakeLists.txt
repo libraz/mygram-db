@@ -71,6 +71,21 @@ gtest_discover_tests(periodic_worker_test
   PROPERTIES LABELS "SLOW"
 )
 
+# Own binary: replaces the global operator new
+add_executable(periodic_worker_allocation_failure_test
+  periodic_worker_allocation_failure_test.cpp
+)
+
+target_link_libraries(periodic_worker_allocation_failure_test PRIVATE
+  mygramdb_utils
+  GTest::gtest_main
+)
+
+gtest_discover_tests(periodic_worker_allocation_failure_test
+  DISCOVERY_MODE POST_BUILD
+  DISCOVERY_TIMEOUT 30
+)
+
 add_executable(file_logging_test
   file_logging_test.cpp
 )
