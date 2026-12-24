@@ -5,7 +5,12 @@
 
 #include <gtest/gtest.h>
 
+#include <random>
+#include <set>
+#include <string>
 #include <unordered_set>
+#include <utility>
+#include <vector>
 
 #include "index/index.h"
 #include "support/log_capture.h"
@@ -276,6 +281,57 @@ TEST(IndexTest, AddDocumentBatchVsSingleIdenticalStructure) {
       }
     }
   }
+}
+
+/**
+ * @brief A batch indexes what adding its documents one by one does, for sizes grouped as integers and as strings
+ */
+TEST(IndexTest, AddDocumentBatchMatchesSingleForEveryNgramSize) {
+  const std::vector<std::string> pieces = {"a", "b", " ", "あ", "ア", "東", "京", "𠀀", "😀"};
+  std::mt19937 random(1);
+  const auto random_text = [&](size_t length) {
+    std::string text;
+    for (; length > 0; --length) {
+      text += pieces[random() % pieces.size()];
+    }
+    return text;
+  };
+  for (const auto& [ngram_size, kanji_ngram_size] : {std::pair{2, 1}, std::pair{3, 3}, std::pair{4, 2}}) {
+    SCOPED_TRACE("sizes " + std::to_string(ngram_size) + " and " + std::to_string(kanji_ngram_size));
+    Index index_single(ngram_size, kanji_ngram_size);
+    Index index_batch(ngram_size, kanji_ngram_size);
+    std::vector<Index::DocumentItem> batch;
+    std::set<std::string> terms;
+    for (DocId doc_id = 200; doc_id > 0; --doc_id) {
+      const std::string text = random_text(random() % (doc_id % 10 == 0 ? 200 : 20));
+      batch.push_back({doc_id, text});
+      index_single.AddDocument(doc_id, text);
+      const auto ngrams = GenerateHybridNgrams(text, ngram_size, kanji_ngram_size);
+      terms.insert(ngrams.begin(), ngrams.end());
+    }
+    index_batch.AddDocumentBatch(batch);
+
+    ASSERT_FALSE(terms.empty());
+    EXPECT_EQ(index_batch.TermCount(), terms.size());
+    for (const auto& term : terms) {
+      ASSERT_EQ(index_batch.SearchAnd({term}), index_single.SearchAnd({term})) << "term '" << term << "'";
+    }
+  }
+}
+
+/**
+ * @brief An n-gram that a text repeats, and a document given twice with another in between, count once
+ */
+TEST(IndexTest, AddDocumentBatchCountsRepeatsOnce) {
+  Index repeated_ngram(2);
+  repeated_ngram.AddDocumentBatch({{1, "ababab"}, {2, "xabxab"}});
+  EXPECT_EQ(repeated_ngram.SearchAnd({"ab"}), (std::vector<DocId>{1, 2}));
+  EXPECT_EQ(repeated_ngram.Count("ab"), 2U);
+
+  Index repeated_document(2);
+  repeated_document.AddDocumentBatch({{7, "abc"}, {3, "ab"}, {7, "abc"}});
+  EXPECT_EQ(repeated_document.SearchAnd({"ab"}), (std::vector<DocId>{3, 7}));
+  EXPECT_EQ(repeated_document.Count("ab"), 2U);
 }
 
 /**

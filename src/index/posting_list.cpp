@@ -850,6 +850,7 @@ std::vector<uint32_t> PostingList::EncodeDelta(const std::vector<DocId>& doc_ids
     return {};
   }
 
+  // Repeats end here: callers may pass a document more than once
   const std::vector<DocId>* normalized_doc_ids = &doc_ids;
   std::vector<DocId> sorted_unique_doc_ids;
   if (!std::is_sorted(doc_ids.begin(), doc_ids.end()) ||

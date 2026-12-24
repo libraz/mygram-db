@@ -134,45 +134,56 @@ void Index::AddDocumentBatch(const std::vector<DocumentItem>& documents) {
     return;
   }
 
-  // Step 1: Generate n-grams for all documents (no locking, CPU-intensive)
-  // Map: term -> vector of doc_ids containing that term
-  absl::flat_hash_map<std::string, std::vector<DocId>> term_to_docs;
-  std::vector<DocId> indexed_doc_ids;
+  // Groups by whatever ngrams_of returns, so that a packed n-gram becomes a string once per batch.
+  const auto add_grouped = [&](auto ngrams_of, auto text_of) {
+    using Ngram = typename decltype(ngrams_of(std::string_view{}))::value_type;
 
-  for (const auto& doc : documents) {
-    // Generate n-grams
-    std::vector<std::string> ngrams =
-        mygram::utils::DistinctNgrams(doc.text, {ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_});
-
-    if (ngrams.empty()) {
-      mygram::utils::StructuredLog()
-          .Event("empty_document_skipped")
-          .Field("doc_id", static_cast<uint64_t>(doc.doc_id))
-          .Field("text_length", static_cast<uint64_t>(doc.text.size()))
-          .Message("Document has no indexable n-grams; it will not appear in search results")
-          .Warn();
-      continue;
+    // Step 1: Generate n-grams for all documents (no locking, CPU-intensive)
+    absl::flat_hash_map<Ngram, std::vector<DocId>> term_to_docs;
+    std::vector<DocId> indexed_doc_ids;
+    for (const auto& doc : documents) {
+      auto ngrams = ngrams_of(doc.text);
+      if (ngrams.empty()) {
+        mygram::utils::StructuredLog()
+            .Event("empty_document_skipped")
+            .Field("doc_id", static_cast<uint64_t>(doc.doc_id))
+            .Field("text_length", static_cast<uint64_t>(doc.text.size()))
+            .Message("Document has no indexable n-grams; it will not appear in search results")
+            .Warn();
+        continue;
+      }
+      for (auto& ngram : ngrams) {
+        // Moved in: a key copy that throws inside a slot leaves the table unusable
+        auto& doc_ids = term_to_docs[std::move(ngram)];
+        // Drops the repeats within a text; a posting list holds each document once whatever it is given
+        if (doc_ids.empty() || doc_ids.back() != doc.doc_id) {
+          doc_ids.push_back(doc.doc_id);
+        }
+      }
+      indexed_doc_ids.push_back(doc.doc_id);
     }
 
-    // Build term->docs mapping
-    for (auto& ngram : ngrams) {
-      // Moved in: a key copy that throws inside a slot leaves the table unusable
-      term_to_docs[std::move(ngram)].push_back(doc.doc_id);
+    MarkIndexed(indexed_doc_ids);
+
+    // Step 2: Sort doc_ids for each term (enables batch insertion optimization)
+    for (auto& [term, doc_ids] : term_to_docs) {
+      std::sort(doc_ids.begin(), doc_ids.end());
     }
-    indexed_doc_ids.push_back(doc.doc_id);
-  }
 
-  MarkIndexed(indexed_doc_ids);
+    // Step 3: Existing terms take only the shared map lock and serialize at the
+    // individual posting list.
+    for (const auto& [term, doc_ids] : term_to_docs) {
+      AddBatchToPostingList(text_of(term), doc_ids);
+    }
+  };
 
-  // Step 2: Sort doc_ids for each term (enables batch insertion optimization)
-  for (auto& [term, doc_ids] : term_to_docs) {
-    std::sort(doc_ids.begin(), doc_ids.end());
-  }
-
-  // Step 3: Existing terms take only the shared map lock and serialize at the
-  // individual posting list.
-  for (const auto& [term, doc_ids] : term_to_docs) {
-    AddBatchToPostingList(term, doc_ids);
+  const mygram::utils::NgramRule rule{ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_};
+  if (mygram::utils::PacksNgrams(rule)) {
+    add_grouped([&](std::string_view text) { return mygram::utils::PackedNgramsOf(text, rule); },
+                mygram::utils::UnpackNgram);
+  } else {
+    add_grouped([&](std::string_view text) { return mygram::utils::DistinctNgrams(text, rule); },
+                [](const std::string& term) -> const std::string& { return term; });
   }
 }
 

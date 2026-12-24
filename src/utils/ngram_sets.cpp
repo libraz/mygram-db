@@ -23,27 +23,12 @@ constexpr int kMaxPackedSize = 3;
 constexpr int kCodepointBits = 21;
 constexpr uint64_t kCodepointMask = (uint64_t{1} << kCodepointBits) - 1;
 
-/// An n-gram as left-aligned (codepoint + 1) fields; orders like its UTF-8 text.
-using PackedNgram = uint64_t;
-
 PackedNgram Pack(const uint32_t* codepoints, int size) {
   PackedNgram packed = 0;
   for (int i = 0; i < kMaxPackedSize; ++i) {
     packed = (packed << kCodepointBits) | (i < size ? uint64_t{codepoints[i]} + 1 : 0);
   }
   return packed;
-}
-
-std::string Unpack(PackedNgram packed) {
-  std::array<uint32_t, kMaxPackedSize> codepoints{};
-  size_t size = 0;
-  for (int i = kMaxPackedSize - 1; i >= 0; --i) {
-    const uint64_t field = (packed >> (i * kCodepointBits)) & kCodepointMask;
-    if (field != 0) {
-      codepoints[size++] = static_cast<uint32_t>(field - 1);
-    }
-  }
-  return CodepointsToUtf8(codepoints.data(), codepoints.data() + size);
 }
 
 /// Shorter lists are sorted by comparison. At 64 n-grams the radix sort takes 0.45 times as long for one kanji and
@@ -82,20 +67,6 @@ void DeduplicatePacked(std::vector<PackedNgram>& packed) {
     packed.swap(sorted);
   }
   packed.erase(std::unique(packed.begin(), packed.end()), packed.end());
-}
-
-std::vector<std::string> Unpack(const std::vector<PackedNgram>& packed) {
-  std::vector<std::string> ngrams;
-  ngrams.reserve(packed.size());
-  for (const PackedNgram ngram : packed) {
-    ngrams.push_back(Unpack(ngram));
-  }
-  return ngrams;
-}
-
-bool Packs(const NgramRule& rule) {
-  return std::min(rule.ngram_size, rule.kanji_ngram_size) > 0 &&
-         std::max(rule.ngram_size, rule.kanji_ngram_size) <= kMaxPackedSize;
 }
 
 /// Visit the windows of @p codepoints that start in [begin, end) as visit(start, size).
@@ -199,7 +170,8 @@ NgramDiff DiffPacked(std::string_view old_text, std::string_view new_text, const
   diff.added.reserve(std::min(changed.size(), new_edited.size()));
   for (size_t i = 0; i < changed.size(); ++i) {
     if (!common[i]) {
-      ((changed[i] & kOnlyInSecond) != 0 ? diff.added : diff.removed).push_back(Unpack(changed[i] & ~kOnlyInSecond));
+      ((changed[i] & kOnlyInSecond) != 0 ? diff.added : diff.removed)
+          .push_back(UnpackNgram(changed[i] & ~kOnlyInSecond));
     }
   }
   return diff;
@@ -207,23 +179,48 @@ NgramDiff DiffPacked(std::string_view old_text, std::string_view new_text, const
 
 }  // namespace
 
-std::vector<std::string> DistinctNgrams(std::string_view text, const NgramRule& rule) {
-  if (!Packs(rule)) {
-    auto ngrams = GenerateHybridNgrams(text, rule.ngram_size, rule.kanji_ngram_size, rule.cross_boundary_ngrams);
-    DeduplicateSorted(ngrams);
-    return ngrams;
-  }
+bool PacksNgrams(const NgramRule& rule) {
+  return std::min(rule.ngram_size, rule.kanji_ngram_size) > 0 &&
+         std::max(rule.ngram_size, rule.kanji_ngram_size) <= kMaxPackedSize;
+}
+
+std::vector<PackedNgram> PackedNgramsOf(std::string_view text, const NgramRule& rule) {
   const auto codepoints = Utf8ToCodepoints(text);
   std::vector<PackedNgram> packed;
   packed.reserve(codepoints.size());
   ForEachWindow(codepoints, 0, codepoints.size(), rule,
                 [&](size_t start, int size) { packed.push_back(Pack(&codepoints[start], size)); });
+  return packed;
+}
+
+std::string UnpackNgram(PackedNgram packed) {
+  std::array<uint32_t, kMaxPackedSize> codepoints{};
+  size_t size = 0;
+  for (int i = kMaxPackedSize - 1; i >= 0; --i) {
+    const uint64_t field = (packed >> (i * kCodepointBits)) & kCodepointMask;
+    if (field != 0) {
+      codepoints[size++] = static_cast<uint32_t>(field - 1);
+    }
+  }
+  return CodepointsToUtf8(codepoints.data(), codepoints.data() + size);
+}
+
+std::vector<std::string> DistinctNgrams(std::string_view text, const NgramRule& rule) {
+  if (!PacksNgrams(rule)) {
+    auto ngrams = GenerateHybridNgrams(text, rule.ngram_size, rule.kanji_ngram_size, rule.cross_boundary_ngrams);
+    DeduplicateSorted(ngrams);
+    return ngrams;
+  }
+  auto packed = PackedNgramsOf(text, rule);
   DeduplicatePacked(packed);
-  return Unpack(packed);
+  std::vector<std::string> ngrams;
+  ngrams.reserve(packed.size());
+  std::transform(packed.begin(), packed.end(), std::back_inserter(ngrams), UnpackNgram);
+  return ngrams;
 }
 
 NgramDiff DiffNgrams(std::string_view old_text, std::string_view new_text, const NgramRule& rule) {
-  if (Packs(rule)) {
+  if (PacksNgrams(rule)) {
     return DiffPacked(old_text, new_text, rule);
   }
   const auto old_ngrams = DistinctNgrams(old_text, rule);

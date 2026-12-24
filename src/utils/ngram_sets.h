@@ -8,6 +8,7 @@
 
 #pragma once
 
+#include <cstdint>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -27,6 +28,18 @@ struct NgramDiff {
   std::vector<std::string> added;    ///< Only in the new text
   bool new_has_ngrams = false;       ///< The new text has at least one n-gram
 };
+
+/// Up to three codepoints, each plus one, in 21 bits each from the top; the order is the byte order of the terms.
+using PackedNgram = uint64_t;
+
+/// Whether every n-gram of @p rule fits a PackedNgram.
+bool PacksNgrams(const NgramRule& rule);
+
+/// The n-grams GenerateHybridNgrams returns, repeats included, in packed form. Requires PacksNgrams(rule).
+std::vector<PackedNgram> PackedNgramsOf(std::string_view text, const NgramRule& rule);
+
+/// The text of a packed n-gram.
+std::string UnpackNgram(PackedNgram packed);
 
 /// The n-grams GenerateHybridNgrams returns, each once.
 std::vector<std::string> DistinctNgrams(std::string_view text, const NgramRule& rule);

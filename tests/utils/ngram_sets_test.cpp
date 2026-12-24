@@ -45,6 +45,14 @@ TEST(NgramSetsTest, EachNgramIsReturnedOnceInByteOrder) {
   EXPECT_TRUE(DistinctNgrams("abc", {0, 1, true}).empty());
 }
 
+TEST(NgramSetsTest, SizesOneToThreePack) {
+  EXPECT_TRUE(PacksNgrams({1, 1, true}));
+  EXPECT_TRUE(PacksNgrams({3, 3, false}));
+  EXPECT_FALSE(PacksNgrams({4, 1, true}));
+  EXPECT_FALSE(PacksNgrams({2, 4, true}));
+  EXPECT_FALSE(PacksNgrams({0, 1, true}));
+}
+
 TEST(NgramSetsTest, OnlyNgramsMissingFromTheOtherTextAreReported) {
   // The edited word brings "ef", which the text already has at its end.
   const NgramDiff diff = DiffNgrams("ab cd ab ef", "ab ef ab ef", {2, 1, true});
@@ -99,6 +107,13 @@ TEST(NgramSetsTest, TheDifferenceIsThatOfTheTwoSets) {
     const Ngrams new_set = SetOf(new_text, rule);
     const NgramDiff diff = DiffNgrams(old_text, new_text, rule);
     ASSERT_EQ(DistinctNgrams(old_text, rule), old_set);
+    if (PacksNgrams(rule)) {
+      Ngrams unpacked;
+      const auto packed = PackedNgramsOf(old_text, rule);
+      std::transform(packed.begin(), packed.end(), std::back_inserter(unpacked), UnpackNgram);
+      ASSERT_EQ(unpacked,
+                GenerateHybridNgrams(old_text, rule.ngram_size, rule.kanji_ngram_size, rule.cross_boundary_ngrams));
+    }
     ASSERT_EQ(diff.removed, Without(old_set, new_set));
     ASSERT_EQ(diff.added, Without(new_set, old_set));
     ASSERT_EQ(diff.new_has_ngrams, !new_set.empty());
