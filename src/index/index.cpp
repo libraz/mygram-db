@@ -14,6 +14,7 @@
 #include <tuple>
 #include <unordered_set>
 
+#include "utils/ngram_sets.h"
 #include "utils/roaring_bitmap_ptr.h"
 #include "utils/string_utils.h"
 #include "utils/structured_log.h"
@@ -94,11 +95,8 @@ Index::Index(int ngram_size, int kanji_ngram_size, double roaring_threshold, boo
 
 bool Index::AddDocument(DocId doc_id, std::string_view text) {
   // Generate n-grams using hybrid mode (no lock needed for this CPU-intensive operation)
-  std::vector<std::string> ngrams =
-      mygram::utils::GenerateHybridNgrams(text, ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_);
-
-  // Remove duplicates by sorting and using unique (more efficient than unordered_set)
-  mygram::utils::DeduplicateSorted(ngrams);
+  const std::vector<std::string> ngrams =
+      mygram::utils::DistinctNgrams(text, {ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_});
 
   // Warn when empty text produces no index entries (document will exist in
   // DocumentStore but will never appear in search results)
@@ -143,11 +141,8 @@ void Index::AddDocumentBatch(const std::vector<DocumentItem>& documents) {
 
   for (const auto& doc : documents) {
     // Generate n-grams
-    std::vector<std::string> ngrams;
-    ngrams = mygram::utils::GenerateHybridNgrams(doc.text, ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_);
-
-    // Remove duplicates by sorting and using unique (more efficient than unordered_set)
-    mygram::utils::DeduplicateSorted(ngrams);
+    std::vector<std::string> ngrams =
+        mygram::utils::DistinctNgrams(doc.text, {ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_});
 
     if (ngrams.empty()) {
       mygram::utils::StructuredLog()
@@ -182,21 +177,15 @@ void Index::AddDocumentBatch(const std::vector<DocumentItem>& documents) {
 }
 
 void Index::UpdateDocument(DocId doc_id, std::string_view old_text, std::string_view new_text) {
-  // Generate n-grams for both texts (no lock needed for CPU-intensive operation)
-  std::vector<std::string> old_ngrams =
-      mygram::utils::GenerateHybridNgrams(old_text, ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_);
-  std::vector<std::string> new_ngrams =
-      mygram::utils::GenerateHybridNgrams(new_text, ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_);
-
-  // Sort and remove duplicates (more efficient than unordered_set)
-  mygram::utils::DeduplicateSorted(old_ngrams);
-  mygram::utils::DeduplicateSorted(new_ngrams);
+  // No lock needed for this CPU-intensive operation
+  const auto diff =
+      mygram::utils::DiffNgrams(old_text, new_text, {ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_});
 
   // Keep UPDATE observability consistent with INSERT and batch loading. A
   // document whose replacement text produces no n-grams remains in the
   // DocumentStore but cannot be found by n-gram search, so operators need a
   // warning rather than a silent disappearance from search results.
-  if (new_ngrams.empty()) {
+  if (!diff.new_has_ngrams) {
     mygram::utils::StructuredLog()
         .Event("empty_document_skipped")
         .Field("doc_id", static_cast<uint64_t>(doc_id))
@@ -205,50 +194,39 @@ void Index::UpdateDocument(DocId doc_id, std::string_view old_text, std::string_
         .Warn();
   }
 
-  // Calculate set differences using sorted arrays
-  std::vector<std::string> to_remove;
-  std::vector<std::string> to_add;
-  std::set_difference(old_ngrams.begin(), old_ngrams.end(), new_ngrams.begin(), new_ngrams.end(),
-                      std::back_inserter(to_remove));
-  std::set_difference(new_ngrams.begin(), new_ngrams.end(), old_ngrams.begin(), old_ngrams.end(),
-                      std::back_inserter(to_add));
-
   // Remove doc from n-grams that are no longer present
   size_t empty_lists_removed = 0;
-  for (const auto& ngram : to_remove) {
+  for (const auto& ngram : diff.removed) {
     if (RemoveFromPostingList(ngram, doc_id)) {
       empty_lists_removed++;
     }
   }
 
-  if (new_ngrams.empty()) {
+  if (!diff.new_has_ngrams) {
     UnmarkIndexed(doc_id);
   }
 
   // Add doc to new n-grams
-  if (!to_add.empty()) {
+  if (!diff.added.empty()) {
     MarkIndexed({doc_id});
   }
-  for (const auto& ngram : to_add) {
+  for (const auto& ngram : diff.added) {
     AddToPostingList(ngram, doc_id);
   }
 
   mygram::utils::StructuredLog()
       .Event("document_updated")
       .Field("doc_id", static_cast<uint64_t>(doc_id))
-      .Field("ngrams_removed", static_cast<uint64_t>(to_remove.size()))
-      .Field("ngrams_added", static_cast<uint64_t>(to_add.size()))
+      .Field("ngrams_removed", static_cast<uint64_t>(diff.removed.size()))
+      .Field("ngrams_added", static_cast<uint64_t>(diff.added.size()))
       .Field("empty_lists_removed", static_cast<uint64_t>(empty_lists_removed))
       .Debug();
 }
 
 void Index::RemoveDocument(DocId doc_id, std::string_view text) {
   // Generate n-grams (no lock needed for CPU-intensive operation)
-  std::vector<std::string> ngrams =
-      mygram::utils::GenerateHybridNgrams(text, ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_);
-
-  // Remove duplicates by sorting and using unique (more efficient than unordered_set)
-  mygram::utils::DeduplicateSorted(ngrams);
+  const std::vector<std::string> ngrams =
+      mygram::utils::DistinctNgrams(text, {ngram_size_, kanji_ngram_size_, cross_boundary_ngrams_});
 
   // Remove document from posting list for each n-gram
   size_t empty_lists_removed = 0;
