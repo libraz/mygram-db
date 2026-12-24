@@ -99,7 +99,7 @@ void MD5::Update(const uint8_t* data, size_t len) {
   const uint32_t part_len = 64 - index;
 
   // Transform as many times as possible
-  uint32_t i = 0;
+  size_t i = 0;
   if (len >= part_len) {
     std::memcpy(&buffer_[index], data, part_len);
     Transform(buffer_);
