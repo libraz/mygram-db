@@ -16,6 +16,7 @@
 #include <cerrno>
 #include <cstddef>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <mutex>
 #include <string>
@@ -51,6 +52,25 @@ constexpr int kSendFlags = 0;
 bool IsPointLookup(std::string_view frame) {
   constexpr std::string_view kGetPrefix = "GET ";
   return mygram::utils::EqualsAsciiCaseInsensitive(frame.substr(0, kGetPrefix.size()), kGetPrefix);
+}
+
+/// One send from the front of @p queue, of which @p front_offset bytes have left already. Not empty.
+ssize_t SendFromQueue(int fd, std::deque<std::string>& queue, size_t front_offset) {
+  const std::string& front = queue.front();
+  if (queue.size() == 1) {  // The usual case, and cheaper than a gathered send.
+    return ::send(fd, front.data() + front_offset, front.size() - front_offset, kSendFlags);
+  }
+  std::array<iovec, ReactorConnection::kMaxHeldReplies> chunks;
+  size_t chunk_count = 0;
+  size_t skip = front_offset;
+  for (auto entry = queue.begin(); entry != queue.end() && chunk_count < chunks.size(); ++entry) {
+    chunks[chunk_count++] = {entry->data() + skip, entry->size() - skip};
+    skip = 0;
+  }
+  msghdr message{};
+  message.msg_iov = chunks.data();
+  message.msg_iovlen = static_cast<decltype(message.msg_iovlen)>(chunk_count);
+  return ::sendmsg(fd, &message, kSendFlags);
 }
 
 void BestEffortSendError(int fd, std::string_view message, mygram::utils::ErrorCode code) {
@@ -990,18 +1010,7 @@ bool ReactorConnection::SendOrArmLocked() {
 
 bool ReactorConnection::DrainWriteQueueLocked() {
   while (!write_queue_.empty()) {
-    std::array<iovec, kMaxHeldReplies> chunks;
-    size_t chunk_count = 0;
-    size_t skip = front_offset_;
-    for (auto entry = write_queue_.begin(); entry != write_queue_.end() && chunk_count < chunks.size(); ++entry) {
-      chunks[chunk_count++] = {entry->data() + skip, entry->size() - skip};
-      skip = 0;
-    }
-    msghdr message{};
-    message.msg_iov = chunks.data();
-    message.msg_iovlen = static_cast<decltype(message.msg_iovlen)>(chunk_count);
-
-    ssize_t n = ::sendmsg(fd_, &message, kSendFlags);
+    ssize_t n = SendFromQueue(fd_, write_queue_, front_offset_);
     if (n > 0) {
       // Outbound progress resets the idle timer on whichever thread sends.
       last_active_.store(std::chrono::steady_clock::now(), std::memory_order_relaxed);

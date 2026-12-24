@@ -3,12 +3,77 @@
  * @brief Replies to pipelined requests: bytes, order, and how they are gathered into sends
  */
 
+#include <dlfcn.h>
+#include <sys/socket.h>
+
+#include <atomic>
+#include <cerrno>
 #include <functional>
+#include <mutex>
 #include <vector>
 
 #include "query/query_parser.h"
 #include "reactor_connection_fixture.h"
 #include "utils/error.h"
+
+namespace {
+
+struct SendCall {
+  bool gathered;
+  ssize_t bytes;
+};
+
+/// The sends this program makes on one descriptor, recorded by the definitions below.
+struct SendLog {
+  std::atomic<int> fd{-1};
+  std::mutex mutex;
+  std::vector<SendCall> calls;
+
+  static SendLog& Instance() {
+    static SendLog log;
+    return log;
+  }
+
+  void Watch(int watched_fd) {
+    std::lock_guard<std::mutex> lock(mutex);
+    calls.clear();
+    fd = watched_fd;
+  }
+
+  void Record(int sending_fd, bool gathered, ssize_t bytes) {
+    if (sending_fd != fd) {
+      return;
+    }
+    const int saved_errno = errno;
+    {
+      std::lock_guard<std::mutex> lock(mutex);
+      calls.push_back({gathered, bytes});
+    }
+    errno = saved_errno;
+  }
+
+  std::vector<SendCall> Calls() {
+    std::lock_guard<std::mutex> lock(mutex);
+    return calls;
+  }
+};
+
+}  // namespace
+
+// The server is linked statically, so its calls resolve to these instead of the C library.
+extern "C" ssize_t send(int fd, const void* data, size_t size, int flags) {
+  static const auto next = reinterpret_cast<decltype(&::send)>(::dlsym(RTLD_NEXT, "send"));
+  const ssize_t sent = next(fd, data, size, flags);
+  SendLog::Instance().Record(fd, /*gathered=*/false, sent);
+  return sent;
+}
+
+extern "C" ssize_t sendmsg(int fd, const msghdr* message, int flags) {
+  static const auto next = reinterpret_cast<decltype(&::sendmsg)>(::dlsym(RTLD_NEXT, "sendmsg"));
+  const ssize_t sent = next(fd, message, flags);
+  SendLog::Instance().Record(fd, /*gathered=*/true, sent);
+  return sent;
+}
 
 namespace mygramdb::server {
 namespace {
@@ -54,14 +119,14 @@ std::string Replies(int count, size_t padding) {
 
 class ReactorConnectionPipelineTest : public ReactorConnectionTest {
  protected:
-  /// Replace the connection with one on a fresh socket pair of @p type.
-  void Reconnect(int type, IoReactor* reactor = nullptr,
+  /// Replace the connection with one on a fresh socket pair.
+  void Reconnect(IoReactor* reactor = nullptr,
                  size_t max_write_queue_bytes = ReactorConnection::kDefaultMaxWriteQueueBytes,
                  std::shared_ptr<ReactorMemoryBudget> budget = nullptr) {
     conn_.reset();
     ::close(peer_fd_);
     int fds[2] = {-1, -1};
-    ASSERT_EQ(::socketpair(AF_UNIX, type, 0, fds), 0);
+    ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
     peer_fd_ = fds[0];
     rc_fd_ = fds[1];
     SetNonBlocking(rc_fd_);
@@ -80,65 +145,57 @@ class ReactorConnectionPipelineTest : public ReactorConnectionTest {
     harness_.dispatcher->RegisterHandler(query::QueryType::GET, handler_.get());
   }
 
-  /// One element per send, on a SOCK_SEQPACKET pair.
-  std::vector<std::string> ReceiveSends() {
-    std::vector<std::string> sends;
-    std::vector<char> buffer(256 * 1024);
-    ssize_t n = 0;
-    while ((n = ::recv(peer_fd_, buffer.data(), buffer.size(), MSG_DONTWAIT)) > 0) {
-      sends.emplace_back(buffer.data(), static_cast<size_t>(n));
-    }
-    return sends;
-  }
-
-  static std::string Join(const std::vector<std::string>& parts) {
-    std::string joined;
-    for (const auto& part : parts) {
-      joined += part;
-    }
-    return joined;
+  /// Queue @p count lookups at once and return the sends that carried the replies.
+  std::vector<SendCall> SendsForLookups(int count, size_t padding) {
+    Reconnect();
+    HandleLookups(padding);
+    SendLog::Instance().Watch(rc_fd_);
+    WriteAll(peer_fd_, Requests(count));
+    EXPECT_TRUE(conn_->OnReadable());
+    EXPECT_TRUE(WaitForDrainTaskToFinish(*conn_));
+    EXPECT_EQ(ReceiveAvailable(peer_fd_), Replies(count, padding));
+    return SendLog::Instance().Calls();
   }
 
   void TearDown() override {
     while (conn_ != nullptr && conn_->HasInFlightRequest()) {
       std::this_thread::yield();
     }
+    SendLog::Instance().Watch(-1);
     ReactorConnectionTest::TearDown();
   }
 
   std::unique_ptr<LookupHandler> handler_;
 };
 
-#ifdef __linux__
-TEST_F(ReactorConnectionPipelineTest, RepliesToPipelinedLookupsShareSends) {
-  Reconnect(SOCK_SEQPACKET);
-  HandleLookups(8);
-  constexpr int kCount = 40;
-  WriteAll(peer_fd_, Requests(kCount));
-  ASSERT_TRUE(conn_->OnReadable());
-  ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
+TEST_F(ReactorConnectionPipelineTest, SingleReplyLeavesInOnePlainSend) {
+  const auto sends = SendsForLookups(1, 8);
+  ASSERT_EQ(sends.size(), 1U);
+  EXPECT_FALSE(sends[0].gathered) << "a gathered send costs more and has nothing to gather";
+}
 
-  const auto sends = ReceiveSends();
-  EXPECT_EQ(Join(sends), Replies(kCount, 8));
+TEST_F(ReactorConnectionPipelineTest, TwoRepliesLeaveInOneGatheredSend) {
+  const auto sends = SendsForLookups(2, 8);
+  ASSERT_EQ(sends.size(), 1U);
+  EXPECT_TRUE(sends[0].gathered);
+}
+
+TEST_F(ReactorConnectionPipelineTest, RepliesToPipelinedLookupsShareSends) {
+  const auto sends = SendsForLookups(40, 8);
   EXPECT_EQ(sends.size(), 3U);
+  for (const auto& send : sends) {
+    EXPECT_TRUE(send.gathered);
+  }
 }
 
 TEST_F(ReactorConnectionPipelineTest, LargeRepliesAreNotAccumulated) {
-  Reconnect(SOCK_SEQPACKET);
   constexpr size_t kPadding = 10 * 1024;
-  HandleLookups(kPadding);
-  constexpr int kCount = 6;
-  WriteAll(peer_fd_, Requests(kCount));
-  ASSERT_TRUE(conn_->OnReadable());
-  ASSERT_TRUE(WaitForDrainTaskToFinish(*conn_));
-
-  const auto sends = ReceiveSends();
-  EXPECT_EQ(Join(sends), Replies(kCount, kPadding));
+  const auto sends = SendsForLookups(6, kPadding);
+  EXPECT_FALSE(sends.empty());
   for (const auto& send : sends) {
-    EXPECT_LE(send.size(), ReactorConnection::kMaxHeldReplyBytes + kPadding);
+    EXPECT_LE(send.bytes, static_cast<ssize_t>(ReactorConnection::kMaxHeldReplyBytes + kPadding));
   }
 }
-#endif
 
 TEST_F(ReactorConnectionPipelineTest, ReplyIsNotHeldBehindAnotherCommand) {
   HandleLookups(0);
@@ -212,7 +269,7 @@ TEST_F(ReactorConnectionPipelineTest, HalfCloseBehindTheBatchDeliversEveryReply)
 
 TEST_F(ReactorConnectionPipelineTest, HeldRepliesDoNotTripTheWriteQueueLimit) {
   constexpr size_t kPadding = 40;
-  Reconnect(SOCK_STREAM, nullptr, /*max_write_queue_bytes=*/80);
+  Reconnect(nullptr, /*max_write_queue_bytes=*/80);
   HandleLookups(kPadding);
   WriteAll(peer_fd_, Requests(20));
   ASSERT_TRUE(conn_->OnReadable());
@@ -227,7 +284,7 @@ TEST_F(ReactorConnectionPipelineTest, HeldRepliesDoNotExhaustTheSharedBudget) {
   // Room for the queued requests and one reply, not for two.
   const size_t request_bytes = Requests(kCount).size() + kCount * ReactorConnection::kQueueEntryOverheadBytes;
   auto budget = std::make_shared<ReactorMemoryBudget>(request_bytes + 900);
-  Reconnect(SOCK_STREAM, nullptr, ReactorConnection::kDefaultMaxWriteQueueBytes, budget);
+  Reconnect(nullptr, ReactorConnection::kDefaultMaxWriteQueueBytes, budget);
   HandleLookups(kPadding);
   WriteAll(peer_fd_, Requests(kCount));
   ASSERT_TRUE(conn_->OnReadable());
@@ -243,7 +300,7 @@ TEST_F(ReactorConnectionPipelineTest, SlowReaderReceivesEveryReplyInOrder) {
   constexpr size_t kPadding = 900;
   IoReactor reactor(ReactorConfig{});
   ASSERT_TRUE(reactor.Start());
-  Reconnect(SOCK_STREAM, &reactor);
+  Reconnect(&reactor);
   int send_buffer_bytes = 8 * 1024;
   ASSERT_EQ(::setsockopt(rc_fd_, SOL_SOCKET, SO_SNDBUF, &send_buffer_bytes, sizeof(send_buffer_bytes)), 0);
   std::atomic<bool> saw_pause{false};
@@ -293,7 +350,7 @@ TEST_F(ReactorConnectionPipelineTest, SlowReaderReceivesEveryReplyInOrder) {
 /// A connection whose peer never stops sending must not keep a worker from the others.
 TEST_F(ReactorConnectionPipelineTest, BusyConnectionYieldsTheWorker) {
   pool_ = std::make_unique<ThreadPool>(1, 100);
-  Reconnect(SOCK_STREAM);
+  Reconnect();
   int fds[2] = {-1, -1};
   ASSERT_EQ(::socketpair(AF_UNIX, SOCK_STREAM, 0, fds), 0);
   SetNonBlocking(fds[1]);
@@ -331,7 +388,7 @@ class ReactorConnectionTurnTest : public ReactorConnectionPipelineTest {
   void SetUp() override {
     ReactorConnectionPipelineTest::SetUp();
     pool_ = std::make_unique<ThreadPool>(1, 100);
-    Reconnect(SOCK_STREAM);
+    Reconnect();
     ASSERT_TRUE(pool_->Submit([release = release_.get_future().share()]() { release.wait(); }));
   }
 
@@ -396,7 +453,7 @@ TEST_F(ReactorConnectionTurnTest, ErrorCloseBetweenTurnsFollowsTheFirstTurn) {
 TEST_F(ReactorConnectionTurnTest, FullPoolLeavesTheTurnWithTheWorker) {
   release_.set_value();
   pool_ = std::make_unique<ThreadPool>(1, 1);
-  Reconnect(SOCK_STREAM);
+  Reconnect();
   bool filled = false;
   HandleLookups(0, [&](const std::string& key) {
     if (key == "k0") {
