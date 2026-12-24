@@ -92,6 +92,15 @@ void* operator new(size_t size) {
   return ptr;
 }
 
+// Replaced too: AddressSanitizer brings its own, whose memory the delete below must not free.
+void* operator new(size_t size, const std::nothrow_t& /*tag*/) noexcept {
+  try {
+    return ::operator new(size);
+  } catch (const std::bad_alloc&) {
+    return nullptr;
+  }
+}
+
 // Not inlined: GCC would see free() on a pointer from operator new and warn of a mismatch.
 [[gnu::noinline]] void operator delete(void* ptr) noexcept {
   std::free(ptr);
