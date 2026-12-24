@@ -218,6 +218,28 @@ TEST_F(DumpHandlerTest, DefaultSavePathRefusesASymlinkLeavingTheDumpDir) {
   std::filesystem::remove(outside);
 }
 
+// Requested names with control characters are refused, but the directory is configured and may hold them.
+TEST_F(DumpHandlerTest, DumpSaveRepliesOnOneLineWhenTheDumpDirHoldsControlCharacters) {
+  const auto dir = std::filesystem::canonical(test_dump_dir_) / "a\tb\rc\nd";
+  std::filesystem::create_directory(dir);
+  handler_ctx_->dump_dir = dir.string();
+  const std::string printed_dir = (std::filesystem::canonical(test_dump_dir_) / "a b c d").string();
+
+  query::Query query;
+  query.type = query::QueryType::DUMP_SAVE;
+  query.filepath = "sync.dmp";
+  EXPECT_EQ(handler_->Handle(query, conn_ctx_), "OK SAVED " + printed_dir + "/sync.dmp");
+  EXPECT_TRUE(std::filesystem::exists(dir / "sync.dmp"));
+
+  DumpProgress progress;
+  handler_ctx_->dump_progress = &progress;
+  query.filepath = "async.dmp";
+  EXPECT_EQ(handler_->Handle(query, conn_ctx_), "OK DUMP_STARTED " + printed_dir + "/async.dmp");
+  progress.JoinWorker();
+  handler_ctx_->dump_progress = nullptr;
+  EXPECT_TRUE(std::filesystem::exists(dir / "async.dmp"));
+}
+
 TEST_F(DumpHandlerTest, DumpSaveWithRelativePath) {
   query::Query query;
   query.type = query::QueryType::DUMP_SAVE;
@@ -1100,6 +1122,7 @@ TEST_F(DumpHandlerTest, RejectsControlCharactersInAllFilesystemCommandsBeforeAcc
       EXPECT_EQ(response.rfind("ERROR", 0), 0U) << "Command type " << static_cast<int>(command);
       EXPECT_NE(response.find("control characters"), std::string::npos)
           << "The request must be rejected by path validation before touching the filesystem";
+      EXPECT_EQ(response.find_first_of("\r\n\t"), std::string::npos) << "The refusal must stay on one line";
       EXPECT_FALSE(std::filesystem::exists(filesystem_visible_path))
           << "A rejected path must not create a filesystem entry, including the prefix visible before NUL";
     }
