@@ -1260,10 +1260,36 @@ gtest_add_tests(
 set_tests_properties(${reactor_connection_registered_tests}
   PROPERTIES RESOURCE_LOCK thread_resources
 )
+
+# Refused requests and the error a client gets
+add_executable(reactor_connection_refusal_test
+  reactor_connection_refusal_test.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/reactor/mock_event_multiplexer.cpp
+)
+
+target_link_libraries(reactor_connection_refusal_test
+  mygramdb_server
+  GTest::gtest_main
+)
+
+target_compile_definitions(reactor_connection_refusal_test PRIVATE MYGRAMDB_REACTOR_CONNECTION_TEST_HOOKS)
+
+target_include_directories(reactor_connection_refusal_test PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/reactor
+)
+
+gtest_add_tests(
+  TARGET reactor_connection_refusal_test
+  SOURCES reactor_connection_refusal_test.cpp
+  TEST_LIST reactor_connection_refusal_registered_tests
+)
+set_tests_properties(${reactor_connection_refusal_registered_tests}
+  PROPERTIES RESOURCE_LOCK thread_resources
+)
 foreach(reactor_connection_concurrency_test
     "ReactorConnectionNoDispatcherTest.ReadOverflowPublishesClosingBeforeConcurrentEnqueue"
     "ReactorConnectionTest.ThreadPoolQueueExhaustionSendsServerBusyBeforeClosing")
-  list(FIND reactor_connection_registered_tests
+  list(FIND reactor_connection_refusal_registered_tests
     "${reactor_connection_concurrency_test}"
     reactor_connection_concurrency_index
   )
