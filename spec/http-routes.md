@@ -33,7 +33,7 @@ The *Rate limited* and *Counted in `total_requests`* columns are declared per ro
 
 `OPTIONS` is the exception to that generalization. `FindLiteralRoute` compares the request method against `GET` or `POST` only (`src/server/http_server.cpp`), so a preflight never resolves to a descriptor and is treated as an unnamed path: a preflight denied by the network ACL or the rate limiter increments `total_requests`, while a preflight that is served does not, because the CORS handler records nothing (`HttpServer::SetupCors`, `src/server/http_server.cpp`).
 
-The *Auth* column is the descriptor's `requires_admin_token` flag, declared in the same table and enforced by the shared route wrapper before the handler is dispatched (`src/server/http_server.cpp`). Three routes carry it: `GET /config`, `GET /replication/status` and `POST /optimize`. The credential gate lives only in that wrapper, so an uncredentialed request on those three routes never reaches handler code — see *Authentication*. Three handlers read the credential without gating on it: `HandleHealthReady`, `HandleHealthDetail` and `HandleMetrics` call `AdminCredentialsAccepted` to decide which replication fields to expose, not whether to admit the request (`src/server/http_operational_handlers.cpp`).
+The *Auth* column is the descriptor's `requires_admin_token` flag, declared in the same table and enforced by the shared route wrapper before the handler is dispatched (`src/server/http_server.cpp`). Three routes carry it: `GET /config`, `GET /replication/status` and `POST /optimize`. The credential gate lives only in that wrapper, so an uncredentialed request on those three routes never reaches handler code — see *Authentication*. Four handlers read the credential without gating on it: `HandleInfo`, `HandleHealthReady`, `HandleHealthDetail` and `HandleMetrics` call `AdminCredentialsAccepted` to decide which replication fields to expose, not whether to admit the request (`src/server/http_operational_handlers.cpp`).
 
 ### Path matching rules
 
@@ -674,7 +674,7 @@ An empty `api.admin_token` leaves the three routes above open. Configuration val
 
 There is no session, cookie, API-key-parameter or query-string authentication path; credentials are presented per request.
 
-Three routes consult `api.admin_token` without requiring it. `GET /health/ready`, `GET /health/detail` and `GET /metrics` answer every caller, but suppress the replication fields that `GET /replication/status` protects unless the request carries accepted credentials (`src/server/http_operational_handlers.cpp`). `/metrics` omits the complete replication metric family, including HELP/TYPE declarations and operation counters, from unauthenticated responses. An empty configured token counts as accepted credentials. No other route reads the token.
+Four routes consult `api.admin_token` without requiring it. `GET /info`, `GET /health/ready`, `GET /health/detail` and `GET /metrics` answer every caller, but suppress the replication fields that `GET /replication/status` protects unless the request carries accepted credentials (`src/server/http_operational_handlers.cpp`). `/metrics` omits the complete replication metric family, including HELP/TYPE declarations and operation counters, from unauthenticated responses. An empty configured token counts as accepted credentials. No other route reads the token.
 
 ## Network ACL
 
