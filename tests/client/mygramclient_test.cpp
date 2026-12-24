@@ -3048,6 +3048,67 @@ class MygramClientCApiTest : public ::testing::Test {
   void TearDown() override {}
 };
 
+/// A reply that never becomes whole gives the C caller an error, no partial text and a closed connection.
+TEST_F(MygramClientCApiTest, IncompleteReplyIsAnErrorAndClosesTheConnection) {
+  struct Case {
+    const char* name;
+    std::string reply;
+    uint64_t max_response_bytes;
+    mygram::utils::ErrorCode expected;
+  };
+  const std::array<Case, 3> cases = {{
+      {"closed inside a body line", "OK INFO\r\nversion: 1\r\nuptime_sec", 0,
+       mygram::utils::ErrorCode::kClientConnectionClosed},
+      {"closed between two body lines", "OK INFO\r\nversion: 1\r\n", 0,
+       mygram::utils::ErrorCode::kClientConnectionClosed},
+      {"larger than max_response_bytes", "OK INFO\r\n" + std::string(128, 'x') + "\r\nEND\r\n", 32,
+       mygram::utils::ErrorCode::kClientInvalidResponse},
+  }};
+  for (const auto& test_case : cases) {
+    SCOPED_TRACE(test_case.name);
+    const int listen_fd = socket(AF_INET, SOCK_STREAM, 0);
+    ASSERT_GE(listen_fd, 0);
+    sockaddr_in addr{};
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    socklen_t addr_len = sizeof(addr);
+    ASSERT_EQ(bind(listen_fd, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)), 0);
+    ASSERT_EQ(listen(listen_fd, 1), 0);
+    ASSERT_EQ(getsockname(listen_fd, reinterpret_cast<sockaddr*>(&addr), &addr_len), 0);
+    std::thread server([&] {
+      const int client_fd = accept(listen_fd, nullptr, nullptr);
+      std::array<char, 128> request{};
+      (void)recv(client_fd, request.data(), request.size(), 0);
+      (void)send(client_fd, test_case.reply.data(), test_case.reply.size(), 0);
+      close(client_fd);
+    });
+
+    MygramClientConfigV2_C config{};
+    config.struct_size = sizeof(config);
+    config.version = MYGRAMCLIENT_CONFIG_V2_VERSION;
+    config.host = "127.0.0.1";
+    config.port = ntohs(addr.sin_port);
+    config.timeout_ms = 5000;
+    config.max_response_bytes = test_case.max_response_bytes;
+    MygramClient_C* client = mygramclient_create_v2(&config);
+    EXPECT_NE(client, nullptr);
+    EXPECT_EQ(mygramclient_connect(client), 0);
+    char unset = 0;
+    char* response = &unset;
+    EXPECT_EQ(mygramclient_send_command(client, "INFO", &response), -1);
+    server.join();
+    close(listen_fd);
+
+    EXPECT_EQ(response, nullptr);
+    EXPECT_EQ(mygramclient_get_last_error_code(client), static_cast<int>(test_case.expected));
+    EXPECT_EQ(mygramclient_is_connected(client), 0);
+    EXPECT_EQ(mygramclient_send_command(client, "INFO", &response), -1);
+    EXPECT_EQ(mygramclient_get_last_error_code(client),
+              static_cast<int>(mygram::utils::ErrorCode::kClientNotConnected));
+    mygramclient_destroy(client);
+  }
+}
+
 /**
  * @brief Test C API parse_search_expression - simple case
  */
