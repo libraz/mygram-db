@@ -126,10 +126,10 @@ void QueryCache::RecordExpiration() {
 std::optional<std::vector<DocId>> QueryCache::LookupInternal(const CacheKey& key,
                                                              std::optional<std::string_view> discriminator,
                                                              LookupMetadata* metadata, const StalenessCheck* is_stale) {
-  // Start timing
-  auto start_time = std::chrono::high_resolution_clock::now();
+  // Also the time the TTL is checked against: reading the clock costs more than the lookup where it is a system call.
+  const auto start_time = std::chrono::steady_clock::now();
   auto elapsed_ms = [&]() {
-    return std::chrono::duration<double, std::milli>(std::chrono::high_resolution_clock::now() - start_time).count();
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start_time).count();
   };
 
   // Every miss exit records its one reason here.
@@ -175,7 +175,7 @@ std::optional<std::vector<DocId>> QueryCache::LookupInternal(const CacheKey& key
   const CacheEntryIdentity entry_identity{key, iter->second.first.metadata.entry_generation};
 
   // Check TTL expiration (if TTL is enabled)
-  if (IsTtlExpired(iter->second.first, std::chrono::steady_clock::now())) {
+  if (IsTtlExpired(iter->second.first, start_time)) {
     // Entry expired - enqueue for cleanup by RefreshLRU. The expiration is
     // counted once per incarnation: only by the lookup that enqueues it, or,
     // when the pending set is full, by whichever path removes it.
