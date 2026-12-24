@@ -93,7 +93,7 @@
         },
         "ssl_ca": {
           "type": "string",
-          "description": "Path to CA certificate file for SSL/TLS",
+          "description": "Path to CA certificate file for SSL/TLS. Required when ssl_enable and ssl_verify_server_cert are both true.",
           "default": ""
         },
         "ssl_cert": {
@@ -426,7 +426,7 @@
         },
         "start_from": {
           "type": "string",
-          "description": "Replication start position",
+          "description": "Replication start position: snapshot, latest, or gtid=<position>. The position is a MySQL GTID set or a MariaDB GTID list; a bare UUID:N means through N.",
           "default": "snapshot"
         },
         "queue_size": {
@@ -543,7 +543,7 @@
         },
         "default_filename": {
           "type": "string",
-          "description": "Default filename for manual DUMP SAVE",
+          "description": "Dump filename used by DUMP SAVE when no path is given, and restored by load_on_startup",
           "default": "mygramdb.dmp"
         },
         "load_on_startup": {
@@ -830,7 +830,7 @@
           "properties": {
             "path": {
               "type": "string",
-              "description": "Unix socket path. Empty string disables Unix socket support.",
+              "description": "Unix socket path. When set, the socket replaces the TCP listener. Empty string disables Unix socket support.",
               "default": ""
             }
           }
@@ -866,7 +866,7 @@
       "properties": {
         "allow_cidrs": {
           "type": "array",
-          "description": "IPv4 or IPv6 CIDR allow list applied to TCP and to every HTTP route, health probes included -- there is no per-path exemption. Empty or omitted denies all requests (fail-closed); use 0.0.0.0/0 or ::/0 to explicitly allow all. A container HEALTHCHECK therefore needs the probe's own source in the list: 127.0.0.1/32 for IPv4, plus ::1/128 where localhost resolves over IPv6.",
+          "description": "IPv4 or IPv6 CIDR allow list applied to TCP and to every HTTP route, health probes included -- there is no per-path exemption. Empty or omitted denies all requests (fail-closed); use 0.0.0.0/0 or ::/0 to explicitly allow all, which is refused when a listener binds a non-loopback address. A container HEALTHCHECK therefore needs the probe's own source in the list: 127.0.0.1/32 for IPv4, plus ::1/128 where localhost resolves over IPv6.",
           "default": [],
           "items": {
             "type": "string"
@@ -953,7 +953,7 @@
           "properties": {
             "batch_size": {
               "type": "integer",
-              "description": "Process after N unique pairs",
+              "description": "Process after N unique cache-entry identities",
               "default": 1000,
               "minimum": 1,
               "maximum": 2147483647
