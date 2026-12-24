@@ -5,18 +5,12 @@
 
 #include "storage/dump_format_v1.h"
 
-#include <spdlog/spdlog.h>
-#include <zlib.h>
-
 #include <cerrno>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <memory>
 #include <sstream>
-#include <thread>
-#include <type_traits>
 #include <unordered_set>
 #include <vector>
 
@@ -31,19 +25,9 @@
 
 #ifdef _WIN32
 #include <io.h>
-#define CHMOD _chmod
 #else
-#include <fcntl.h>
-#include <sys/fcntl.h>  // For O_NOFOLLOW on macOS
 #include <sys/stat.h>
 #include <unistd.h>
-#define CHMOD chmod
-
-// Ensure O_NOFOLLOW is defined (standard on POSIX systems)
-#ifndef O_NOFOLLOW
-// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): Platform compatibility constant for symlink protection
-#define O_NOFOLLOW 0x00000100
-#endif
 #endif
 
 namespace mygramdb::storage::dump_v1 {

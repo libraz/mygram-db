@@ -8,7 +8,6 @@
 
 #include "storage/dump_format_v2.h"
 
-#include <spdlog/spdlog.h>
 #include <zlib.h>
 
 #include <algorithm>
@@ -18,10 +17,7 @@
 #include <filesystem>
 #include <fstream>
 #include <limits>
-#include <memory>
-#include <mutex>
 #include <sstream>
-#include <type_traits>
 #include <unordered_set>
 #include <vector>
 
@@ -36,18 +32,9 @@
 
 #ifdef _WIN32
 #include <io.h>
-#define CHMOD _chmod
 #else
-#include <fcntl.h>
-#include <sys/fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
-#define CHMOD chmod
-
-#ifndef O_NOFOLLOW
-// NOLINTNEXTLINE(cppcoreguidelines-macro-usage): Platform compatibility constant for symlink protection
-#define O_NOFOLLOW 0x00000100
-#endif
 #endif
 
 namespace mygramdb::storage::dump_v2 {
