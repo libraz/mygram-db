@@ -37,6 +37,7 @@
 #include "utils/error.h"
 #include "utils/expected.h"
 #include "utils/fd_guard.h"
+#include "utils/structured_log.h"
 
 namespace {
 
@@ -572,6 +573,9 @@ TEST(ServerOrchestratorStartupTest, SynonymTooShortForTheNgramSizeIsReported) {
   config.tables.push_back(std::move(table));
   const std::string dump_dir = std::filesystem::temp_directory_path().string();
 
+  const auto restore_format = mygram::utils::ScopeGuard(
+      [previous = mygram::utils::StructuredLog::GetFormat()]() { mygram::utils::StructuredLog::SetFormat(previous); });
+  mygram::utils::StructuredLog::SetFormat(mygram::utils::LogFormat::TEXT);
   mygramdb::testing::LogCapture log;
   auto orchestrator = mygramdb::app::ServerOrchestrator::Create({config, dump_dir});
   ASSERT_TRUE(orchestrator);
