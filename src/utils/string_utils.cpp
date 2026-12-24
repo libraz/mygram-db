@@ -475,7 +475,7 @@ std::string NormalizeTextICU(std::string_view text, bool nfkc, std::string_view 
 }
 #endif
 
-std::string NormalizeText(std::string_view text, bool nfkc, std::string_view width, bool lower) {
+std::string NormalizeText(std::string_view text, [[maybe_unused]] bool nfkc, std::string_view width, bool lower) {
   // Normalization and "narrow" leave ASCII alone; only "wide" maps it to other characters.
   if (width != "wide" && IsAsciiText(text)) {
     return lower ? ToLower(text) : std::string(text);
