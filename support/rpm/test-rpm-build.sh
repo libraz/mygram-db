@@ -128,8 +128,11 @@ build_for_arch() {
         echo -e "\n${YELLOW}To test the RPM package:${NC}"
         echo -e "  docker run --rm -it --platform $DOCKER_PLATFORM -v \$(git rev-parse --show-toplevel)/dist:/dist almalinux:${EL_VERSION} bash"
         echo -e "  # Inside container:"
-        echo -e "  dnf install -y https://dev.mysql.com/get/mysql84-community-release-el${EL_VERSION}-1.noarch.rpm"
-        echo -e "  dnf module disable -y mysql 2>/dev/null || true"
+        # AppStream has the client library on EL10; the key of the MySQL repository there has expired.
+        if [ "$EL_VERSION" = 9 ]; then
+            echo -e "  dnf install -y https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm"
+            echo -e "  dnf module disable -y mysql"
+        fi
         echo -e "  dnf install -y /dist/rpm/mygramdb-*.el${EL_VERSION}.$TARGET_ARCH.rpm"
         echo -e "  mygramdb --version"
         return 0

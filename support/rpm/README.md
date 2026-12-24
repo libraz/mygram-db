@@ -48,7 +48,15 @@ Generated packages will be in `dist/rpm/` (`.el10` instead of `.el9` for EL10):
 
 ### Testing RPM Installation
 
-After building, test the package in a clean AlmaLinux container. For EL10, use `almalinux:10` and the `el10` MySQL repository package:
+After building, test the package in a clean AlmaLinux container.
+
+On EL10 (`almalinux:10`), AppStream provides the MySQL 8.4 client library, so the package installs on its own:
+```bash
+dnf install -y /dist/rpm/mygramdb-*.el10.$(uname -m).rpm
+```
+Do not add the MySQL repository there: dnf then prefers its packages and rejects them, because the signing key that repository installs has expired.
+
+On EL9 the client library comes from the MySQL repository.
 
 For x86_64:
 ```bash
@@ -190,7 +198,7 @@ docker run --rm --privileged multiarch/qemu-user-static --reset -p yes
 
 ### RPM installation fails with missing dependencies
 
-Verify MySQL repository is installed:
+On EL9, verify the MySQL repository is installed:
 ```bash
 dnf install -y https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm
 dnf module disable -y mysql

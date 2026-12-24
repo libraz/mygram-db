@@ -326,9 +326,9 @@ jobs:
             ### RPM Packages (RHEL/AlmaLinux/Rocky Linux)
 
             ```bash
-            # Install MySQL repository (required)
-            sudo dnf install -y --nogpgcheck https://dev.mysql.com/get/mysql84-community-release-el$(rpm -E %rhel)-1.noarch.rpm
-            sudo dnf module disable -y mysql 2>/dev/null || true
+            # EL9 only: the MySQL client library comes from the MySQL repository (EL10 has it in AppStream)
+            sudo dnf install -y https://dev.mysql.com/get/mysql84-community-release-el9-1.noarch.rpm
+            sudo dnf module disable -y mysql
 
             # Install MygramDB
             sudo dnf install -y ./mygramdb-${{ steps.version.outputs.version }}-1.el$(rpm -E %rhel).$(uname -m).rpm
