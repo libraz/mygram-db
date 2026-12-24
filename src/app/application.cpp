@@ -328,7 +328,12 @@ void Application::RunMainLoop() {
     if (signal_manager_->ConsumeLogReopenRequest()) {
       auto reopen_result = config_manager_->ReopenLogFile();
       if (!reopen_result) {
-        // Log to stderr as file logging may be broken
+        // The previous file is still open; a daemon's stderr is /dev/null.
+        mygram::utils::StructuredLog()
+            .Event("log_file_reopen_failed")
+            .Field("action", "logging_to_previous_file")
+            .FieldError(reopen_result.error())
+            .Error();
         std::cerr << "Failed to reopen log file: " << reopen_result.error().to_string() << '\n';
       }
     }

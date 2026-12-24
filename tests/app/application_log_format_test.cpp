@@ -115,6 +115,17 @@ class ApplicationLogFormatTest : public ::testing::Test {
     ::_exit(status);
   }
 
+  static bool WaitForText(const fs::path& path, const std::string& text) {
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (ReadFile(path).find(text) != std::string::npos) {
+        return true;
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    return false;
+  }
+
   static int WaitForExit(pid_t child) {
     int status = 0;
     if (::waitpid(child, &status, 0) != child || !WIFEXITED(status)) {
@@ -136,12 +147,7 @@ TEST_P(ServerRunLogTest, EveryLineIsOneJsonObject) {
   const pid_t server = StartServer(WriteConfig(to_file ? log_path.string() : ""));
   ASSERT_GT(server, 0);
 
-  const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-  bool running = false;
-  while (!running && std::chrono::steady_clock::now() < deadline) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(20));
-    running = ReadFile(log_path).find("main_loop_entered") != std::string::npos;
-  }
+  const bool running = WaitForText(log_path, "main_loop_entered");
   ::kill(server, running ? SIGTERM : SIGKILL);
   const int status = WaitForExit(server);
   const std::string log = ReadFile(log_path);
@@ -171,6 +177,29 @@ TEST_F(ApplicationLogFormatTest, LogFileThatCannotBeOpenedIsReportedInTheConfigu
   const auto events = EventsOf(ReadFile(stdout_path_));
   EXPECT_TRUE(Contains(events, "config_loaded"));
   EXPECT_TRUE(Contains(events, "application_error"));
+}
+
+TEST_F(ApplicationLogFormatTest, FailedReopenAfterRotationIsReportedInTheRotatedFile) {
+  MYGRAMDB_SKIP_AS_ROOT();
+  const fs::path log_path = root_ / "logs" / "server.log";
+  const fs::path rotated = root_ / "logs" / "server.log.old";
+  const pid_t server = StartServer(WriteConfig(log_path.string()));
+  ASSERT_GT(server, 0);
+
+  bool reported = false;
+  const bool running = WaitForText(log_path, "main_loop_entered");
+  if (running) {
+    fs::rename(log_path, rotated);
+    fs::permissions(log_path.parent_path(), fs::perms::owner_read | fs::perms::owner_exec);
+    ::kill(server, SIGUSR1);
+    reported = WaitForText(rotated, "log_file_reopen_failed");
+    fs::permissions(log_path.parent_path(), fs::perms::owner_all);
+  }
+  ::kill(server, running ? SIGTERM : SIGKILL);
+  EXPECT_EQ(WaitForExit(server), 0);
+  ASSERT_TRUE(running);
+  EXPECT_TRUE(reported) << "a daemon has no stderr to report it on";
+  EXPECT_TRUE(Contains(EventsOf(ReadFile(rotated)), "application_stopped")) << "logging goes on in the open file";
 }
 
 TEST_F(ApplicationLogFormatTest, OnlyAServerRunHoldsItsFirstLines) {
