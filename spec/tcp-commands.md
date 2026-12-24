@@ -55,6 +55,7 @@ another file.
 | Event multiplexer rejects the backpressure interest update | Send `ERROR 6019 event multiplexer modify failed`, then close | |
 | Unsent response bytes exceed the per-connection cap | Connection closed with no error frame | |
 | Thread pool queue full when scheduling a drain task | Send `ERROR 6030 SERVER_BUSY Server is too busy, please try again later` on that request's own connection, count it in `requests_denied_pool_full_tcp`, then close | |
+| A handler fails with an exception | Send `ERROR 5 Internal server error`, then close | |
 | Reactor registration fails at accept time | Send `ERROR 6030 SERVER_BUSY Server is too busy, please try again later`, then close | `src/server/connection_acceptor.cpp` |
 
 Every error frame above is queued behind the responses already accepted on the connection, and

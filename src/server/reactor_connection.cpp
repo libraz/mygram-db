@@ -825,13 +825,13 @@ void ReactorConnection::DrainTask() {
         .Field("fd", static_cast<int64_t>(fd_))
         .Field("error", error.what())
         .Error();
-    (void)CloseWithError("internal server error", mygram::utils::ErrorCode::kInternalError);
+    (void)CloseWithError("Internal server error", mygram::utils::ErrorCode::kInternalError);
   } catch (...) {
     mygram::utils::StructuredLog()
         .Event("reactor_drain_unknown_exception")
         .Field("fd", static_cast<int64_t>(fd_))
         .Error();
-    (void)CloseWithError("internal server error", mygram::utils::ErrorCode::kInternalError);
+    (void)CloseWithError("Internal server error", mygram::utils::ErrorCode::kInternalError);
   }
 
   {

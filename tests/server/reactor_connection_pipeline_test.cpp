@@ -301,7 +301,7 @@ TEST_F(ReactorConnectionPipelineTest, ThrowingLookupMidBatchFollowsFinishedRepli
   ASSERT_EQ(received.substr(0, finished.size()), finished);
   const std::string error = received.substr(finished.size());
   EXPECT_EQ(error.rfind("ERROR ", 0), 0U) << error;
-  EXPECT_NE(error.find("internal server error\r\n"), std::string::npos) << error;
+  EXPECT_NE(error.find("Internal server error\r\n"), std::string::npos) << error;
 }
 
 TEST_F(ReactorConnectionPipelineTest, HalfCloseBehindTheBatchDeliversEveryReply) {

@@ -109,7 +109,7 @@ TEST_F(ReactorConnectionTest, ThrowingHandlerReturnsErrorAndDoesNotWedgeDrainSlo
   char response[128] = {};
   const ssize_t received = ::read(peer_fd_, response, sizeof(response));
   ASSERT_GT(received, 0);
-  EXPECT_NE(std::string_view(response, static_cast<size_t>(received)).find("ERROR 5 internal server error"),
+  EXPECT_NE(std::string_view(response, static_cast<size_t>(received)).find("ERROR 5 Internal server error"),
             std::string_view::npos);
 
   auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(2);

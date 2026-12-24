@@ -622,5 +622,5 @@ INSTANTIATE_TEST_SUITE_P(
         ErrorCloseCase{"FrameQueueOverflow", ErrorCloseCause::kFrameQueueOverflow, "ERROR 6030 server busy\r\n"},
         ErrorCloseCase{"InterestUpdateFailure", ErrorCloseCause::kInterestUpdateFailure,
                        "ERROR 6019 event multiplexer modify failed\r\n"},
-        ErrorCloseCase{"HandlerException", ErrorCloseCause::kHandlerException, "ERROR 5 internal server error\r\n"}),
+        ErrorCloseCase{"HandlerException", ErrorCloseCause::kHandlerException, "ERROR 5 Internal server error\r\n"}),
     [](const auto& param_info) { return std::string(param_info.param.name); });
