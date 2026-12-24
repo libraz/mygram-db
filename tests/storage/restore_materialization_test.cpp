@@ -32,6 +32,7 @@
 #include <iomanip>
 #include <iostream>
 #include <memory>
+#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -220,12 +221,27 @@ Measurement MeasureDocumentStore(const Shape& shape) {
           admitted_at_minimum_tightness};
 }
 
-Measurement MeasureIndex(const Shape& shape) {
+/// Text whose adjacent character pairs almost never repeat, so nearly every pair is a term of one document.
+std::string MakeUniquePairText(uint64_t index, size_t length) {
+  constexpr uint32_t kFirstHangul = 0xAC00;
+  constexpr uint64_t kHangulCount = 11172;
+  std::mt19937_64 random(index);
+  std::string text;
+  while (text.size() < length) {
+    const auto code_point = static_cast<uint32_t>(kFirstHangul + random() % kHangulCount);
+    text += static_cast<char>(0xE0 | (code_point >> 12));
+    text += static_cast<char>(0x80 | ((code_point >> 6) & 0x3F));
+    text += static_cast<char>(0x80 | (code_point & 0x3F));
+  }
+  return text;
+}
+
+Measurement MeasureIndex(const Shape& shape, std::string (*make_text)(uint64_t, size_t) = MakeText) {
   const std::string path = ScratchPath("index");
-  const bool built = BuildPayloadInChild(path, [&shape](std::ostream& out) {
+  const bool built = BuildPayloadInChild(path, [&shape, make_text](std::ostream& out) {
     mygramdb::index::Index source(2, 1, 100.0, true, true, "keep", true);
     for (size_t i = 0; i < shape.doc_count; ++i) {
-      source.AddDocument(static_cast<mygramdb::storage::DocId>(i + 1), MakeText(i, shape.text_len));
+      source.AddDocument(static_cast<mygramdb::storage::DocId>(i + 1), make_text(i, shape.text_len));
     }
     (void)source.SaveToStream(out);
   });
@@ -244,14 +260,29 @@ Measurement MeasureIndex(const Shape& shape) {
     accounted = static_cast<uint64_t>(restored->MemoryUsage());
     resident = sampler.PeakDelta();
   }
+  restored.reset();
+
+  const auto admitted = [&path](uint64_t budget) {
+    std::ifstream input(path, std::ios::binary);
+    mygramdb::index::Index target(2, 1, 100.0, true, true, "keep", true);
+    return target.LoadFromStream(input, budget).has_value();
+  };
+  const bool admitted_at_accounted_size = admitted(accounted);
+  const bool admitted_at_minimum_tightness =
+      admitted(static_cast<uint64_t>(static_cast<double>(accounted) * kMinimumGuardTightness));
   std::filesystem::remove(path);
 
   const auto denominator = static_cast<double>(encoded_bytes);
-  return {encoded_bytes, accounted, resident, static_cast<double>(accounted) / denominator,
-          static_cast<double>(resident) / denominator};
+  return {encoded_bytes,
+          accounted,
+          resident,
+          static_cast<double>(accounted) / denominator,
+          static_cast<double>(resident) / denominator,
+          admitted_at_accounted_size,
+          admitted_at_minimum_tightness};
 }
 
-/// The document-store guard refuses a payload only when what it has decoded
+/// The guards refuse a payload only when what they have decoded
 /// provably exceeds the budget: a budget of the restored size always admits it,
 /// and a small fraction of that size never does.
 void ExpectBudgetGuardBoundsAccountedSize(const Shape& shape, const Measurement& measurement) {
@@ -322,6 +353,7 @@ TEST(RestoreMaterializationTest, IndexShortText) {
   const Shape shape{"short-text", 8, 40, 0, 200000};
   const auto measurement = MeasureIndex(shape);
   Report("index", shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
   EXPECT_LT(measurement.accounted_ratio,
             static_cast<double>(mygramdb::storage::dump_internal::kIndexMaterializationFactor))
       << shape.name;
@@ -331,7 +363,19 @@ TEST(RestoreMaterializationTest, IndexLongText) {
   const Shape shape{"long-text", 8, 400, 0, 200000};
   const auto measurement = MeasureIndex(shape);
   Report("index", shape, measurement);
+  ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
   EXPECT_LT(measurement.accounted_ratio,
             static_cast<double>(mygramdb::storage::dump_internal::kIndexMaterializationFactor))
       << shape.name;
+}
+
+TEST(RestoreMaterializationTest, IndexManyShortUniqueTerms) {
+  // Terms this short expand past the materialization factor, so only the running check bounds them.
+  // The counts sit just below and just past the table growth at 917504 terms.
+  for (const size_t doc_count : {900U, 960U}) {
+    const Shape shape{"unique-pairs", 8, 3000, 0, doc_count};
+    const auto measurement = MeasureIndex(shape, MakeUniquePairText);
+    Report("index", shape, measurement);
+    ExpectBudgetGuardBoundsAccountedSize(shape, measurement);
+  }
 }

@@ -138,9 +138,8 @@ Expected<uint64_t, Error> ValidateFileSizeAndCrc(std::ifstream& input, const Rec
 /**
  * Encoded-to-resident expansion of an index payload.
  *
- * An index section is dominated by term bytes and posting-list payload, both of
- * which are written close to their in-memory form; the serialized bytes may
- * still coexist with the decoded containers and their growth slack.
+ * Long posting lists are written close to their in-memory form and stay below this. An index of many short terms
+ * takes up to about ten times its encoded length; the decoder's running sum bounds that one.
  */
 inline constexpr uint64_t kIndexMaterializationFactor = 3;
 
@@ -248,7 +247,8 @@ struct PendingTableLoad {
 
 /// An empty index with the settings of @p target, to be filled before it replaces @p target.
 std::unique_ptr<index::Index> MakeStagedIndex(const index::Index& target);
-Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream);
+Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream,
+                                       uint64_t memory_budget_bytes = std::numeric_limits<uint64_t>::max());
 
 /// The restore memory that the tables of one dump share.
 struct RestoreMemoryBudget {
@@ -260,8 +260,8 @@ struct RestoreMemoryBudget {
 };
 
 /**
- * Decode an index payload of @p encoded_length bytes into @p pending, refusing it before and after the decode when it
- * does not fit in what @p budget has free.
+ * Decode an index payload of @p encoded_length bytes into @p pending, refusing it as soon as it cannot fit in what
+ * @p budget has free.
  *
  * @return Memory the decoded index takes
  */

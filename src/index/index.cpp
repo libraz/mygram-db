@@ -726,9 +726,13 @@ uint64_t Index::Count(std::string_view term) const {
   return PostingSize(term);
 }
 
-size_t Index::PostingMapMemoryUsageLocked() const {
+size_t Index::PostingMapMemoryUsage(size_t capacity) {
   constexpr size_t kControlByteSize = 1;
-  return term_postings_.capacity() * (sizeof(std::pair<std::string, std::shared_ptr<PostingList>>) + kControlByteSize);
+  return capacity * (sizeof(std::pair<std::string, std::shared_ptr<PostingList>>) + kControlByteSize);
+}
+
+size_t Index::PostingMapMemoryUsageLocked() const {
+  return PostingMapMemoryUsage(term_postings_.capacity());
 }
 
 size_t Index::PostingMemoryUsageLocked(const std::string& term, const PostingList& posting) const {

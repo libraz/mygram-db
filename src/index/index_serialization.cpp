@@ -287,13 +287,13 @@ Expected<void, Error> Index::LoadFromFile(const std::string& filepath) {
   }
 }
 
-Expected<void, Error> Index::LoadFromStream(std::istream& input_stream) {
+Expected<void, Error> Index::LoadFromStream(std::istream& input_stream, uint64_t memory_budget_bytes) {
   // Read entire stream into memory, then delegate to LoadFromData
   std::string all_data((std::istreambuf_iterator<char>(input_stream)), std::istreambuf_iterator<char>());
-  return LoadFromData(std::move(all_data));
+  return LoadFromData(std::move(all_data), memory_budget_bytes);
 }
 
-Expected<void, Error> Index::LoadFromData(std::string all_data) {
+Expected<void, Error> Index::LoadFromData(std::string all_data, uint64_t memory_budget_bytes) {
   try {
     // Minimum V1/V2 size: magic(4) + version(4) + ngram(4) + term_count(8) = 20 bytes
     // NOLINTBEGIN(cppcoreguidelines-avoid-magic-numbers,readability-magic-numbers)
@@ -498,6 +498,8 @@ Expected<void, Error> Index::LoadFromData(std::string all_data) {
     // Load into a new map to minimize lock time
     absl::flat_hash_map<std::string, std::shared_ptr<PostingList>, TransparentStringHash, TransparentStringEqual>
         new_postings;
+    // Part of what MemoryUsage() will report, so it never exceeds the finished index
+    uint64_t posting_bytes = 0;
 
     // Read each term and its posting list
     for (uint64_t i = 0; i < term_count; ++i) {
@@ -604,7 +606,8 @@ Expected<void, Error> Index::LoadFromData(std::string all_data) {
       }
 
       // try_emplace moves from term only when it inserts, so a duplicate can still be named
-      if (!new_postings.try_emplace(std::move(term), std::move(posting)).second) {
+      const auto [entry, inserted] = new_postings.try_emplace(std::move(term), std::move(posting));
+      if (!inserted) {
         mygram::utils::StructuredLog()
             .Event("index_io_error")
             .Field("type", "duplicate_term")
@@ -612,6 +615,13 @@ Expected<void, Error> Index::LoadFromData(std::string all_data) {
             .Field("term", term)
             .Error();
         return MakeUnexpected(MakeError(ErrorCode::kStorageCorrupted, "Duplicate term in index data", term));
+      }
+
+      posting_bytes += PostingMemoryUsageLocked(entry->first, *entry->second);
+      if (posting_bytes + PostingMapMemoryUsage(new_postings.capacity()) > memory_budget_bytes) {
+        return MakeUnexpected(MakeError(
+            ErrorCode::kStorageDumpReadError,
+            "Index data cannot be restored within the restore memory budget (dump.restore_memory_budget_mb)"));
       }
     }
 

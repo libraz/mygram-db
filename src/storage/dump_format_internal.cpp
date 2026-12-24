@@ -465,11 +465,13 @@ std::unique_ptr<index::Index> MakeStagedIndex(const index::Index& target) {
                                         target.GetNormalizeWidth(), target.GetNormalizeLower());
 }
 
-Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream) {
+Expected<void, Error> LoadPendingIndex(PendingTableLoad& pending, std::istream& index_stream,
+                                       uint64_t memory_budget_bytes) {
   auto loaded_index = MakeStagedIndex(*pending.index);
-  if (auto result = loaded_index->LoadFromStream(index_stream); !result) {
-    // The dump disagrees with the running configuration; it is not damaged.
-    if (result.error().code() == ErrorCode::kStorageVersionMismatch) {
+  if (auto result = loaded_index->LoadFromStream(index_stream, memory_budget_bytes); !result) {
+    // The dump disagrees with the running configuration or its memory budget; it is not damaged.
+    if (result.error().code() == ErrorCode::kStorageVersionMismatch ||
+        result.error().code() == ErrorCode::kStorageDumpReadError) {
       return MakeUnexpected(result.error());
     }
     return MakeUnexpected(
@@ -501,7 +503,7 @@ Expected<uint64_t, Error> LoadTableIndex(PendingTableLoad& pending, std::istream
     return MakeUnexpected(result.error());
   }
   BoundedInputStream index_stream(input_stream, encoded_length);
-  if (auto result = LoadPendingIndex(pending, index_stream); !result) {
+  if (auto result = LoadPendingIndex(pending, index_stream, budget.limit_bytes - budget.staged_bytes); !result) {
     return MakeUnexpected(result.error());
   }
   const uint64_t index_memory = pending.loaded_index->MemoryUsage();

@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <functional>
 #include <iosfwd>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <shared_mutex>
@@ -300,9 +301,11 @@ class Index {
   /**
    * @brief Deserialize index from input stream
    * @param input_stream Input stream
+   * @param memory_budget_bytes Give up with kStorageDumpReadError once the terms read need more than this many bytes
    * @return Success or error with context
    */
-  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> LoadFromStream(std::istream& input_stream);
+  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> LoadFromStream(
+      std::istream& input_stream, uint64_t memory_budget_bytes = std::numeric_limits<uint64_t>::max());
 
   /**
    * @brief Estimate posting list size for a term (thread-safe)
@@ -442,9 +445,12 @@ class Index {
 
   /**
    * @brief Estimate memory for one posting while postings_mutex_ is held
-   * @pre Caller holds postings_mutex_ (shared or exclusive)
+   * @pre Caller holds postings_mutex_ (shared or exclusive), or @p posting is not published yet
    */
   [[nodiscard]] size_t PostingMemoryUsageLocked(const std::string& term, const PostingList& posting) const;
+
+  /// Flat-map storage of a posting map with @p capacity slots
+  [[nodiscard]] static size_t PostingMapMemoryUsage(size_t capacity);
 
   /**
    * @brief Estimate flat-map storage while postings_mutex_ is held
@@ -466,7 +472,8 @@ class Index {
    * Core deserialization logic shared by LoadFromFile and LoadFromStream.
    * Takes ownership of the data string to avoid extra copies.
    */
-  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> LoadFromData(std::string data);
+  [[nodiscard]] mygram::utils::Expected<void, mygram::utils::Error> LoadFromData(
+      std::string data, uint64_t memory_budget_bytes = std::numeric_limits<uint64_t>::max());
 
   void AddToPostingList(std::string_view term, DocId doc_id);
   void AddBatchToPostingList(std::string_view term, const std::vector<DocId>& doc_ids);

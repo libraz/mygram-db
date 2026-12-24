@@ -8,17 +8,21 @@
 #include <gtest/gtest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <functional>
 #include <iterator>
+#include <limits>
 #include <sstream>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 #include "index/index.h"
+#include "index/posting_list.h"
 #include "storage/dump_format.h"
 #include "storage/dump_format_internal.h"
 #include "utils/binary_io.h"
@@ -49,6 +53,73 @@ TEST(DumpFormatV1Test, PendingIndexRestorePreservesConfiguredRoaringThreshold) {
   ASSERT_NE(pending.loaded_index, nullptr);
   EXPECT_DOUBLE_EQ(pending.loaded_index->GetRoaringThreshold(), 0.73);
   EXPECT_EQ(pending.loaded_index->SearchAnd({"he"}), (std::vector<mygramdb::index::DocId>{1}));
+}
+
+namespace {
+
+/// An index payload of @p term_count short terms of one document each, in the format version without a checksum.
+std::string ShortTermIndexPayload(uint32_t term_count) {
+  std::ostringstream payload;
+  payload.write("MGIX", 4);
+  WriteBinary(payload, uint32_t{1});  // format version
+  WriteBinary(payload, uint32_t{2});  // ngram_size
+  WriteBinary(payload, uint64_t{term_count});
+  for (uint32_t i = 0; i < term_count; ++i) {
+    mygramdb::index::PostingList posting;
+    posting.Add(i + 1);
+    std::vector<uint8_t> encoded;
+    posting.Serialize(encoded);
+    const std::string term = std::to_string(i);
+    WriteBinary(payload, static_cast<uint32_t>(term.size()));
+    payload << term;
+    WriteBinary(payload, static_cast<uint64_t>(encoded.size()));
+    payload.write(reinterpret_cast<const char*>(encoded.data()), static_cast<std::streamsize>(encoded.size()));
+  }
+  return payload.str();
+}
+
+mygram::utils::Expected<uint64_t, mygram::utils::Error> LoadIndexWithin(const std::string& payload, uint64_t budget) {
+  mygramdb::index::Index live_index(2);
+  mygramdb::storage::dump_internal::PendingTableLoad pending;
+  pending.index = &live_index;
+  std::istringstream input(payload);
+  return mygramdb::storage::dump_internal::LoadTableIndex(pending, input, payload.size(), {budget, "V2", 0});
+}
+
+}  // namespace
+
+TEST(DumpFormatV1Test, IndexThatExactlyFitsTheRestoreBudgetLoads) {
+  // Term counts on both sides of the posting map's growth steps
+  for (const uint32_t term_count : {1U, 7U, 8U, 100U, 448U, 449U, 5000U}) {
+    SCOPED_TRACE(term_count);
+    const std::string payload = ShortTermIndexPayload(term_count);
+    const auto memory = LoadIndexWithin(payload, std::numeric_limits<uint64_t>::max());
+    ASSERT_TRUE(memory.has_value()) << memory.error().message();
+    ASSERT_GT(*memory, payload.size() * mygramdb::storage::dump_internal::kIndexMaterializationFactor);
+
+    const auto exact = LoadIndexWithin(payload, *memory);
+    ASSERT_TRUE(exact.has_value()) << exact.error().message();
+    EXPECT_EQ(*exact, *memory);
+
+    const auto short_by_one = LoadIndexWithin(payload, *memory - 1);
+    ASSERT_FALSE(short_by_one.has_value());
+    EXPECT_EQ(short_by_one.error().code(), mygram::utils::ErrorCode::kStorageDumpReadError);
+    EXPECT_NE(short_by_one.error().message().find("dump.restore_memory_budget_mb"), std::string::npos);
+  }
+}
+
+TEST(DumpFormatV1Test, IndexDecodingStopsAsSoonAsTheRestoreBudgetIsExceeded) {
+  std::string payload = ShortTermIndexPayload(5000);
+  // Unreadable from here on: only a decoder that stops before the end reports the budget.
+  payload.resize(payload.size() - 1);
+
+  const auto result =
+      LoadIndexWithin(payload, payload.size() * mygramdb::storage::dump_internal::kIndexMaterializationFactor);
+
+  ASSERT_FALSE(result.has_value());
+  EXPECT_EQ(result.error().code(), mygram::utils::ErrorCode::kStorageDumpReadError);
+  EXPECT_NE(result.error().message().find("dump.restore_memory_budget_mb"), std::string::npos)
+      << result.error().message();
 }
 
 /**
