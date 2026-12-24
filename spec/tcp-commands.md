@@ -283,7 +283,7 @@ Any unrecognized first token yields `ERROR 3000 Unknown command: <token>`
 (`src/query/query_parser.cpp`).
 
 `INFO` prints `cmd_save` and `cmd_load` only when non-zero; because `SAVE` and `LOAD` never
-parse, those lines never appear (`src/server/response_formatter.cpp`).
+parse, those lines never appear (`src/server/info_formatter.cpp`).
 
 ---
 
@@ -819,15 +819,15 @@ readiness: ready|not_ready\r\n
 END
 ```
 
-(`src/server/response_formatter.cpp`). The `# Replication` section is present only in
-`USE_MYSQL` builds (`src/server/response_formatter.cpp`). Command counters are emitted
-only when non-zero (`src/server/response_formatter.cpp`). `INFO` refreshes the
+(`src/server/info_formatter.cpp`). The `# Replication` section is present only in
+`USE_MYSQL` builds (`src/server/info_formatter.cpp`). Command counters are emitted
+only when non-zero (`src/server/info_formatter.cpp`). `INFO` refreshes the
 peak-memory statistic as a side effect (`src/server/handlers/admin_handler.cpp`).
 When `api.admin_token` is set, the `# Replication` section is withheld from a
 connection that has not completed `AUTH`; with no token configured it is always
 present (`src/server/handlers/admin_handler.cpp`).
 
-An unready frame includes `readiness_reason: <reason>` immediately after `readiness: not_ready`, even before authentication. A ready frame omits the line. The text is the same as the `reason` returned by HTTP `GET /health/ready` and `GET /health/detail` for the same verdict. During an automatic initial load it can be `Initial load is in progress`, `Initial load failed and will be retried`, or `Initial load failed and needs operator action`. While a startup dump is being restored it is `Dump restore is in progress`. When initial data is missing and no automatic load is active, it is `Initial data has not been loaded`. Other reasons follow the same priority as the HTTP probes. (`src/server/readiness.cpp`, `src/server/response_formatter.cpp`.)
+An unready frame includes `readiness_reason: <reason>` immediately after `readiness: not_ready`, even before authentication. A ready frame omits the line. The text is the same as the `reason` returned by HTTP `GET /health/ready` and `GET /health/detail` for the same verdict. During an automatic initial load it can be `Initial load is in progress`, `Initial load failed and will be retried`, or `Initial load failed and needs operator action`. While a startup dump is being restored it is `Dump restore is in progress`. When initial data is missing and no automatic load is active, it is `Initial data has not been loaded`. Other reasons follow the same priority as the HTTP probes. (`src/server/readiness.cpp`, `src/server/info_formatter.cpp`.)
 
 Memory, index and per-table figures come from a snapshot shared with the HTTP
 surface and rebuilt at most once a second, so two `INFO` calls inside that window
@@ -1346,14 +1346,14 @@ formatters append the transport terminator; that is added once by the connection
 | Shape | Assembled by | Frames |
 |---|---|---|
 | `OK <body>` | `ResponseFormatter::FormatStatus` (`src/server/response_formatter.cpp`) | `AUTHENTICATED`, `SAVED`, `DUMP_STARTED`, `DUMP_VERIFIED`, `CACHE_CLEARED`, `CACHE_ENABLED`, `CACHE_DISABLED`, `DEBUG_ON`, `DEBUG_OFF`, `OPTIMIZED`, `SYNC*` |
-| `OK <body>` | prefix constants concatenated at the emitting site | `RESULTS`, `COUNT`, `DOC`, `FACET`, `INFO`, `LOADED`, `REPLICATION*` (`src/server/response_formatter.cpp`); `DUMP_INFO`, `DUMP_STATUS` (`src/server/handlers/dump_handler.cpp`); `CACHE_STATS` (`src/server/handlers/cache_handler.cpp`) |
+| `OK <body>` | prefix constants concatenated at the emitting site | `RESULTS`, `COUNT`, `DOC`, `FACET`, `INFO`, `LOADED`, `REPLICATION*` (`src/server/response_formatter.cpp`, `src/server/info_formatter.cpp`); `DUMP_INFO`, `DUMP_STATUS` (`src/server/handlers/dump_handler.cpp`); `CACHE_STATS` (`src/server/handlers/cache_handler.cpp`) |
 | `+OK` / `+OK <body>` | `ResponseFormatter::FormatOk` (`src/server/response_formatter.cpp`) | `CONFIG HELP`, `CONFIG SHOW`, `CONFIG VERIFY`, `SET`, empty `SHOW VARIABLES` |
 | `ERROR <code> <message>` | `ResponseFormatter::FormatError` (`src/server/response_formatter.cpp`) | every failure path |
 
 Response prefixes are centralized in `src/server/protocol_constants.h`.
 
 Multi-line responses that terminate with a bare `END` line: `INFO`
-(`src/server/response_formatter.cpp`), `REPLICATION STATUS`
+(`src/server/info_formatter.cpp`), `REPLICATION STATUS`
 (`src/server/response_formatter.cpp`), `DUMP INFO`
 (`src/server/handlers/dump_handler.cpp`), `DUMP STATUS`
 (`src/server/handlers/dump_handler.cpp`), `CACHE STATS`

@@ -61,8 +61,8 @@ constexpr std::string_view kFieldClientIp = "client_ip";
 // ---------------------------------------------------------------------------
 
 /// GTID position as a string. The protocol/response field names
-/// `replication_gtid` and `current_gtid` (in `response_formatter.cpp` /
-/// `http_server.cpp`) are deliberately NOT changed — those are part of the
+/// `replication_gtid` and `current_gtid` (in `info_formatter.cpp`,
+/// `response_formatter.cpp` and `http_server.cpp`) are deliberately NOT changed — those are part of the
 /// stable client-facing wire format.
 constexpr std::string_view kFieldGtid = "gtid";
 

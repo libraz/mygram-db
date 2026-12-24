@@ -988,7 +988,7 @@ class MygramClient {
   [[nodiscard]] static bool IsWaitReadyRetryableResponse(std::string_view response,
                                                          std::optional<mygram::utils::ErrorCode> error_code) {
     using mygram::utils::ErrorCode;
-    // INFO's own readiness field (response_formatter.cpp) is the one
+    // INFO's own readiness field (info_formatter.cpp) is the one
     // non-ready signal that never arrives as an ERROR frame -- an OK INFO
     // response has no error_code at all -- so it is checked directly on
     // the response body, ahead of every ERROR-frame-only branch below.

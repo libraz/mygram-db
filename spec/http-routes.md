@@ -864,8 +864,8 @@ Both surfaces order a result page through `search_pipeline::SortAndPaginateResul
 
 | # | Aspect | TCP behaviour | HTTP behaviour |
 |---|---|---|---|
-| 45 | Overall readiness | `INFO` reports `readiness: ready` or `readiness: not_ready` from the shared verdict. An unready reply includes `readiness_reason: <reason>` (`src/server/handlers/admin_handler.cpp`, `src/server/response_formatter.cpp`) | `/info` reports the same `readiness` and `readiness_reason`. `/health/ready` and `/health/detail` report the same reason in `reason` when unready. `/health/detail` also reports per-component state |
-| 46 | Replication state in the overall report | `INFO`'s `replication_status` line is the reader's raw `IsRunning()`, so a dump pause or a SYNC reads as `stopped` (`src/server/response_formatter.cpp`) | `/info` reports the same value in `replication.status`. `/health/detail` reports the availability classification, which names `paused_for_dump` and `paused_for_sync` separately from `disconnected` |
+| 45 | Overall readiness | `INFO` reports `readiness: ready` or `readiness: not_ready` from the shared verdict. An unready reply includes `readiness_reason: <reason>` (`src/server/handlers/admin_handler.cpp`, `src/server/info_formatter.cpp`) | `/info` reports the same `readiness` and `readiness_reason`. `/health/ready` and `/health/detail` report the same reason in `reason` when unready. `/health/detail` also reports per-component state |
+| 46 | Replication state in the overall report | `INFO`'s `replication_status` line is the reader's raw `IsRunning()`, so a dump pause or a SYNC reads as `stopped` (`src/server/info_formatter.cpp`) | `/info` reports the same value in `replication.status`. `/health/detail` reports the availability classification, which names `paused_for_dump` and `paused_for_sync` separately from `disconnected` |
 
 ### TCP commands with no HTTP route
 
