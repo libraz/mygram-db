@@ -6,15 +6,13 @@
 #include "cache/invalidation_manager.h"
 
 #include <algorithm>
-#include <array>
-#include <cstdint>
 #include <iterator>
 #include <set>
 #include <tuple>
 
 #include "cache/query_cache.h"
 #include "utils/fd_guard.h"
-#include "utils/string_utils.h"
+#include "utils/ngram_sets.h"
 
 namespace mygramdb::cache {
 
@@ -50,103 +48,6 @@ size_t EstimateRegistrationBytes(const InvalidationMetadata& metadata) {
     total += sizeof(CacheKey) + sizeof(CacheEntryIdentity) + kHashNodeOverhead;
   }
   return total;
-}
-
-/// Longest n-gram that fits a PackedNgram.
-constexpr int kMaxPackedNgramSize = 3;
-constexpr int kCodepointBits = 21;
-constexpr uint64_t kCodepointMask = (uint64_t{1} << kCodepointBits) - 1;
-
-/// An n-gram as left-aligned (codepoint + 1) fields; orders like its UTF-8 text.
-using PackedNgram = uint64_t;
-
-PackedNgram PackNgram(const uint32_t* codepoints, int size) {
-  PackedNgram packed = 0;
-  for (int i = 0; i < kMaxPackedNgramSize; ++i) {
-    packed = (packed << kCodepointBits) | (i < size ? uint64_t{codepoints[i]} + 1 : 0);
-  }
-  return packed;
-}
-
-std::string UnpackNgram(PackedNgram packed) {
-  std::array<uint32_t, kMaxPackedNgramSize> codepoints{};
-  size_t size = 0;
-  for (int i = kMaxPackedNgramSize - 1; i >= 0; --i) {
-    const uint64_t field = (packed >> (i * kCodepointBits)) & kCodepointMask;
-    if (field != 0) {
-      codepoints[size++] = static_cast<uint32_t>(field - 1);
-    }
-  }
-  return mygram::utils::CodepointsToUtf8(codepoints.data(), codepoints.data() + size);
-}
-
-/// ChangedNgramsFor for sizes that pack: only n-grams touching the edited span can change.
-std::vector<std::string> PackedChangedNgrams(const std::string& old_text, const std::string& new_text,
-                                             const NgramSetting& setting) {
-  const auto old_codepoints = mygram::utils::Utf8ToCodepoints(old_text);
-  const auto new_codepoints = mygram::utils::Utf8ToCodepoints(new_text);
-  const size_t shorter = std::min(old_codepoints.size(), new_codepoints.size());
-  const auto prefix_end = std::mismatch(
-      old_codepoints.begin(), old_codepoints.begin() + static_cast<std::ptrdiff_t>(shorter), new_codepoints.begin());
-  const auto prefix = static_cast<size_t>(prefix_end.first - old_codepoints.begin());
-  size_t suffix = 0;
-  while (suffix < shorter - prefix &&
-         old_codepoints[old_codepoints.size() - 1 - suffix] == new_codepoints[new_codepoints.size() - 1 - suffix]) {
-    ++suffix;
-  }
-
-  const int ngram_size = std::get<0>(setting);
-  const int kanji_ngram_size = std::get<1>(setting);
-  const bool cross_boundary_ngrams = std::get<2>(setting);
-  const size_t edited_begin = prefix - std::min<size_t>(prefix, kMaxPackedNgramSize - 1);
-  const auto edited_ngrams = [&](const std::vector<uint32_t>& codepoints) {
-    std::vector<PackedNgram> packed;
-    packed.reserve(codepoints.size() - suffix - edited_begin);
-    mygram::utils::ForEachHybridNgram(codepoints.data(), codepoints.size(), edited_begin, codepoints.size() - suffix,
-                                      ngram_size, kanji_ngram_size, cross_boundary_ngrams, [&](size_t start, int size) {
-                                        if (start + static_cast<size_t>(size) > prefix) {
-                                          packed.push_back(PackNgram(&codepoints[start], size));
-                                        }
-                                      });
-    mygram::utils::DeduplicateSorted(packed);
-    return packed;
-  };
-  const auto old_ngrams = edited_ngrams(old_codepoints);
-  const auto new_ngrams = edited_ngrams(new_codepoints);
-  std::vector<PackedNgram> changed;
-  std::set_symmetric_difference(old_ngrams.begin(), old_ngrams.end(), new_ngrams.begin(), new_ngrams.end(),
-                                std::back_inserter(changed));
-  if (changed.empty()) {
-    return {};
-  }
-
-  // An n-gram that also occurs in the common prefix or suffix is in both texts.
-  std::vector<bool> kept(changed.size(), true);
-  const auto drop_common = [&](size_t start, int size) {
-    if (start + static_cast<size_t>(size) > prefix && start < old_codepoints.size() - suffix) {
-      return;
-    }
-    const PackedNgram packed = PackNgram(&old_codepoints[start], size);
-    const auto found = std::lower_bound(changed.begin(), changed.end(), packed);
-    if (found != changed.end() && *found == packed) {
-      kept[static_cast<size_t>(found - changed.begin())] = false;
-    }
-  };
-  const auto visit_common = [&](size_t begin, size_t end) {
-    mygram::utils::ForEachHybridNgram(old_codepoints.data(), old_codepoints.size(), begin, end, ngram_size,
-                                      kanji_ngram_size, cross_boundary_ngrams, drop_common);
-  };
-  visit_common(0, prefix);
-  visit_common(old_codepoints.size() - suffix, old_codepoints.size());
-
-  std::vector<std::string> ngrams;
-  ngrams.reserve(changed.size());
-  for (size_t i = 0; i < changed.size(); ++i) {
-    if (kept[i]) {
-      ngrams.push_back(UnpackNgram(changed[i]));
-    }
-  }
-  return ngrams;
 }
 
 }  // namespace
@@ -323,15 +224,12 @@ std::vector<std::string> InvalidationManager::ChangedNgramsFor(const std::string
     return {};
   }
   const auto& [ngram_size, kanji_ngram_size, cross_boundary_ngrams] = setting;
-  if (ngram_size > 0 && kanji_ngram_size > 0 && std::max(ngram_size, kanji_ngram_size) <= kMaxPackedNgramSize) {
-    return PackedChangedNgrams(old_text, new_text, setting);
-  }
-  // Extract ngrams from old and new text (both are sorted vectors)
-  const auto old_ngrams = ExtractNgrams(old_text, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
-  const auto new_ngrams = ExtractNgrams(new_text, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
+  const auto diff =
+      mygram::utils::DiffNgrams(old_text, new_text, {ngram_size, kanji_ngram_size, cross_boundary_ngrams});
   std::vector<std::string> changed_ngrams;
-  std::set_symmetric_difference(old_ngrams.begin(), old_ngrams.end(), new_ngrams.begin(), new_ngrams.end(),
-                                std::back_inserter(changed_ngrams));
+  changed_ngrams.reserve(diff.removed.size() + diff.added.size());
+  std::merge(diff.removed.begin(), diff.removed.end(), diff.added.begin(), diff.added.end(),
+             std::back_inserter(changed_ngrams));
   return changed_ngrams;
 }
 
@@ -719,22 +617,6 @@ size_t InvalidationManager::DiagnosticMemoryUsage() const {
   total += resident_identities_.size() * (sizeof(CacheKey) + sizeof(CacheEntryIdentity) + kHashNodeOverhead);
 
   return total;
-}
-
-std::vector<std::string> InvalidationManager::ExtractNgrams(const std::string& text, int ngram_size,
-                                                            int kanji_ngram_size, bool cross_boundary_ngrams) {
-  if (text.empty()) {
-    return {};
-  }
-
-  // Use existing utility function for ngram generation
-  std::vector<std::string> ngrams =
-      mygram::utils::GenerateHybridNgrams(text, ngram_size, kanji_ngram_size, cross_boundary_ngrams);
-
-  // Sort and deduplicate
-  mygram::utils::DeduplicateSorted(ngrams);
-
-  return ngrams;
 }
 
 }  // namespace mygramdb::cache

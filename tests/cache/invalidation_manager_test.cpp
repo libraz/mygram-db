@@ -1073,7 +1073,7 @@ TEST(InvalidationManagerTest, HiraganaTextInvalidation) {
   std::sort(meta1.ngrams.begin(), meta1.ngrams.end());
   mygramdb::testing::RegisterResidentEntry(mgr, key1, meta1);
 
-  // Invalidate with hiragana text - ExtractNgrams should generate same bigrams
+  // Invalidate with hiragana text - the changed text should yield the same bigrams
   auto invalidated = InvalidatedKeys(mgr, "posts", "", "あいうえお", 2, 1);
 
   // Cache entry should be invalidated because N-grams match

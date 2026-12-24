@@ -253,16 +253,6 @@ class InvalidationManager {
   void RunRegistrationStepHookForTest();
   void RunBeforeResidentIdentityInsertHookForTest();
 
-  /**
-   * @brief Extract ngrams from text
-   * @param text Text to extract ngrams from
-   * @param ngram_size N-gram size (for ASCII/alphanumeric)
-   * @param kanji_ngram_size N-gram size (for CJK characters)
-   * @return Set of ngrams
-   */
-  static std::vector<std::string> ExtractNgrams(const std::string& text, int ngram_size, int kanji_ngram_size,
-                                                bool cross_boundary_ngrams = true);
-
   /// Sorted symmetric difference of the n-grams of @p old_text and @p new_text under @p setting.
   static std::vector<std::string> ChangedNgramsFor(const std::string& old_text, const std::string& new_text,
                                                    const NgramSetting& setting);
