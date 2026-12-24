@@ -406,7 +406,8 @@ TEST(MygramClientUnixSocketTest, ConnectFailsWhenTheListenerBacklogIsFull) {
   const int listener = socket(AF_UNIX, SOCK_STREAM, 0);
   ASSERT_GE(listener, 0);
   ASSERT_EQ(bind(listener, reinterpret_cast<const sockaddr*>(&addr), sizeof(addr)), 0);
-  ASSERT_EQ(listen(listener, 0), 0);
+  // Not 0, which macOS takes as the system maximum.
+  ASSERT_EQ(listen(listener, 1), 0);
 
   // Nothing accepts, so non-blocking connects start failing once the backlog is full.
   constexpr int kMaxFillers = 64;
