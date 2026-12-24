@@ -9,6 +9,8 @@
 #include <array>
 #include <cstdint>
 #include <iterator>
+#include <limits>
+#include <utility>
 
 #include "utils/string_utils.h"
 
@@ -44,6 +46,44 @@ std::string Unpack(PackedNgram packed) {
   return CodepointsToUtf8(codepoints.data(), codepoints.data() + size);
 }
 
+/// Shorter lists are sorted by comparison. At 64 n-grams the radix sort takes 0.45 times as long for one kanji and
+/// 1.07 times for two kanji or three kana, whose keys vary in more bytes; at 48 those took 1.4 times.
+constexpr size_t kMinRadixSortSize = 64;
+
+/// DeduplicateSorted for packed n-grams: a byte-wise radix sort that skips the bytes all of them share.
+void DeduplicatePacked(std::vector<PackedNgram>& packed) {
+  if (packed.size() < kMinRadixSortSize) {
+    DeduplicateSorted(packed);
+    return;
+  }
+  constexpr int kDigitBits = 8;
+  constexpr size_t kDigits = size_t{1} << kDigitBits;
+  PackedNgram varying = 0;
+  for (const PackedNgram ngram : packed) {
+    varying |= ngram ^ packed.front();
+  }
+  std::vector<PackedNgram> sorted(packed.size());
+  for (int shift = 0; shift < std::numeric_limits<PackedNgram>::digits; shift += kDigitBits) {
+    const auto digit = [shift](PackedNgram ngram) { return static_cast<size_t>(ngram >> shift) & (kDigits - 1); };
+    if (digit(varying) == 0) {
+      continue;
+    }
+    std::array<size_t, kDigits> positions{};
+    for (const PackedNgram ngram : packed) {
+      ++positions[digit(ngram)];
+    }
+    size_t next = 0;
+    for (size_t& position : positions) {
+      next += std::exchange(position, next);
+    }
+    for (const PackedNgram ngram : packed) {
+      sorted[positions[digit(ngram)]++] = ngram;
+    }
+    packed.swap(sorted);
+  }
+  packed.erase(std::unique(packed.begin(), packed.end()), packed.end());
+}
+
 std::vector<std::string> Unpack(const std::vector<PackedNgram>& packed) {
   std::vector<std::string> ngrams;
   ngrams.reserve(packed.size());
@@ -66,9 +106,37 @@ void ForEachWindow(const std::vector<uint32_t>& codepoints, size_t begin, size_t
                      rule.cross_boundary_ngrams, visit);
 }
 
-template <typename Ngram>
-std::vector<Ngram> OnlyInFirst(const std::vector<Ngram>& first, const std::vector<Ngram>& second) {
-  std::vector<Ngram> result;
+/// Whether an n-gram of a SymmetricDifference() is only in the second set; the bit above the packed fields.
+constexpr PackedNgram kOnlyInSecond = PackedNgram{1} << (kMaxPackedSize * kCodepointBits);
+
+/// The n-grams in only one of two sorted sets, in their order.
+std::vector<PackedNgram> SymmetricDifference(const std::vector<PackedNgram>& first,
+                                             const std::vector<PackedNgram>& second) {
+  std::vector<PackedNgram> result(first.size() + second.size());
+  size_t size = 0;
+  size_t i = 0;
+  size_t j = 0;
+  // Without branches on the comparison, whose outcome no predictor can guess.
+  while (i < first.size() && j < second.size()) {
+    const PackedNgram a = first[i];
+    const PackedNgram b = second[j];
+    result[size] = a < b ? a : b | kOnlyInSecond;
+    size += static_cast<size_t>(a != b);
+    i += static_cast<size_t>(a <= b);
+    j += static_cast<size_t>(b <= a);
+  }
+  for (; i < first.size(); ++i) {
+    result[size++] = first[i];
+  }
+  for (; j < second.size(); ++j) {
+    result[size++] = second[j] | kOnlyInSecond;
+  }
+  result.resize(size);
+  return result;
+}
+
+std::vector<std::string> OnlyInFirst(const std::vector<std::string>& first, const std::vector<std::string>& second) {
+  std::vector<std::string> result;
   std::set_difference(first.begin(), first.end(), second.begin(), second.end(), std::back_inserter(result));
   return result;
 }
@@ -97,38 +165,43 @@ NgramDiff DiffPacked(std::string_view old_text, std::string_view new_text, const
         packed.push_back(Pack(&codepoints[start], size));
       }
     });
-    DeduplicateSorted(packed);
+    DeduplicatePacked(packed);
     return packed;
   };
   const auto old_edited = edited_ngrams(old_codepoints);
   const auto new_edited = edited_ngrams(new_codepoints);
-  auto removed = OnlyInFirst(old_edited, new_edited);
-  auto added = OnlyInFirst(new_edited, old_edited);
+  const auto changed = SymmetricDifference(old_edited, new_edited);
 
   NgramDiff diff;
   diff.new_has_ngrams = !new_edited.empty();
-  if (diff.new_has_ngrams && removed.empty() && added.empty()) {
+  if (diff.new_has_ngrams && changed.empty()) {
     return diff;
   }
 
   // An n-gram that also occurs in the common prefix or suffix is in both texts.
-  std::vector<PackedNgram> common;
-  const auto collect_common = [&](size_t start, int size) {
+  std::vector<bool> common(changed.size(), false);
+  const auto mark_common = [&](size_t start, int size) {
     if (start + static_cast<size_t>(size) > prefix && start < old_codepoints.size() - suffix) {
       return;
     }
     diff.new_has_ngrams = true;
     const PackedNgram packed = Pack(&old_codepoints[start], size);
-    if (std::binary_search(removed.begin(), removed.end(), packed) ||
-        std::binary_search(added.begin(), added.end(), packed)) {
-      common.push_back(packed);
+    const auto found = std::lower_bound(changed.begin(), changed.end(), packed,
+                                        [](PackedNgram a, PackedNgram b) { return (a & ~kOnlyInSecond) < b; });
+    if (found != changed.end() && (*found & ~kOnlyInSecond) == packed) {
+      common[static_cast<size_t>(found - changed.begin())] = true;
     }
   };
-  ForEachWindow(old_codepoints, 0, prefix, rule, collect_common);
-  ForEachWindow(old_codepoints, old_codepoints.size() - suffix, old_codepoints.size(), rule, collect_common);
-  DeduplicateSorted(common);
-  diff.removed = Unpack(OnlyInFirst(removed, common));
-  diff.added = Unpack(OnlyInFirst(added, common));
+  ForEachWindow(old_codepoints, 0, prefix, rule, mark_common);
+  ForEachWindow(old_codepoints, old_codepoints.size() - suffix, old_codepoints.size(), rule, mark_common);
+
+  diff.removed.reserve(std::min(changed.size(), old_edited.size()));
+  diff.added.reserve(std::min(changed.size(), new_edited.size()));
+  for (size_t i = 0; i < changed.size(); ++i) {
+    if (!common[i]) {
+      ((changed[i] & kOnlyInSecond) != 0 ? diff.added : diff.removed).push_back(Unpack(changed[i] & ~kOnlyInSecond));
+    }
+  }
   return diff;
 }
 
@@ -145,7 +218,7 @@ std::vector<std::string> DistinctNgrams(std::string_view text, const NgramRule& 
   packed.reserve(codepoints.size());
   ForEachWindow(codepoints, 0, codepoints.size(), rule,
                 [&](size_t start, int size) { packed.push_back(Pack(&codepoints[start], size)); });
-  DeduplicateSorted(packed);
+  DeduplicatePacked(packed);
   return Unpack(packed);
 }
 

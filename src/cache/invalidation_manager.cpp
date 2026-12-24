@@ -224,11 +224,11 @@ std::vector<std::string> InvalidationManager::ChangedNgramsFor(const std::string
     return {};
   }
   const auto& [ngram_size, kanji_ngram_size, cross_boundary_ngrams] = setting;
-  const auto diff =
-      mygram::utils::DiffNgrams(old_text, new_text, {ngram_size, kanji_ngram_size, cross_boundary_ngrams});
+  auto diff = mygram::utils::DiffNgrams(old_text, new_text, {ngram_size, kanji_ngram_size, cross_boundary_ngrams});
   std::vector<std::string> changed_ngrams;
   changed_ngrams.reserve(diff.removed.size() + diff.added.size());
-  std::merge(diff.removed.begin(), diff.removed.end(), diff.added.begin(), diff.added.end(),
+  std::merge(std::make_move_iterator(diff.removed.begin()), std::make_move_iterator(diff.removed.end()),
+             std::make_move_iterator(diff.added.begin()), std::make_move_iterator(diff.added.end()),
              std::back_inserter(changed_ngrams));
   return changed_ngrams;
 }

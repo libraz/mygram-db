@@ -76,7 +76,9 @@ TEST(NgramSetsTest, TheDifferenceIsThatOfTheTwoSets) {
   size_t both_ways = 0;
   for (int i = 0; i < 20000; ++i) {
     const NgramRule rule = {static_cast<int>(below(5)), static_cast<int>(below(5)), below(2) == 0};
-    auto text = codepoints(below(30));
+    // Every tenth text is long and every other one of those is replaced as a whole: long lists are sorted differently.
+    const bool is_long = i % 10 == 0;
+    auto text = codepoints(below(is_long ? 400 : 30));
     const std::string old_text = CodepointsToUtf8(text);
     for (size_t edits = below(3); edits > 0; --edits) {
       const size_t at = below(text.size() + 1);
@@ -85,6 +87,9 @@ TEST(NgramSetsTest, TheDifferenceIsThatOfTheTwoSets) {
       text.erase(position, position + static_cast<std::ptrdiff_t>(removed));
       const auto inserted = codepoints(below(4));
       text.insert(text.begin() + static_cast<std::ptrdiff_t>(at), inserted.begin(), inserted.end());
+    }
+    if (i % 20 == 0) {
+      text = codepoints(below(400));
     }
     const std::string new_text = CodepointsToUtf8(text);
     SCOPED_TRACE("sizes " + std::to_string(rule.ngram_size) + " and " + std::to_string(rule.kanji_ngram_size) + ", '" +
