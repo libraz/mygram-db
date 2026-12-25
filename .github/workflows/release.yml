@@ -291,6 +291,10 @@ jobs:
       - name: Generate SHA256 checksums
         run: |
           cd dist/packages
+          # GitHub stores "~" in an asset name as ".", so publish and checksum the stored name.
+          for f in *~*.deb; do
+            [ -e "$f" ] && mv "$f" "${f//\~/.}"
+          done
           find . -maxdepth 1 \( -name "*.rpm" -o -name "*.deb" \) -exec sha256sum {} + > SHA256SUMS
           echo "Generated checksums:"
           cat SHA256SUMS
@@ -354,7 +358,7 @@ jobs:
 
             ```bash
             sudo apt-get update
-            sudo apt-get install -y ./mygramdb_${{ steps.version.outputs.version }}-1~$(lsb_release -cs)_$(dpkg --print-architecture).deb
+            sudo apt-get install -y ./mygramdb_${{ steps.version.outputs.version }}-1.$(lsb_release -cs)_$(dpkg --print-architecture).deb
 
             # Configure and start
             sudo cp /etc/mygramdb/config.yaml.example /etc/mygramdb/config.yaml
@@ -364,8 +368,8 @@ jobs:
 
             | Platform | amd64 | arm64 |
             |----------|-------|-------|
-            | Ubuntu 22.04 (Jammy) | `mygramdb_${{ steps.version.outputs.version }}-1~jammy_amd64.deb` | `mygramdb_${{ steps.version.outputs.version }}-1~jammy_arm64.deb` |
-            | Ubuntu 24.04 (Noble) | `mygramdb_${{ steps.version.outputs.version }}-1~noble_amd64.deb` | `mygramdb_${{ steps.version.outputs.version }}-1~noble_arm64.deb` |
+            | Ubuntu 22.04 (Jammy) | `mygramdb_${{ steps.version.outputs.version }}-1.jammy_amd64.deb` | `mygramdb_${{ steps.version.outputs.version }}-1.jammy_arm64.deb` |
+            | Ubuntu 24.04 (Noble) | `mygramdb_${{ steps.version.outputs.version }}-1.noble_amd64.deb` | `mygramdb_${{ steps.version.outputs.version }}-1.noble_arm64.deb` |
 
             ---
 
